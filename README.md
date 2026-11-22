@@ -2,7 +2,7 @@
 
 一个只做《鸣潮》周常乐园（自动周常乐园）的独立小工具，自带图形界面，Windows 后台运行。
 
-不依赖 ok-script / ok-ww 框架：窗口截图用 Win32 PrintWindow + BitBlt，识别用 OpenCV 模板匹配，
+不依赖 ok-script / ok-ww 框架：窗口截图优先使用 Windows Graphics Capture，识别用 OpenCV 模板匹配，
 点击和按键通过 PostMessage 发送，画面和日志都在自己的 Qt 界面里显示。
 
 ![界面截图](docs/screenshot.png)
@@ -49,7 +49,8 @@ spec 会过滤掉打包时混入的旧 VC/UCRT 与 ICU DLL，改用系统自带�
 | garden_app.py | Qt 界面入口 |
 | run_garden.py | 命令行入口 |
 | garden_pilot/window.py | 查找游戏窗口、客户端尺寸与偏移 |
-| garden_pilot/capture.py | PrintWindow + BitBlt 截图，缩放到 1920x1080 |
+| garden_pilot/capture.py | 截图工厂：优先 WGC，失败回退 PrintWindow + BitBlt |
+| garden_pilot/capture_wgc.py | Windows Graphics Capture 后端 |
 | garden_pilot/features.py | 解析 assets/templates 中的模板坐标 |
 | garden_pilot/vision.py | OpenCV 模板匹配与 NMS |
 | garden_pilot/input.py | PostMessage 键鼠输入，可选前台模式 |
@@ -67,7 +68,9 @@ spec 会过滤掉打包时混入的旧 VC/UCRT 与 ICU DLL，改用系统自带�
 
 ## 注意
 
-- 游戏窗口不要最小化；被其他窗口遮挡时仍可截图。
+- 截图默认使用 Windows Graphics Capture（WGC），游戏被其他窗口遮挡时也能取到实时画面。
+- 如果游戏以管理员权限运行，本工具也必须以管理员身份运行，否则 WGC 建流会失败、GDI 截图会返回旧画面，表现为一直等待进入大世界。启动脚本会自动请求 UAC。
+- 游戏窗口不要最小化。
 - 默认游戏按键未改：F2 打开索拉指南，ESC 返回。
 - 模板坐标以 1920x1080 为准，其他 16:9 分辨率会先缩放截图。
 - 识别素材来自 ok-ww 项目（AGPL-3.0），见 assets/LICENSE-ok-ww.txt。

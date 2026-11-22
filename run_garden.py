@@ -21,7 +21,7 @@ GARDEN_DIR = Path(__file__).resolve().parent
 if str(GARDEN_DIR) not in sys.path:
     sys.path.insert(0, str(GARDEN_DIR))
 
-from garden_pilot.capture import WindowCapture
+from garden_pilot.capture import create_capture
 from garden_pilot.features import TemplateSet
 from garden_pilot.input import GameInput
 from garden_pilot.paths import LOG_DIR, TEMPLATE_DIR
@@ -102,7 +102,8 @@ def main() -> int:
         hcenter=HCENTER_FEATURES,
         vcenter=VCENTER_FEATURES,
     )
-    capture = WindowCapture(window)
+    capture, backend = create_capture(window)
+    print(f"截图方式：{backend}")
     game_input = GameInput(window.hwnd, window.client_rect, use_foreground=args.foreground)
 
     if args.dry_run:

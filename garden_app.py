@@ -31,11 +31,12 @@ sys.path.insert(0, str(GARDEN_DIR))
 
 import cv2
 
-from garden_pilot.capture import WindowCapture
+from garden_pilot.capture import WindowCapture, create_capture
 from garden_pilot.features import TemplateSet
 from garden_pilot.input import GameInput
 from garden_pilot.paths import ICON_PATH, LOG_DIR, TEMPLATE_DIR
 from garden_pilot.runner import GardenRunner, StopRequested
+from garden_pilot.vision import Matcher
 from garden_pilot.window import enable_dpi_awareness, find_game_window
 
 from run_garden import HCENTER_FEATURES, VCENTER_FEATURES
@@ -97,7 +98,8 @@ class Worker(QObject):
                 hcenter=HCENTER_FEATURES,
                 vcenter=VCENTER_FEATURES,
             )
-            self.capture = WindowCapture(window)
+            self.capture, backend = create_capture(window)
+            self.log.emit(f"截图方式：{backend}")
             game_input = GameInput(window.hwnd, window.client_rect, use_foreground=self.foreground)
             ocr = None
             if self.use_ocr:
@@ -141,6 +143,10 @@ class GardenWindow(QMainWindow):
         self.last_frame: np.ndarray | None = None
         self._build_ui()
         self.refresh_window_label()
+        if not is_admin():
+            self.append_log(
+                "提示：当前未以管理员身份运行。若游戏以管理员权限启动，截图会失效并一直等待大世界。"
+            )
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -209,9 +215,13 @@ class GardenWindow(QMainWindow):
         self.stop_button.clicked.connect(self.stop)
         self.snap_button = QPushButton("截图测试")
         self.snap_button.clicked.connect(self.snapshot)
+        self.admin_button = QPushButton("以管理员身份重启")
+        self.admin_button.clicked.connect(self.relaunch_as_admin)
         buttons_layout.addWidget(self.start_button)
         buttons_layout.addWidget(self.stop_button)
         buttons_layout.addWidget(self.snap_button)
+        if not is_admin():
+            buttons_layout.addWidget(self.admin_button)
         side.addWidget(buttons)
 
         log_group = QGroupBox("运行日志")
@@ -258,7 +268,7 @@ class GardenWindow(QMainWindow):
         if window is None:
             QMessageBox.warning(self, "自动周常乐园", "没有找到游戏窗口，请先启动鸣潮")
             return
-        capture = WindowCapture(window)
+        capture, backend = create_capture(window)
         try:
             frame = capture.grab()
         finally:
@@ -273,6 +283,28 @@ class GardenWindow(QMainWindow):
         self.append_log(f"已保存截图 {output}")
         if capture.last_black_frame:
             self.append_log("警告：截图接近全黑，游戏窗口可能处于最小化状态")
+        self.report_matches(frame)
+
+    def report_matches(self, frame) -> None:
+        try:
+            templates = TemplateSet(TEMPLATE_DIR)
+            matcher = Matcher(templates)
+            scores = []
+            for name in ("char_1_text", "char_2_text", "char_3_text"):
+                box = matcher.find(
+                    name, frame, limit=1, threshold=0.0,
+                    horizontal_variance=0.15, vertical_variance=0.05,
+                )
+                value = box.confidence if box is not None else 0.0
+                scores.append(f"{name}={value:.2f}")
+            self.append_log("队伍栏匹配：" + ", ".join(scores))
+            found = [
+                name for name in templates.names()
+                if name.startswith("garden_") and matcher.find(name, frame, limit=1) is not None
+            ]
+            self.append_log("乐园特征：" + (", ".join(found) if found else "未识别到"))
+        except Exception as exc:  # noqa: BLE001 - diagnostic only
+            self.append_log(f"识别自检失败：{exc}")
 
     def start(self) -> None:
         if find_game_window() is None:
@@ -312,6 +344,20 @@ class GardenWindow(QMainWindow):
         self.thread = None
         self.worker = None
 
+    def relaunch_as_admin(self) -> None:
+        import ctypes
+
+        executable = sys.executable
+        if getattr(sys, "frozen", False):
+            params = ""
+            workdir = str(Path(executable).resolve().parent)
+        else:
+            params = f'"{Path(__file__).resolve()}"'
+            workdir = str(GARDEN_DIR)
+        result = ctypes.windll.shell32.ShellExecuteW(None, "runas", executable, params, workdir, 1)
+        if result > 32:
+            self.close()
+
     def closeEvent(self, event) -> None:
         if self.worker is not None:
             self.worker.stop()
@@ -319,6 +365,15 @@ class GardenWindow(QMainWindow):
             self.thread.quit()
             self.thread.wait(5000)
         super().closeEvent(event)
+
+
+def is_admin() -> bool:
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 def main() -> int:

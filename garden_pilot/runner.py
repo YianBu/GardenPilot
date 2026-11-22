@@ -62,6 +62,7 @@ class GardenRunner:
         self._last_preview = 0.0
         self._last_black_warning = 0.0
         self.current_status = ""
+        self.book_open = False
         self.garden_features = [name for name in templates.names() if name.startswith("garden_")]
 
     # ---------------------------------------------------------------- helpers
@@ -199,26 +200,84 @@ class GardenRunner:
             return None
 
     # ------------------------------------------------------------- game state
-    def in_team(self) -> bool:
+    def in_team(self, threshold: float = 0.8, horizontal_variance: float = 0.002,
+                vertical_variance: float = 0.002) -> bool:
         exists = 0
         for name in ("char_1_text", "char_2_text", "char_3_text"):
-            if name in self.templates and self.find_one(name) is not None:
+            if name not in self.templates:
+                continue
+            box = self.find_one(
+                name,
+                threshold=threshold,
+                horizontal_variance=horizontal_variance,
+                vertical_variance=vertical_variance,
+            )
+            if box is not None:
                 exists += 1
         return exists in (1, 2)
 
-    def ensure_main(self, time_out: float = 30.0) -> None:
+    def in_team_relaxed(self) -> bool:
+        if self.in_team():
+            return True
+        return self.in_team(threshold=0.72, horizontal_variance=0.15, vertical_variance=0.05)
+
+    def best_team_score(self) -> float:
+        best = 0.0
+        frame = self.frame
+        if frame is None:
+            return best
+        for name in ("char_1_text", "char_2_text", "char_3_text"):
+            if name not in self.templates:
+                continue
+            box = self.matcher.find(
+                name,
+                frame,
+                limit=1,
+                threshold=0.0,
+                horizontal_variance=0.15,
+                vertical_variance=0.05,
+            )
+            if box is not None:
+                best = max(best, box.confidence)
+        return max(0.0, min(1.0, best))
+
+    def detect_world(self) -> bool:
+        self.refresh()
+        if self.in_team_relaxed():
+            return True
+        return self.find_one("gray_book_quest") is not None
+
+    def ensure_main(self, time_out: float = 60.0) -> None:
         self.status("等待进入游戏大世界")
-        self.log("等待进入游戏大世界…")
-
-        def ready() -> bool:
-            self.refresh()
-            return self.in_team()
-
-        if self.wait_until(ready, time_out, interval=0.5):
+        self.log("等待进入游戏大世界…（需要已进入大世界且队伍栏可见）")
+        deadline = time.time() + time_out
+        last_log = 0.0
+        probe_at = time.time() + 3.0
+        while time.time() < deadline:
+            self.check_stop()
+            if self.detect_world():
+                self.sleep(0.5)
+                return
+            now = time.time()
+            if now >= probe_at:
+                self.log("未识别到队伍栏，按 F2 打开索拉指南确认界面")
+                self.input.send_key("f2")
+                self.sleep(1.5)
+                probe_at = time.time() + 6.0
+                if self.detect_world():
+                    self.log("索拉指南已打开，判定当前处于大世界")
+                    self.book_open = True
+                    self.sleep(0.5)
+                    return
+                continue
+            if now - last_log > 5:
+                last_log = now
+                score = self.best_team_score()
+                self.status(f"等待大世界（队伍栏匹配 {score:.2f}）")
+                self.log(f"仍在等待大世界，队伍栏最佳匹配 {score:.2f}")
             self.sleep(0.5)
-            return
         self.check_stop()
-        raise RuntimeError("请先进入游戏大世界（队伍界面）后再运行本脚本")
+        raise RuntimeError("等待超时：请确认已进入大世界且队伍栏可见，或先在游戏内按 F2 打开索拉指南")
 
     def wait_book(self, feature: str = "gray_book_all_monsters", time_out: float = 3.0) -> Box | None:
         return self.wait_feature(feature, time_out=time_out)
@@ -226,14 +285,18 @@ class GardenRunner:
     def open_book(self, feature: str = "gray_book_all_monsters") -> Box:
         self.ensure_main()
         self.status("打开索拉指南")
-        self.log("按 F2 打开索拉指南")
-        self.input.send_key("f2")
-        self.sleep(4)
-        self.refresh()
-        if self.in_team():
-            self.log("F2 未生效，改用 Alt+点击 打开指南")
-            self.input.alt_click_norm(0.77, 0.05)
+        if self.book_open:
+            self.book_open = False
+            self.log("索拉指南已经打开，直接使用当前界面")
+        else:
+            self.log("按 F2 打开索拉指南")
+            self.input.send_key("f2")
             self.sleep(4)
+            self.refresh()
+            if self.in_team_relaxed():
+                self.log("F2 未生效，改用 Alt+点击 打开指南")
+                self.input.alt_click_norm(0.77, 0.05)
+                self.sleep(4)
         gray_book = self.wait_book(feature, time_out=3)
         if gray_book is None:
             raise RuntimeError("找不到索拉指南入口，请确认 F2 是打开指南的快捷键")

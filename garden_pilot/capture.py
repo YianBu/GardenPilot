@@ -100,3 +100,27 @@ class WindowCapture:
         self._memory_dc = None
         self._bitmap = None
         self._size = (0, 0)
+
+
+def create_capture(window, screen: tuple[int, int] = (1920, 1080), prefer_wgc: bool = True):
+    """Return (capture, backend_name).
+
+    WGC captures occluded windows and works with elevated games; GDI
+    PrintWindow is the fallback when WGC is unavailable or not permitted.
+    """
+    if prefer_wgc:
+        try:
+            from .capture_wgc import WGCCapture
+
+            return WGCCapture(window, screen), "WGC"
+        except Exception as exc:  # noqa: BLE001 - fall back to GDI
+            last_error = exc
+        else:
+            last_error = None
+    else:
+        last_error = None
+    capture = WindowCapture(window, screen)
+    if last_error is not None:
+        capture.last_error = f"WGC unavailable: {last_error}"
+    return capture, "PrintWindow"
+
