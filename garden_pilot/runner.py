@@ -199,6 +199,48 @@ class GardenRunner:
             self.log(f"OCR 失败：{exc}")
             return None
 
+    def ocr_detections(self, region: tuple[float, float, float, float] | None = None):
+        '''Return (text, x, y, width, height) in full-frame pixels.'''
+        if self.ocr is None:
+            return []
+        self.refresh()
+        frame = self.frame
+        if frame is None:
+            return []
+        offset_x = offset_y = 0
+        if region is not None:
+            height, width = frame.shape[:2]
+            offset_x = round(region[0] * width)
+            offset_y = round(region[1] * height)
+            frame = frame[
+                offset_y : round(region[3] * height),
+                offset_x : round(region[2] * width),
+            ]
+        try:
+            found = self.ocr.detections(frame)
+        except Exception as exc:
+            self.log(f"OCR 失败：{exc}")
+            return []
+        return [
+            (text, offset_x + x, offset_y + y, width, height)
+            for text, x, y, width, height in found
+        ]
+
+    def click_text(
+        self,
+        needle: str,
+        region: tuple[float, float, float, float] | None = None,
+        after_sleep: float = 1.0,
+    ) -> bool:
+        for text, x, y, width, height in self.ocr_detections(region):
+            if needle in text:
+                self.log(f"点击「{text}」")
+                self.input.click_px(
+                    x + width // 2, y + height // 2, down_time=0.2, after_sleep=after_sleep
+                )
+                return True
+        return False
+
     # ------------------------------------------------------------- game state
     def in_team(self, threshold: float = 0.8, horizontal_variance: float = 0.002,
                 vertical_variance: float = 0.002) -> bool:
@@ -241,11 +283,28 @@ class GardenRunner:
                 best = max(best, box.confidence)
         return max(0.0, min(1.0, best))
 
+    def book_visible(self) -> bool:
+        '''The guidebook icon scores ~0.69 in the current UI, so use the same
+        low threshold and tab-column region as wait_book.'''
+        if self.frame is None or "box_gray_book" not in self.templates:
+            return self.find_one("gray_book_quest") is not None
+        meta = self.templates.meta("box_gray_book")
+        region = (
+            meta.x / self.screen_width,
+            meta.y / self.screen_height,
+            (meta.x + meta.width) / self.screen_width,
+            (meta.y + meta.height) / self.screen_height,
+        )
+        return (
+            self.matcher.find("gray_book_quest", self.frame, limit=1, threshold=0.3, region=region)
+            is not None
+        )
+
     def detect_world(self) -> bool:
         self.refresh()
         if self.in_team_relaxed():
             return True
-        return self.find_one("gray_book_quest") is not None
+        return self.book_visible()
 
     def ensure_main(self, time_out: float = 60.0) -> None:
         self.status("等待进入游戏大世界")
@@ -280,7 +339,17 @@ class GardenRunner:
         raise RuntimeError("等待超时：请确认已进入大世界且队伍栏可见，或先在游戏内按 F2 打开索拉指南")
 
     def wait_book(self, feature: str = "gray_book_all_monsters", time_out: float = 3.0) -> Box | None:
-        return self.wait_feature(feature, time_out=time_out)
+        '''Match upstream: search the left tab column with a low threshold.'''
+        if "box_gray_book" not in self.templates:
+            return self.wait_feature(feature, time_out=time_out)
+        meta = self.templates.meta("box_gray_book")
+        region = (
+            meta.x / self.screen_width,
+            meta.y / self.screen_height,
+            (meta.x + meta.width) / self.screen_width,
+            (meta.y + meta.height) / self.screen_height,
+        )
+        return self.wait_feature(feature, time_out=time_out, threshold=0.3, region=region)
 
     def open_book(self, feature: str = "gray_book_all_monsters") -> Box:
         self.ensure_main()
@@ -297,7 +366,7 @@ class GardenRunner:
                 self.log("F2 未生效，改用 Alt+点击 打开指南")
                 self.input.alt_click_norm(0.77, 0.05)
                 self.sleep(4)
-        gray_book = self.wait_book(feature, time_out=3)
+        gray_book = self.wait_book(feature, time_out=6)
         if gray_book is None:
             raise RuntimeError("找不到索拉指南入口，请确认 F2 是打开指南的快捷键")
         self.sleep(2)
