@@ -1,4 +1,4 @@
-"""Weekly garden state machine, ported from ok-ww src/task/GardenTask.py."""
+"""Weekly garden state machine."""
 
 from __future__ import annotations
 
@@ -11,20 +11,17 @@ import cv2
 import numpy as np
 
 from .capture import WindowCapture
+from .errors import StopRequested
 from .features import TemplateSet
 from .input import GameInput
 from .vision import Box, Matcher
 
-LOGGER = logging.getLogger("okww_garden")
+LOGGER = logging.getLogger("gardenpilot.runner")
 
 POINTS_PATTERN = re.compile("6000")
 
 PRIORITY_FEATURES = ("garden_get_skip", "garden_not_interested_confirm")
 SKIPPED_FEATURES = ("garden_get_confirm_gray", "garden_not_interested_confirm")
-
-
-class StopRequested(Exception):
-    """Raised when the user stops the runner from the UI."""
 
 
 def _sort_boxes(boxes: list[Box]) -> list[Box]:

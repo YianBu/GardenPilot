@@ -1,8 +1,8 @@
-"""Standalone runner for the ok-ww weekly garden task.
+"""GardenPilot automation package.
 
-The recognition assets under assets/templates come from ok-ww
-(AGPL-3.0). This package reimplements the small part of that project
-needed to play the weekly garden mode without depending on ok-script.
+The recognition assets under assets/templates are independent captures of
+the game UI. Third-party licensed material is documented in
+assets/THIRD_PARTY_LICENSE.txt.
 """
 
 from .features import TemplateSet

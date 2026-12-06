@@ -7,3 +7,9 @@ pywin32==311
 onnxocr-ppocrv6==0.0.1
 openvino==2026.3.0
 windows-capture>=2.0.1
+pynput>=1.8.2
+psutil>=7.2
+shapely>=2.1
+Pillow>=12.0
+pyclipper>=1.4
+requests>=2.32

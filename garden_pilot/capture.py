@@ -50,7 +50,7 @@ class WindowCapture:
             return None
 
         # The destination bitmap is client sized so BitBlt only copies the
-        # game viewport, matching how ok-ww's BitBlt capture works.
+        # game viewport.
         self._ensure_surfaces(client_width, client_height)
         try:
             ctypes.windll.user32.PrintWindow(

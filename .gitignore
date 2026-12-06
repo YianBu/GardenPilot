@@ -4,3 +4,8 @@ logs/
 build/
 dist/
 cache/
+config/
+garden_pilot/nte/app_home/configs/
+garden_pilot/nte/app_home/custom_chars/
+garden_pilot/nte/app_home/mid_lib/
+garden_pilot/nte/app_home/i18n/
