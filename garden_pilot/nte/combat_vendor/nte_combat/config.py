@@ -1,0 +1,279 @@
+# ruff: noqa: E501
+
+import os
+
+from gpcore import Box, ConfigOption
+
+from nte_combat import GAME_EXE
+from nte_combat.audio.routing import create_background_audio_routing_config_option
+from nte_combat.interaction.NTEInteraction import NTEInteraction
+from nte_combat.process_feature import process_feature
+from nte_combat.ui.icons import feature_icon
+
+if "PATH" not in os.environ:
+    os.environ["PATH"] = ""
+
+version = "v1.5.12"
+# 不需要修改version, Github Action打包会自动修改
+
+key_config_option = ConfigOption(
+    "Game Hotkey Config",
+    {  # 全局配置示例
+        "Skill Key": "e",
+        "Ultimate Key": "q",
+        "Arc Key": "r",
+        "Use QWERTY Physical Keys": False,
+    },
+    description="In Game Hotkey for Skills",
+    config_description={
+        "Use QWERTY Physical Keys": (
+            "All letter/number keys, including every hotkey above, are replaced by US QWERTY\n"
+            "physical positions, not your current layout's printed keys."
+        ),
+    },
+)
+
+monthly_card_config_option = ConfigOption(
+    "Monthly Card Config",
+    {"Check Monthly Card": True, "Monthly Card Time": 5},
+    description="Turn on to avoid interruption by monthly card when executing tasks",
+    config_description={
+        "Check Monthly Card": "Check for monthly card to avoid interruption of tasks",
+        "Monthly Card Time": "Your computer's local time when the monthly card will popup, hour in (1-24)",
+    },
+)
+
+sound_trigger_config_option = ConfigOption(
+    "Sound Trigger Config",
+    {
+        "Enable Sound Trigger": True,
+        "Dodge All Attacks": True,
+        "Dodge Threshold": 0.13,
+        "Counter Attack Threshold": 0.12,
+    },
+    description="Sound-based dodge and counter trigger settings",
+    config_description={
+        "Enable Sound Trigger": "Enable sound recognition for automatic dodge and counter attacks",
+        "Dodge All Attacks": "Dodge all attacks without performing counter attacks",
+        "Dodge Threshold": "Dodge sound recognition threshold (0.0-1.0, lower is more sensitive)",
+        "Counter Attack Threshold": "Counter attack sound recognition threshold (0.0-1.0, lower is more sensitive)",
+    },
+)
+
+cursor_sync_config_option = ConfigOption(
+    "防止 NTE 移动鼠标",
+    {"启用": True},
+    description=("后台运行时，在 NTE 将鼠标移动到屏幕中心后，自动恢复鼠标位置。"),
+)
+background_audio_routing_config_option = create_background_audio_routing_config_option()
+
+
+def blur_area(width, height):
+    return Box(width * 0, height * 0.9769, to_x=width * 0.0943, to_y=height * 1)
+
+
+config = {
+    "custom_tasks": True,  # enable creating and editing custom tasks
+    "plugin": True,
+    "plugin_repositories": [  # 未安装的 GitHub 插件会显示在插件页
+        # 只填 URL 字符串时, 使用仓库名称并显示于所有界面语言。
+        {
+            "url": "https://github.com/Camellune/GardenPilot-cultivation-goal",
+            "name": "消耗体力培养角色",  # 可选, 默认显示仓库名称
+            "file_name": "cultivation_goal",  # 可选, 对应插件清单, 用于识别本地安装
+            "supported_languages": ["zh_CN"],  # 可选, 省略或留空时不限语言
+        },
+    ],
+    "gui": {
+        "type": "qt",
+    },
+    "task_category_icons": {
+        "all": feature_icon("all-task"),
+        "onetime": feature_icon("onetime-task"),
+        "trigger": feature_icon("trigger-task"),
+    },
+    "task_category_colors": {
+        "all": {"light": "#526174", "dark": "#B5BECF"},
+        "onetime": {"light": "#087C70", "dark": "#72D9CC"},
+        "trigger": {"light": "#AC3652", "dark": "#F09AA8"},
+        "group:体力本": {"light": "#2668AA", "dark": "#8ABCF0"},
+        "group:都市闲趣": {"light": "#8C651A", "dark": "#E8C27C"},
+    },
+    "debug": False,  # Optional, default: False
+    "use_gui": True,  # 目前只支持True
+    "config_folder": "configs",  # 最好不要修改
+    "global_configs": [
+        key_config_option,
+        monthly_card_config_option,
+        sound_trigger_config_option,
+        cursor_sync_config_option,
+        background_audio_routing_config_option,
+    ],
+    # "screenshot_processor": make_bottom_left_black,  # 在截图的时候对frame进行修改, 可选
+    "blur_area": blur_area,
+    "gui_icon": "icons/icon.png",  # 窗口图标, 最好不需要修改文件名
+    "wait_until_before_delay": 0,
+    "wait_until_check_delay": 0,
+    "wait_until_settle_time": 0,  # 调用 wait_until时候, 在第一次满足条件的时候, 会等待再次检测, 以避免某些滑动动画没到预定位置就在动画路径中被检测到
+    "ocr": {  # 可选, 使用的OCR库
+        "default": {
+            "lib": "onnxocr",
+            "auto_simplify": True,
+            "params": {
+                "use_openvino": True,
+                "use_npu": False,
+            },
+        },
+    },
+    "windows": {  # Windows游戏请填写此设置
+        "exe": GAME_EXE,
+        "hwnd_class": "UnrealWindow",
+        "interaction": [NTEInteraction],
+        # Genshin:某些操作可以后台, 部分游戏支持 PostMessage:可后台点击, 极少游戏支持 ForegroundPostMessage:前台使用PostMessage Pynput/PyDirect:仅支持前台使用
+        "capture_method": [
+            "WGC",
+            "BitBlt_RenderFull",
+        ],  # Windows版本支持的话, 优先使用WGC, 否则使用BitBlt_Full. 支持的capture有 BitBlt, WGC, BitBlt_RenderFull, DXGI
+        "check_hdr": False,  # 当用户开启AutoHDR时候提示用户, 但不禁止使用
+        "force_no_hdr": False,  # True=当用户开启AutoHDR时候禁止使用
+        "require_bg": True,  # 要求使用后台截图
+        "start_exe": False,
+    },
+    "browser": {
+        "url": "https://yh.wanmei.com/cloud/",
+        "resolution": (1920, 1080),
+        "channels": ["msedge", "chrome", "chromium"],
+        "navigation_timeout": 120,
+        # Keep SDR video in the compositor; direct video overlays clip WGC colors on HDR displays.
+        "args": [
+            "--webrtc-ip-handling-policy=default",
+            "--force-color-profile=srgb",
+            "--disable-direct-composition",
+        ],
+        "nick": "云游戏(未经充分测试, 需要Win11并安装Chrome或Edge)",
+    },
+    # 'adb': {  # Windows游戏请填写此设置, mumu模拟器使用原生截图和input,速度极快. 其他模拟器和真机使用adb,截图速度较慢
+    #     'packages': ['com.abc.efg1', 'com.abc.efg1']
+    # },
+    "start_timeout": 120,  # default 60
+    "window_size": {  # GardenPilot窗口大小
+        "width": 1200,
+        "height": 800,
+        "min_width": 600,
+        "min_height": 450,
+    },
+    "supported_resolution": {
+        "ratio": "16:9",  # 支持的游戏分辨率
+        "min_size": (1920, 1080),  # 支持的最低游戏分辨率
+        "resize_to": [
+            (3840, 2160),
+            (2560, 1440),
+            (1920, 1080),
+        ],  # 可选, 如果非16:9自动缩放为 resize_to
+    },
+    "links": {  # 关于里显示的链接, 可选
+        "default": {
+            "github": "https://github.com/BnanZ0/GardenPilot",
+            "discord": "https://discord.gg/vVyCatEBgA",
+            "download": "https://GardenPilot.com/GardenPilot",
+            "sponsor": "https://github.com/BnanZ0/GardenPilot/blob/main/SPONSOR.md",
+            "share": "Download GardenPilot https://GardenPilot.com/GardenPilot",
+            "faq": "https://GardenPilot.com/GardenPilot",
+        },
+        "zh_CN": {
+            "github": "https://github.com/BnanZ0/GardenPilot",
+            "discord": "https://discord.gg/vVyCatEBgA",
+            "download": "https://GardenPilot.com/GardenPilot",
+            "sponsor": "https://cnb.cool/BnanZ0/GardenPilot-update/-/blob/main/SPONSOR.md",
+            "share": "下载 GardenPilot https://GardenPilot.com/GardenPilot",
+            "faq": "https://GardenPilot.com/GardenPilot",
+            "qq_group": "https://qm.qq.com/q/ZJaIaEb5iE",
+            "qq_channel": "https://pd.qq.com/s/djmm6l44y",
+        },
+    },
+    "about": """
+        <p style="color:red;">
+        <strong>本软件是免费开源的。</strong> 如果你被收费，请立即退款。请访问 QQ 频道或 GitHub 下载最新的官方版本。<br>
+        <strong>This software is free and open-source.</strong> If you were charged for it, please request a refund immediately. Visit the QQ channel or GitHub to download the latest official version.
+        </p>
+
+        <p style="color:red;">
+            <strong>本软件仅供个人使用，用于学习 Python 编程、计算机视觉、UI 自动化等。</strong> 请勿将其用于任何营利性或商业用途。<br>
+            <strong>This software is for personal use only, intended for learning Python programming, computer vision, UI automation, and similar purposes.</strong> Do not use it for any commercial or profit-seeking activities.
+        </p>
+
+        <p style="color:red;">
+            <strong>使用本软件可能会导致账号被封。</strong> 请在了解风险后再使用。<br>
+            <strong>Using this software may result in account bans.</strong> Please proceed only if you fully understand the risks.
+        </p>
+    """,
+    "screenshots_folder": "screenshots",  # 截图存放目录, 每次重新启动会清空目录
+    "gui_title": "GardenPilot",  # 窗口名
+    "template_matching": {  # 可选, 如使用OpenCV的模板匹配
+        "coco_feature_json": os.path.join("assets", "coco_annotations.json"),
+        "default_horizontal_variance": 0.002,  # 默认x偏移, 查找不传box的时候, 会根据coco坐标, match偏移box内的
+        "default_vertical_variance": 0.002,  # 默认y偏移
+        "default_threshold": 0.7,  # 默认threshold
+        "feature_processor": process_feature,
+    },
+    "template_tab": {
+        # 默认是否生成标签枚举
+        "generate_label_enum": True,
+        # 默认标签枚举的相对路径
+        "label_enum_relative_path": "src/Labels",
+    },
+    "version": version,  # 版本
+    "my_app": [
+        "nte_combat.globals",
+        "Globals",
+    ],  # 可选. 全局单例对象, 可以存放加载的模型, 使用og.my_app调用
+    "onetime_tasks": [  # 用户点击触发的任务
+        ["nte_combat.tasks.LauncherTask", "LauncherTask"],
+        ["nte_combat.tasks.daily.DailyRoutineTask", "DailyRoutineTask"],
+        ["nte_combat.tasks.FishingTask", "FishingTask"],
+        ["nte_combat.tasks.AnomalyTask", "AnomalyTask"],
+        ["nte_combat.tasks.AnomalyHunter", "AnomalyHunter"],
+        ["nte_combat.tasks.AnomalyPilgrimage", "AnomalyPilgrimage"],
+        ["nte_combat.tasks.RhythmTask", "RhythmTask"],
+        ["nte_combat.tasks.OwnerSelectionTask", "OwnerSelectionTask"],
+        ["nte_combat.tasks.AutoHeistTask", "AutoHeistTask"],
+        ["nte_combat.tasks.BagelAITools", "BagelAITools"],
+        ["nte_combat.tasks.WhirlwindTask", "WhirlwindTask"],
+        ["nte_combat.tasks.DSDFarmTask", "DSDFarmTask"],
+        ["nte_combat.tasks.VolleyballTask", "VolleyballTask"],
+        ["nte_combat.tasks.DartTask", "DartTask"],
+        # 测试相关
+        ["nte_combat.tasks.CombatDetectionTestTask", "CombatDetectionTestTask"],
+        ["nte_combat.tasks.DebugCharTask", "DebugCharTask"],
+        # ["ok", "DiagnosisTask"],
+        # 日常相关
+        ["nte_combat.tasks.daily.DailyClaimTask", "DailyClaimTask"],
+        ["nte_combat.tasks.daily.GiftTask", "GiftTask"],
+        ["nte_combat.tasks.daily.CoffeeTask", "CoffeeTask"],
+        ["nte_combat.tasks.daily.FountainTask", "FountainTask"],
+        ["nte_combat.tasks.daily.FurnitureTask", "FurnitureTask"],
+        ["nte_combat.tasks.daily.CinemaDateTask", "CinemaDateTask"],
+        ["nte_combat.tasks.daily.StoreTask", "StoreTask"],
+    ],
+    "trigger_tasks": [  # 不断执行的触发式任务
+        ["nte_combat.tasks.trigger.AutoCombatTask", "AutoCombatTask"],
+        ["nte_combat.tasks.trigger.SoundTriggerTask", "SoundTriggerTask"],
+        ["nte_combat.tasks.trigger.SkipDialogTask", "SkipDialogTask"],
+        ["nte_combat.tasks.trigger.FastTravelTask", "FastTravelTask"],
+        ["nte_combat.tasks.trigger.HeistTask", "HeistTask"],
+        ["nte_combat.tasks.trigger.AutoLoginTask", "AutoLoginTask"],
+    ],
+    "custom_tabs": [
+        ["nte_combat.ui.DailyRoutineTab", "DailyRoutineTab"],
+        ["nte_combat.ui.GiftManagerTab", "GiftManagerTab"],
+        ["nte_combat.ui.CharHubTab", "CharHubTab"],
+        ["nte_combat.ui.MidiPlayerTab", "MidiPlayerTab"],
+        # ['nte_combat.ui.MyTab', 'MyTab'], #可选, 自定义UI, 显示在侧边栏
+    ],
+    "scene": ["nte_combat.scene.NTEScene", "NTEScene"],
+    "update_pyappify": {
+        "to_version": "1.2.9",
+        "zip_url": "https://github.com/BnanZ0/GardenPilot/releases/download/v1.5.9/GardenPilot-win32.zip",
+        "sha256": "168939287029e1e1b4781bd4dd053a46b0bfa5d6130e24f149244a13b311e0ba",
+    },
+}

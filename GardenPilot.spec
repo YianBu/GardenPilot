@@ -1,10 +1,45 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+import sys
+
 from PyInstaller.utils.hooks import collect_all
+
+engine_dir = os.path.join(SPECPATH, "garden_pilot", "engine")
+if engine_dir not in sys.path:
+    sys.path.insert(0, engine_dir)
+
+vendor_dir = os.path.join(SPECPATH, "garden_pilot", "nte", "combat_vendor")
+if os.path.isdir(vendor_dir) and vendor_dir not in sys.path:
+    sys.path.insert(0, vendor_dir)
 
 datas = [("assets", "assets")]
 binaries = []
-hiddenimports = []
+hiddenimports = ["config"]
+
+nte_root = os.path.join(SPECPATH, "garden_pilot", "nte")
+for folder in ("app_home", "combat_assets"):
+    source = os.path.join(nte_root, folder)
+    if os.path.isdir(source):
+        datas.append((source, os.path.join("garden_pilot", "nte", folder)))
+
+if os.path.isdir(vendor_dir):
+    datas.append((vendor_dir, os.path.join("garden_pilot", "nte", "combat_vendor")))
+    vendor_datas, vendor_binaries, vendor_hidden = collect_all("nte_combat")
+    datas += vendor_datas
+    binaries += vendor_binaries
+    hiddenimports += vendor_hidden
+
+for package in ("gpcore", "src", "pyappify"):
+    package_datas, package_binaries, package_hidden = collect_all(package)
+    datas += package_datas
+    binaries += package_binaries
+    hiddenimports += package_hidden
+
+for folder in ("assets", "configs", "icons", "i18n"):
+    source = os.path.join(engine_dir, folder)
+    if os.path.isdir(source):
+        datas.append((source, os.path.join("garden_pilot", "engine", folder)))
 
 for package in ("onnxocr", "openvino"):
     package_datas, package_binaries, package_hidden = collect_all(package)
@@ -27,7 +62,7 @@ blocked_prefixes = (
 
 a = Analysis(
     ["garden_app.py"],
-    pathex=[],
+    pathex=[engine_dir, vendor_dir],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -53,7 +88,7 @@ exe = EXE(
     upx=False,
     console=False,
     uac_admin=True,
-    icon="assets/icon.png",
+    icon="assets/icon.ico",
 )
 
 coll = COLLECT(

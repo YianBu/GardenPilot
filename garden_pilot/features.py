@@ -1,4 +1,4 @@
-"""Template geometry loaded from ok-ww assets/templates crops."""
+"""Template geometry loaded from captured 1920x1080 game screenshots."""
 
 from __future__ import annotations
 

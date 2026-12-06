@@ -1,0 +1,10 @@
+{
+    "Which to Farm": "Tacet Suppression",
+    "Which Tacet Suppression to Farm": 1,
+    "Which Forgery Challenge to Farm": 1,
+    "Material Selection": "Shell Credit",
+    "Additional Tasks to Run After Daily Task": [
+        "Check Weekly Garden"
+    ],
+    "Exit After Task": true
+}

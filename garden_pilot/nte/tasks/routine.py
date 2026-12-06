@@ -1,0 +1,90 @@
+"""Daily routine orchestrator for the NTE module."""
+
+from __future__ import annotations
+
+from ...errors import StopRequested
+from ...input import GameInput
+from ..base import NteDailyStep
+from .cinema import NteCinemaTask
+from .coffee import NteCoffeeTask
+from .daily import NteDailyTask
+from .gift import NteGiftTask
+from .store import NteStoreTask
+from .anomaly import NteAnomalyDomainTask, NteHunterTask, NtePilgrimageTask
+
+ROUTINE_STEPS = (
+    ("domain", "异象界域", NteAnomalyDomainTask),
+    ("pilgrimage", "异象巡礼", NtePilgrimageTask),
+    ("hunter", "异象追猎", NteHunterTask),
+    ("coffee", "一咖舍", NteCoffeeTask),
+    ("claim", "每日领取", NteDailyTask),
+    ("cinema", "影院约会", NteCinemaTask),
+    ("gift", "羁遇赠礼", NteGiftTask),
+    ("store", "商店购买", NteStoreTask),
+)
+
+ROUTINE_NAMES = {key: name for key, name, _ in ROUTINE_STEPS}
+
+
+class NteRoutineTask(NteDailyStep):
+    key = "nte_routine"
+    name = "每日任务（完整流程）"
+    group = "每日任务"
+    requires_ocr = False
+
+    def run_step(self) -> bool:
+        enabled = [key for key in self.settings.routine_steps if key in ROUTINE_NAMES]
+        if not enabled:
+            self.log_warning("config/nte.json 的 routine_steps 为空，跳过日常流程")
+            return True
+
+        self.log_info("日常任务顺序：" + "、".join(ROUTINE_NAMES[key] for key in enabled))
+        results: dict[str, bool] = {}
+        for key, name, task_class in ROUTINE_STEPS:
+            if key not in enabled:
+                continue
+            self.check_stop()
+            self.status(name)
+            # A login/world failure must abort the whole routine instead of
+            # spending another timeout on every remaining step.
+            self.ensure_main()
+            try:
+                step_input = self.input
+                if (
+                    getattr(task_class, "requires_foreground", False)
+                    and not getattr(self.input, "use_foreground", False)
+                ):
+                    try:
+                        step_input = GameInput(
+                            self.input.hwnd,
+                            self.input.client_size,
+                            use_foreground=True,
+                        )
+                    except Exception:
+                        step_input = self.input
+                step = task_class(
+                    self.capture,
+                    step_input,
+                    ocr=self.recognizer,
+                    templates=self.templates,
+                    settings=self.settings,
+                    on_log=self.on_log,
+                    on_status=self.on_status,
+                    on_frame=self.on_frame,
+                    stop_check=self.stopped,
+                    preview_interval=10,
+                )
+                ok = bool(step.run_step())
+            except StopRequested:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one step must not abort the routine
+                ok = False
+                self.log_warning(f"{name}失败：{exc}")
+            results[name] = ok
+            self.log_info(f"{name}{'完成' if ok else '失败'}")
+
+        self.ensure_main()
+        success = sum(1 for value in results.values() if value)
+        failed = len(results) - success
+        self.log_info(f"日常结束：成功 {success} 项，失败 {failed} 项")
+        return failed == 0
