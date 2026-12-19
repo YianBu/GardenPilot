@@ -710,7 +710,7 @@ def create_shortcut(exe_path=None, shortcut_name_post=None, description=None, ta
     """
     if not exe_path:
         cwd = os.getcwd()
-        pattern = os.path.join(cwd, "ok*.exe")  # Construct the search pattern
+        pattern = os.path.join(cwd, "GardenPilot*.exe")  # Construct the search pattern
 
         # Use glob to find files matching the pattern (case-insensitive)
         matching_files = glob.glob(pattern.lower()) + glob.glob(pattern.upper())  # search both cases

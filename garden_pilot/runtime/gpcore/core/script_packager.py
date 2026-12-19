@@ -12,18 +12,18 @@ from gpcore.util.logger import Logger
 logger = Logger.get_logger(__name__)
 
 MANIFEST_FILE = 'manifest.json'
-OK_TASKS_FOLDER = 'gp_tasks'
-OK_IMPORT_FOLDER = 'gp_import'
+GP_TASKS_FOLDER = 'gp_tasks'
+GP_IMPORT_FOLDER = 'gp_import'
 MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 10_000
 
 
 def get_gp_tasks_folder():
-    return os.path.join(os.getcwd(), OK_TASKS_FOLDER)
+    return os.path.join(os.getcwd(), GP_TASKS_FOLDER)
 
 
 def get_gp_import_folder():
-    return os.path.join(os.getcwd(), OK_IMPORT_FOLDER)
+    return os.path.join(os.getcwd(), GP_IMPORT_FOLDER)
 
 
 def load_manifest(folder=None):
@@ -149,7 +149,7 @@ def _archive_manifest(zf, members):
 
 
 def inspect_script_archive(archive_path, max_size=MAX_ARCHIVE_SIZE):
-    """Read a .zip/.okscript package, including a single enclosing directory."""
+    """Read a .zip/.gpscript package, including a single enclosing directory."""
     with zipfile.ZipFile(archive_path) as zf:
         members = validate_archive(zf, max_size=max_size)
         manifest, _prefix = _archive_manifest(zf, members)
@@ -158,7 +158,7 @@ def inspect_script_archive(archive_path, max_size=MAX_ARCHIVE_SIZE):
 
 def export_script(selected_files, file_name, script_name, version, task_folder=None, output_folder=None):
     """
-    Export selected tasks and gp_tasks contents as a .okscript file.
+    Export selected tasks and gp_tasks contents as a .gpscript file.
 
     Args:
         selected_files: list of .py filenames to include
@@ -189,7 +189,7 @@ def export_script(selected_files, file_name, script_name, version, task_folder=N
     # Build zip
     downloads = os.path.abspath(output_folder or get_downloads_folder())
     os.makedirs(downloads, exist_ok=True)
-    output_path = os.path.join(downloads, f"{file_name}.okscript")
+    output_path = os.path.join(downloads, f"{file_name}.gpscript")
 
     try:
         with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED) as zf:
@@ -230,21 +230,21 @@ def export_script(selected_files, file_name, script_name, version, task_folder=N
         return False, str(e), ""
 
 
-def import_script(okscript_path, import_base=None, max_size=MAX_ARCHIVE_SIZE, prepare_staging=None):
+def import_script(script_path, import_base=None, max_size=MAX_ARCHIVE_SIZE, prepare_staging=None):
     """
-    Import a .okscript or release .zip file, optionally wrapped in one folder.
+    Import a .gpscript or release .zip file, optionally wrapped in one folder.
 
     Args:
-        okscript_path: path to the .okscript file
+        script_path: path to the .gpscript file
 
     Returns:
         (success: bool, message: str, import_folder: str)
     """
-    if not os.path.exists(okscript_path):
+    if not os.path.exists(script_path):
         return False, "File does not exist", ""
 
     try:
-        with zipfile.ZipFile(okscript_path, 'r') as zf:
+        with zipfile.ZipFile(script_path, 'r') as zf:
             members = validate_archive(zf, max_size=max_size)
             manifest_data, prefix = _archive_manifest(zf, members)
             file_name = manifest_data['file_name']
@@ -253,7 +253,7 @@ def import_script(okscript_path, import_base=None, max_size=MAX_ARCHIVE_SIZE, pr
             import_base = os.path.abspath(import_base or get_gp_import_folder())
             os.makedirs(import_base, exist_ok=True)
             import_folder = os.path.join(import_base, file_name)
-            staging_root = tempfile.mkdtemp(prefix='.okscript-', dir=import_base)
+            staging_root = tempfile.mkdtemp(prefix='.gpscript-', dir=import_base)
             staging_folder = os.path.join(staging_root, file_name)
             backup_folder = os.path.join(staging_root, '.previous')
             os.makedirs(staging_folder)
@@ -268,7 +268,7 @@ def import_script(okscript_path, import_base=None, max_size=MAX_ARCHIVE_SIZE, pr
                     with zf.open(member) as source, target.open('wb') as output:
                         shutil.copyfileobj(source, output)
                 if not os.path.isfile(os.path.join(staging_folder, MANIFEST_FILE)):
-                    raise ValueError("Invalid .okscript file: missing manifest.json")
+                    raise ValueError("Invalid .gpscript file: missing manifest.json")
                 if prepare_staging is not None:
                     prepare_staging(staging_folder)
                 if os.path.exists(import_folder):

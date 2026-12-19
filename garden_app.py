@@ -141,6 +141,7 @@ from garden_pilot.notifications import (
 )
 from garden_pilot.paths import ASSETS_DIR, CONFIG_DIR, ICON_PATH, LOG_DIR, TEMPLATE_DIR
 from garden_pilot.ui_theme import app_qss
+from garden_pilot.ui_icons import badge_icon, nav_badge
 from garden_pilot.plans import (
     PLANS_PATH,
     Plan,
@@ -712,14 +713,14 @@ class GardenWindow(QMainWindow):
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
-            default_width = min(1560, max(1280, available.width() - 120))
-            default_height = min(960, max(800, available.height() - 100))
+            default_width = min(1240, max(1180, available.width() - 120))
+            default_height = min(760, max(720, available.height() - 100))
             self.resize(
                 min(default_width, available.width()),
                 min(default_height, available.height()),
             )
         else:
-            self.resize(1480, 900)
+            self.resize(1240, 760)
         self.setMinimumSize(QSize(1180, 720))
         icon_path = ICON_PATH
         if icon_path.exists():
@@ -877,8 +878,11 @@ class GardenWindow(QMainWindow):
             key: index for index, (key, _label) in enumerate(self.page_entries)
         }
         for index, (_key, text) in enumerate(self.page_entries):
-            button = QPushButton(f"  {text}")
+            button = QPushButton(text)
             button.setObjectName("nav")
+            glyph, tone = nav_badge(_key)
+            button.setIcon(badge_icon(glyph, tone))
+            button.setIconSize(QSize(20, 20))
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
             self.nav_group.addButton(button, index)

@@ -11,7 +11,7 @@ import pyappify
 
 from gpcore.util.version import compare_versions
 
-logger = logging.getLogger("ok")
+logger = logging.getLogger("gpcore")
 
 APP_VERSION_ENV = "PYAPPIFY_APP_VERSION"
 APP_STARTING_VERSION_ENV = "PYAPPIFY_APP_STARTING_VERSION"
@@ -188,8 +188,8 @@ def main(argv=None):
         "onetime_tasks": [],
         "trigger_tasks": [],
     }
-    ok = GPCore(config)
-    gpcore.start()
+    runtime = GPCore(config)
+    runtime.start()
     return 0
 
 

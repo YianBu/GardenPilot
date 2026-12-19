@@ -47,10 +47,6 @@
             <translation>다운그레이드 성공 {from_version} -&gt; {to_version}</translation>
         </message>
         <message>
-            <source>ok-py Automation Tool</source>
-            <translation>ok-py 자동화 도구</translation>
-        </message>
-        <message>
             <source>Wuthering Waves</source>
             <translation>명조: 워더링 웨이브</translation>
         </message>
@@ -3186,8 +3182,8 @@ Critical: sound even in silent mode</source>
             <translation>스크립트 파일 선택</translation>
         </message>
         <message>
-            <source>OKScript Files (*.okscript);;All Files (*)</source>
-            <translation>OKScript 파일 (*.okscript);;모든 파일 (*)</translation>
+            <source>GardenPilot Script Files (*.gpscript);;All Files (*)</source>
+            <translation>GardenPilot 스크립트 파일 (*.gpscript);;모든 파일 (*)</translation>
         </message>
         <message>
             <source>Import failed</source>

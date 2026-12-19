@@ -20,3 +20,4 @@ class TaskSpec:
     requires_foreground: bool = False
     game: str = "wuthering"
     kind: str = "task"
+    icon: str = ""

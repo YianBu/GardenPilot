@@ -328,8 +328,8 @@ class MainWindow(KitWindow):
 
     def _game_starting_or_started(self):
         from gpcore import og
-        ok_instance = getattr(og, 'ok', None)
-        args = getattr(ok_instance, 'args', None) or {}
+        runtime = getattr(og, 'core', None)
+        args = getattr(runtime, 'args', None) or {}
         return game_starting_or_started(
             auto_start_enabled=bool(self.basic_global_config.get('Auto Start Game When App Starts')),
             start_task_requested=bool(args.get('task')),
@@ -567,8 +567,8 @@ class MainWindow(KitWindow):
                     self.handler.post(lambda: communicate.copyright.emit(), delay=1)
                 elif startup_version_change:
                     logger.info('skip copyright dialog because startup version change is shown on about tab')
-            # Check for .okscript file in command line arguments
-            self._check_okscript_args()
+            # Check for .gpscript file in command line arguments
+            self._check_gpscript_args()
         super().showEvent(event)
         if first_show:
             QTimer.singleShot(0, self.bring_to_front)
@@ -590,9 +590,9 @@ class MainWindow(KitWindow):
         create_app_shortcut(self.basic_global_config)
 
     def _start_deferred_mcp_server(self):
-        """Begin the MCP start ``OK.start`` postponed; False when there is none to do."""
+        """Start the deferred MCP server, if any; False when there is none to do."""
         from gpcore import og
-        runtime = getattr(og, 'ok', None)
+        runtime = getattr(og, 'core', None)
         if runtime is None or not runtime.take_deferred_mcp_start():
             return False
 
@@ -766,12 +766,12 @@ class MainWindow(KitWindow):
             self.tr('Remote Control'), "warning", duration=0,
             action=(self.tr('Disconnect'), lambda: self.executor.release_exclusive(owner)))
 
-    def _check_okscript_args(self):
-        """Check sys.argv for .okscript files and import them."""
+    def _check_gpscript_args(self):
+        """Check sys.argv for .gpscript files and import them."""
         import sys
         for arg in sys.argv[1:]:
-            if arg.lower().endswith('.okscript') and os.path.exists(arg):
-                logger.info(f'Found .okscript file in args: {arg}')
+            if arg.lower().endswith('.gpscript') and os.path.exists(arg):
+                logger.info(f'Found .gpscript file in args: {arg}')
                 try:
                     if hasattr(self, 'edit_task_tab'):
                         self.edit_task_tab._do_import(arg)
@@ -785,7 +785,7 @@ class MainWindow(KitWindow):
                         else:
                             alert_error(self.tr("Import failed: {error}").format(error=message))
                 except Exception as e:
-                    logger.error(f'Error importing .okscript file: {e}')
+                    logger.error(f'Error importing .gpscript file: {e}')
 
     def dispose(self):
         """Release app-wide hooks so a replacement window can take over, e.g. after a language change."""

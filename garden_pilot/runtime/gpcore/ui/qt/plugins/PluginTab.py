@@ -286,20 +286,20 @@ class PluginTab(QWidget):
         if self._busy or not self._confirm_import():
             return
         path, _filter = QFileDialog.getOpenFileName(
-            self.window(), self.tr('Install plugin'), '', self.tr('Plugins') + ' (*.zip *.okscript)')
+            self.window(), self.tr('Install plugin'), '', self.tr('Plugins') + ' (*.zip *.gpscript)')
         if path:
             self._start_job(lambda: prepare_local_plugin(path), self._install_prepared)
 
     def add_github(self):
         if self._busy or not self._confirm_import():
             return
-        dialog = Dialog(self, self.tr('GitHub repository'), ok_text=self.tr('Add from GitHub'), width=480)
+        dialog = Dialog(self, self.tr('GitHub repository'), confirm_text=self.tr('Add from GitHub'), width=480)
         try:
             repository = QLineEdit(dialog.panel)
             repository.setPlaceholderText('https://github.com/owner/repository')
             dialog.body.addWidget(repository)
-            dialog.ok_button.setEnabled(False)
-            repository.textChanged.connect(lambda text: dialog.ok_button.setEnabled(bool(text.strip())))
+            dialog.confirm_button.setEnabled(False)
+            repository.textChanged.connect(lambda text: dialog.confirm_button.setEnabled(bool(text.strip())))
             QTimer.singleShot(0, repository.setFocus)
             if dialog.exec():
                 value = repository.text()
@@ -318,7 +318,7 @@ class PluginTab(QWidget):
         if len(assets) == 1:
             selected = assets[0]
         else:
-            dialog = Dialog(self, self.tr('Release asset'), ok_text=self.tr('Install plugin'))
+            dialog = Dialog(self, self.tr('Release asset'), confirm_text=self.tr('Install plugin'))
             try:
                 choices = ComboBox([asset['name'] for asset in assets], dialog.panel)
                 dialog.body.addWidget(choices)
@@ -457,7 +457,7 @@ class PluginTab(QWidget):
         if self._busy:
             return
         if not confirm(self, self.tr('Delete plugin'), self.tr('Delete plugin "{}"?').format(entry['script_name']),
-                       ok_text=self.tr('Delete plugin'), danger=True):
+                       confirm_text=self.tr('Delete plugin'), danger=True):
             return
         try:
             og.task_manager.delete_imported_script(entry['file_name'])

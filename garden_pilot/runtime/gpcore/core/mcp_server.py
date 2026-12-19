@@ -123,11 +123,11 @@ def create_mcp_app(runner, token, port, request_exit=None):
         'These skills are for the consuming application: its tasks, config, assets, '
         'environment and tests, not for developing or publishing the GardenPilot library. '
         'Before creating or changing named image features, read get_skill("generate-templates"). '
-        'Keep full screenshots and coco_annotations.json in ok_templates, author with '
+        'Keep full screenshots and coco_annotations.json in gp_templates, author with '
         'CocoTemplateStore, and call generate_templates to export split features into '
         'assets/templates (gp_tasks/assets/templates for custom scripts). Use find_feature '
         'or find_one with original feature names; do not substitute hand-cropped runtime '
-        'PNGs or a custom cv2.matchTemplate loader. Full ok_templates screenshots can also '
+        'PNGs or a custom cv2.matchTemplate loader. Full gp_templates screenshots can also '
         'be used directly as regression-test fixtures with TaskTestCase.set_image or '
         'FeatureSet; read get_skill("write-test") for testing. '
         'For existing tasks, prefer list_tasks, edit the returned source files in place, '
@@ -251,7 +251,7 @@ class LocalMcpServer:
         self.port = int(config.get('port', 8765))
         if not 0 <= self.port <= 65535:
             raise ValueError('mcp.port must be between 0 and 65535')
-        self.token = os.environ.get('OK_SCRIPT_MCP_TOKEN') or secrets.token_urlsafe(32)
+        self.token = os.environ.get('GARDENPILOT_MCP_TOKEN') or secrets.token_urlsafe(32)
         app = runtime.headless_app if runtime.should_init_task_manager_headless() else runtime.app
         self.runner = McpTaskRunner(runtime.task_executor, app, runtime.screenshot,
                                     config.get('artifact_directory', 'logs/mcp'), self._prepare_device,
@@ -326,7 +326,7 @@ class LocalMcpServer:
                 finally:
                     self._remove_connection_files()
 
-            self._thread = threading.Thread(target=serve, name='ok-mcp', daemon=True)
+            self._thread = threading.Thread(target=serve, name='gp-mcp', daemon=True)
             self._thread.start()
             deadline = time.monotonic() + 10
             while not self._server.started:

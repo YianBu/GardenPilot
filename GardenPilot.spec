@@ -54,7 +54,7 @@ for package in ("gpcore", "src", "pyappify"):
     binaries += package_binaries
     hiddenimports += package_hidden
 
-for folder in ("assets", "configs", "icons", "i18n"):
+for folder in ("assets", "configs", "i18n"):
     source = os.path.join(engine_dir, folder)
     if os.path.isdir(source):
         datas.append((source, os.path.join("garden_pilot", "ww", "engine", folder)))

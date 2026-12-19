@@ -20,7 +20,7 @@ def filename_key(value):
 class CocoTemplateStore:
     """Own filesystem and COCO mutations used by the desktop UI."""
 
-    def __init__(self, folder="ok_templates", coco_name="coco_annotations.json"):
+    def __init__(self, folder="gp_templates", coco_name="coco_annotations.json"):
         self.folder = Path(folder).resolve()
         self.folder.mkdir(parents=True, exist_ok=True)
         self.coco_path = self.folder / coco_name

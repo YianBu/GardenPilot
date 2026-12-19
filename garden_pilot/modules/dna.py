@@ -10,6 +10,7 @@ from .base import RunContext
 DNA_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
         key="dna_daily",
+        icon="routine",
         name="二重螺旋每日",
         description=(
             "自动启动云游戏，完成夜航手册 LV80 与避险或扼守 3 轮，"
@@ -23,6 +24,7 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
     ),
     TaskSpec(
         key="dna_mijin",
+        icon="maze",
         name="二重螺旋-迷津",
         description="在云游戏中自动进入迷津，按角色手法战斗、领取时之纺线并循环下一局。",
         badge="活动",

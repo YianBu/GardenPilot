@@ -2,7 +2,6 @@ import re
 
 from gpcore import Logger
 from src.task.DomainTask import DomainTask
-from src.task.task_icons import task_icon
 
 logger = Logger.get_logger(__name__)
 
@@ -12,9 +11,7 @@ class SimulationTask(DomainTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '模拟领域'
-        self.icon = task_icon('simulation')
         self.group_name = 'Daily Activities'
-        self.group_icon = task_icon('category-daily')
         self.description = '自动刷取模拟领域。'
         self.support_schedule_task = True
         self.default_config = {

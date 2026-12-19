@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from .run_reports import latest_task_result, open_report
 from .tasks import TASK_SPECS
+from .ui_icons import IconBadge, spec_icon
 from .ui_theme import (
     ACCENT,
     STOPPED,
@@ -202,6 +203,8 @@ class TaskCard(QFrame):
 
         header = QHBoxLayout()
         header.setSpacing(8)
+        self.badge = IconBadge(spec.icon or "routine", 26)
+        header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         name = QLabel(spec.name)
         name.setObjectName("sectionTitle")
         header.addWidget(name)
@@ -530,6 +533,9 @@ class WeeklyTaskRow(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 10, 10)
         layout.setSpacing(8)
+
+        self.badge = IconBadge(spec_icon(key), 26)
+        layout.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         text = QVBoxLayout()
         text.setSpacing(2)

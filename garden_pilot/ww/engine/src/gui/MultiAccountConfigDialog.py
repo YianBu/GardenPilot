@@ -8,7 +8,7 @@ class MultiAccountConfigDialog(Dialog):
 
     def __init__(self, parent, task):
         super().__init__(parent, task.tr('Multi-account configuration'),
-                         ok_text=task.tr('Save and Close'), cancel_text=task.tr('Close'))
+                         confirm_text=task.tr('Save and Close'), cancel_text=task.tr('Close'))
         self.task = task
         self.editor = MultiAccountConfigTab(execution_owner=task)
         self.editor.executor = task.executor

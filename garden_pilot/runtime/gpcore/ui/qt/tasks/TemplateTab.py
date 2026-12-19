@@ -23,7 +23,7 @@ from gpcore.util.logger import Logger
 
 logger = Logger.get_logger(__name__)
 
-TEMPLATE_FOLDER = 'ok_templates'
+TEMPLATE_FOLDER = 'gp_templates'
 COCO_JSON = 'coco_annotations.json'
 THUMB_SIZE = 160
 CARD_PADDING = 8
@@ -161,7 +161,7 @@ def get_categories_by_filename(coco_data):
 
 
 def save_template_screenshot():
-    """Capture a frame and save it to ok_templates.
+    """Capture a frame and save it to gp_templates.
 
     Returns the saved path, or None when no frame could be captured.
     """
@@ -821,7 +821,7 @@ class TemplateTab(QWidget):
         self.center_screenshot_btn.setEnabled(mutations_enabled)
 
     def take_screenshot(self):
-        """Capture a frame in the background and save it to ok_templates."""
+        """Capture a frame in the background and save it to gp_templates."""
         if self._capturing:
             return
         if og.device_manager.capture_method is None:
@@ -889,7 +889,7 @@ class TemplateTab(QWidget):
 
         if confirm(self, self.tr('Confirm Delete'),
                    self.tr("Are you sure you want to delete '{}'?").format(os.path.basename(self.selected_image)),
-                   ok_text=self.tr("Delete"), danger=True):
+                   confirm_text=self.tr("Delete"), danger=True):
             try:
                 image_path = self.selected_image
                 filename = os.path.basename(image_path)
@@ -966,7 +966,7 @@ class TemplateTab(QWidget):
             alert_error(self.tr("No annotations to save."))
             return
 
-        dlg = Dialog(self, self.tr('Generate function'), ok_text=self.tr('OK'), cancel_text=self.tr('Cancel'))
+        dlg = Dialog(self, self.tr('Generate function'), confirm_text=self.tr('OK'), cancel_text=self.tr('Cancel'))
         panel = dlg.panel
         radio_split = QRadioButton(self.tr('Split(Recommend)'), panel)
         radio_compress = QRadioButton(self.tr('Compress (obsolete)'), panel)

@@ -43,7 +43,7 @@ def load_config(target=None):
 def run_task_command(args):
     task = args.task_name or args.task
     if not task:
-        raise ValueError("Task name is required. Use: ok run_task TaskName")
+        raise ValueError("Task name is required. Use: gpcore run_task TaskName")
 
     from gpcore import run_task
 
@@ -85,7 +85,7 @@ def run_mcp_command(args):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="ok")
+    parser = argparse.ArgumentParser(prog="gpcore")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_task_parser = subparsers.add_parser("run_task", help="Run a task without starting the UI")
@@ -128,7 +128,7 @@ def main(argv=None):
     try:
         return args.func(args)
     except Exception as e:
-        parser.exit(1, f"ok: error: {e}\n")
+        parser.exit(1, f"gpcore: error: {e}\n")
 
 
 if __name__ == "__main__":

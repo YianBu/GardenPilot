@@ -343,10 +343,6 @@ class EditTaskTab(QWidget):
         self.tools_layout.setContentsMargins(0, 0, 0, 0)
         self.tools_layout.setSpacing(8)
 
-        self.guide_button = Button(self.tr("Guide"), "help", "subtle")
-        self.guide_button.clicked.connect(self.open_guide)
-        self.tools_layout.addWidget(self.guide_button)
-
         self.record_button = Button(self.tr("Record"), "camera")
         self.record_button.clicked.connect(self.toggle_record)
         self.tools_layout.addWidget(self.record_button)
@@ -538,7 +534,7 @@ class EditTaskTab(QWidget):
         """``"save"``, ``"discard"`` or ``"cancel"`` for unsaved edits."""
         dialog = Dialog(self, self.tr('Save Changes'),
                         self.tr("The current task has unsaved changes. Do you want to save them?"),
-                        ok_text=self.tr('Save'))
+                        confirm_text=self.tr('Save'))
         try:
             dialog.add_button("discard", self.tr("Don't Save"))
             dialog.exec()
@@ -607,9 +603,6 @@ class EditTaskTab(QWidget):
         except Exception as e:
             logger.error(f"Error switching tab: {e}")
 
-    def open_guide(self):
-        QDesktopServices.openUrl(QUrl("https://github.com/ok-oldking/ok-py"))
-
     def _set_recording(self, recording):
         self.run_button.setText(self.tr("Stop") if recording else self.tr("Run"))
         self.run_button.set_icon("pause" if recording else "play")
@@ -622,7 +615,7 @@ class EditTaskTab(QWidget):
 
         if not recorder.is_recording:
             dialog = Dialog(self, self.tr('Warning'), self.tr("Record will override the current script logic. Continue?"),
-                            ok_text=self.tr('OK'), cancel_text=self.tr('Cancel'))
+                            confirm_text=self.tr('OK'), cancel_text=self.tr('Cancel'))
             loop_combo = ComboBox([self.tr("No loop"), self.tr("Loop x times"), self.tr("Loop infinitely")],
                                   dialog.panel)
             loop_count_input = NumberBox(10, 1, 999999, parent=dialog.panel)
@@ -742,7 +735,7 @@ class EditTaskTab(QWidget):
 
         if confirm(self, self.tr('Confirm Delete'),
                    self.tr("Are you sure you want to delete {}?").format(os.path.basename(self.python_file)),
-                   ok_text=self.tr("Delete Task"), danger=True):
+                   confirm_text=self.tr("Delete Task"), danger=True):
             try:
                 if self.task:
                     og.task_manager.delete_task(self.task)
@@ -802,7 +795,7 @@ class EditTaskTab(QWidget):
     def create_task(self):
         from gpcore.ui.qt.util.Alert import alert_error
 
-        dialog = Dialog(self, self.tr('Create Task'), ok_text=self.tr('Confirm'), cancel_text=self.tr('Cancel'))
+        dialog = Dialog(self, self.tr('Create Task'), confirm_text=self.tr('Confirm'), cancel_text=self.tr('Cancel'))
         class_name_input = QLineEdit(dialog.panel)
         class_name_input.setPlaceholderText("MyTask")
         task_name_input = QLineEdit(dialog.panel)
@@ -836,7 +829,7 @@ class {class_name}({base_class}):
         super().__init__(*args, **kwargs)
         self.name = "{task_name}"
         self.description = "{task_desc}"
-        self.instructions = \"\"\"<a href="https://github.com/ok-oldking/ok-py">ok-py</a>\"\"\"
+        self.instructions = \"\"\"GardenPilot\"\"\"
 
     def run(self):
         pass
@@ -874,7 +867,7 @@ class {class_name}({base_class}):
             if task not in tasks:
                 tasks.append(task)
 
-        dialog = Dialog(self, self.tr('Copy Task'), ok_text=self.tr('Confirm'), cancel_text=self.tr('Cancel'))
+        dialog = Dialog(self, self.tr('Copy Task'), confirm_text=self.tr('Confirm'), cancel_text=self.tr('Cancel'))
         task_dropdown = ComboBox(parent=dialog.panel)
         task_dropdown.setPlaceholderText(self.tr("Select task to copy..."))
         for task in tasks:
@@ -951,7 +944,7 @@ class {class_name}({base_class}):
             return
 
         manifest = load_manifest()
-        dialog = Dialog(self, self.tr('Export Script'), ok_text=self.tr('Export'), cancel_text=self.tr('Cancel'),
+        dialog = Dialog(self, self.tr('Export Script'), confirm_text=self.tr('Export'), cancel_text=self.tr('Cancel'),
                         width=480)
         panel = dialog.panel
 
@@ -1020,7 +1013,7 @@ class {class_name}({base_class}):
 
         file_path, _ = QFileDialog.getOpenFileName(
             self, self.tr('Select Script File'), '',
-            self.tr('OKScript Files (*.okscript);;All Files (*)')
+            self.tr('GardenPilot Script Files (*.gpscript);;All Files (*)')
         )
 
         if not file_path:

@@ -6,6 +6,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from .ui_icons import badge_radius, paint_badge, step_badge
+
 
 def repolish(widget) -> None:
     style = widget.style()
@@ -126,18 +128,95 @@ class StepGlyph(QWidget):
         painter.drawEllipse(ring)
 
 
-class StepRow(QFrame):
-    """One hairline row of a flow card: glyph, title, detail."""
+class StepBadge(QWidget):
+    """Direction-B step icon: a tinted badge tile with a state ring or corner mark."""
 
-    def __init__(self, parent=None) -> None:
+    _MARKERS = {
+        "done": "#16A34A",
+        "failed": "#DC2626",
+        "stopped": "#A1A1AA",
+    }
+
+    def __init__(self, step_key: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(32, 32)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._glyph, self._tone = step_badge(step_key)
+        self._state = "pending"
+
+    def set_state(self, state: str) -> None:
+        if state != self._state:
+            self._state = state
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        badge = QRectF(1.0, 1.0, 26.0, 26.0)
+        state = self._state
+        if state == "pending":
+            painter.setOpacity(0.62)
+            paint_badge(painter, badge, self._glyph, self._tone)
+            painter.end()
+            return
+        paint_badge(painter, badge, self._glyph, self._tone)
+        if state == "running":
+            pen = QPen(QColor("#4F46E5"))
+            pen.setWidthF(1.8)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            radius = badge_radius(28.0)
+            painter.drawRoundedRect(QRectF(0.2, 0.2, 27.6, 27.6), radius, radius)
+            painter.end()
+            return
+        color = self._MARKERS.get(state)
+        if color is None:
+            painter.end()
+            return
+        cx, cy = 25.2, 25.2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(QPointF(cx, cy), 6.6, 6.6)
+        painter.setBrush(QColor(color))
+        painter.drawEllipse(QPointF(cx, cy), 5.2, 5.2)
+        pen = QPen(QColor("#FFFFFF"))
+        pen.setWidthF(1.7)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        if state == "done":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolyline(
+                QPolygonF(
+                    [
+                        QPointF(cx - 2.5, cy + 0.1),
+                        QPointF(cx - 0.7, cy + 1.9),
+                        QPointF(cx + 2.7, cy - 1.8),
+                    ]
+                )
+            )
+        elif state == "failed":
+            painter.drawLine(QPointF(cx - 1.9, cy - 1.9), QPointF(cx + 1.9, cy + 1.9))
+            painter.drawLine(QPointF(cx + 1.9, cy - 1.9), QPointF(cx - 1.9, cy + 1.9))
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.drawRoundedRect(QRectF(cx - 1.7, cy - 1.7, 3.4, 3.4), 0.9, 0.9)
+        painter.end()
+
+
+class StepRow(QFrame):
+    """One hairline row of a flow card: badge, title, detail."""
+
+    def __init__(self, step_key: str = "", parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("daStep")
         self.setProperty("state", "pending")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 7, 10, 7)
         layout.setSpacing(10)
-        self.glyph = StepGlyph()
-        layout.addWidget(self.glyph, 0, Qt.AlignmentFlag.AlignTop)
+        self.glyph = StepBadge(step_key)
+        layout.addWidget(self.glyph, 0, Qt.AlignmentFlag.AlignVCenter)
         labels = QVBoxLayout()
         labels.setContentsMargins(0, 0, 0, 0)
         labels.setSpacing(1)

@@ -815,7 +815,7 @@ def generate_templates(coco_json, target_folder=os.path.join('assets', 'template
             # Moving directly from TemporaryDirectory carries its private Windows
             # ACL into the export. Create a file in output so it inherits the
             # destination's permissions, then atomically replace the old crop.
-            fd, publish_path = tempfile.mkstemp(dir=output, prefix='.ok-template-', suffix='.tmp')
+            fd, publish_path = tempfile.mkstemp(dir=output, prefix='.gp-template-', suffix='.tmp')
             os.close(fd)
             try:
                 shutil.copyfile(os.path.join(stage, filename), publish_path)
@@ -1089,7 +1089,7 @@ def save_image_with_metadata(image, image_path, new_path):
         metadata = PngInfo()
 
         metadata.add_text('compressed', '1')
-        metadata.add_text("Author", "ok_compress")
+        metadata.add_text("Author", "GardenPilot")
         metadata.add_text("Description", "This is a sample image")
 
         if os.path.normpath(image_path) != os.path.normpath(new_path):

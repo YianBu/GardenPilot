@@ -18,7 +18,7 @@ class TemplateInputDialog(Dialog):
         message = "\n\n".join(text for text in (translated_title if translated_title != title else "", doc) if text)
         from PySide6.QtCore import QCoreApplication
         translate = lambda text: QCoreApplication.translate('TemplateInputDialog', text)
-        super().__init__(parent, title, message or None, ok_text=translate('Confirm'),
+        super().__init__(parent, title, message or None, confirm_text=translate('Confirm'),
                          cancel_text=translate('Cancel'), width=560)
         self.titleLabel = self.title_label
 

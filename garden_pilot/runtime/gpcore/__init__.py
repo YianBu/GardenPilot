@@ -168,7 +168,6 @@ __all__ = [
     'HeadlessApp',
     'Logger',
     'GPCore',
-    'OkGlobals',
     'Response',
     'og',
     'run_task',
@@ -676,7 +675,7 @@ class Response:
         self.data = None
 
 
-## OK.py
+## GPCore
 
 
 class GPCore:
@@ -734,7 +733,7 @@ class GPCore:
         logger.info(f"GardenPilot init {config.get('version')}, {sys.argv}, pid={os.getpid()} config: {config}")
         if self.debug:
             logger.debug(f"environment contains {len(os.environ)} entries")
-        # pyappify logs printf-style (log.info("%s", value)), which ok's Logger does not accept.
+        # pyappify logs printf-style (log.info("%s", value)), which gpcore's Logger does not accept.
         from gpcore.util.logger import get_std_logger
         pyappify.logger = get_std_logger('pyappify')
         logger.info(
@@ -802,7 +801,7 @@ class GPCore:
                 or self.args.get('headless', False))
 
     def start(self):
-        logger.info(f'OK start id:{id(self)} pid:{os.getpid()}')
+        logger.info(f'gpcore start id:{id(self)} pid:{os.getpid()}')
         try:
             ui_config = resolve_ui_config(self.config)
             use_gui = (ui_config is not None and ui_config["type"] == "qt"

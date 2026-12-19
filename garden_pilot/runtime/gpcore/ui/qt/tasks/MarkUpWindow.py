@@ -128,7 +128,7 @@ class BBoxDialog(Dialog):
         self.current_image_name = current_image_name
         self.editing_original_name = editing_original_name
         self.titleLabel = self.title_label
-        self.yesButton = self.ok_button
+        self.yesButton = self.confirm_button
         self.cancelButton = self.cancel_button
         panel = self.panel
 
@@ -661,7 +661,7 @@ class AnnotationCanvas(QWidget):
             ann = self.annotations[idx]
             cat = ann.get('category', '')
             if confirm(self, self.tr('Confirm Delete'), self.tr("Are you sure you want to delete '{}'?").format(cat),
-                       ok_text=self.tr("Delete"), danger=True):
+                       confirm_text=self.tr("Delete"), danger=True):
                 self.annotations.pop(idx)
                 self.selected_ann_index = -1
                 self.hovered_ann_index = -1

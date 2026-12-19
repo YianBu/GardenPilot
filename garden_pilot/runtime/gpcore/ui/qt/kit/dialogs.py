@@ -22,11 +22,11 @@ class Dialog(QWidget):
     accepted = Signal()
     rejected = Signal()
 
-    def __init__(self, parent: QWidget, title: str, message: str = None, ok_text: str = None,
+    def __init__(self, parent: QWidget, title: str, message: str = None, confirm_text: str = None,
                  cancel_text: str = None, danger: bool = False, width: int = 440,
                  primary_text: str = None):
         if primary_text is not None:
-            ok_text = primary_text
+            confirm_text = primary_text
         window = parent.window()
         super().__init__(window)
         self._result = False
@@ -45,16 +45,16 @@ class Dialog(QWidget):
         self.body.setSpacing(10)
 
         self.cancel_button = Button(cancel_text or self.tr("Cancel"))
-        self.ok_button = Button(ok_text or self.tr("OK"), variant="danger" if danger else "primary")
+        self.confirm_button = Button(confirm_text or self.tr("OK"), variant="danger" if danger else "primary")
         # Compatibility alias used by the vendored NTE character-center UI.
-        self.primary_button = self.ok_button
+        self.primary_button = self.confirm_button
         self.cancel_button.clicked.connect(self.reject)
-        self.ok_button.clicked.connect(self.accept)
+        self.confirm_button.clicked.connect(self.accept)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
-        buttons.addWidget(self.ok_button)
+        buttons.addWidget(self.confirm_button)
         self._buttons = buttons
 
         layout = QVBoxLayout(self.panel)
@@ -94,7 +94,7 @@ class Dialog(QWidget):
         self._fit()
         self.show()
         self.raise_()
-        self.ok_button.setFocus()
+        self.confirm_button.setFocus()
 
     def exec(self) -> bool:
         self.open()
@@ -137,8 +137,8 @@ class Dialog(QWidget):
             else:
                 self.accept()
         elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            # A disabled OK means the dialog is not ready to be accepted.
-            if self.ok_button.isEnabled():
+            # A disabled confirm button means the dialog is not ready to be accepted.
+            if self.confirm_button.isEnabled():
                 self.accept()
         else:
             super().keyPressEvent(event)
@@ -153,10 +153,10 @@ class Dialog(QWidget):
         painter.fillRect(self.rect(), theme.color("scrim"))
 
 
-def confirm(parent: QWidget, title: str, message: str = None, ok_text: str = None, danger: bool = False) -> bool:
+def confirm(parent: QWidget, title: str, message: str = None, confirm_text: str = None, danger: bool = False) -> bool:
     """Ask a yes/no question in ``parent``'s window and wait for the answer."""
 
-    dialog = Dialog(parent, title, message, ok_text=ok_text, danger=danger)
+    dialog = Dialog(parent, title, message, confirm_text=confirm_text, danger=danger)
     try:
         return dialog.exec()
     finally:
