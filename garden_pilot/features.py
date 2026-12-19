@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +71,26 @@ class TemplateSet:
         self._cache: dict[str, Template] = {}
         self._scan()
 
+    @staticmethod
+    def _png_size(path: Path) -> tuple[int, int] | None:
+        """Read width/height from the PNG IHDR chunk without decoding pixels."""
+        try:
+            with path.open("rb") as handle:
+                header = handle.read(24)
+        except OSError:
+            return None
+        if (
+            len(header) < 24
+            or header[:8] != b"\x89PNG\r\n\x1a\n"
+            or header[12:16] != b"IHDR"
+        ):
+            return None
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if width <= 0 or height <= 0:
+            return None
+        return width, height
+
     def _scan(self) -> None:
         if not self.folder.is_dir():
             raise FileNotFoundError(f"template folder not found: {self.folder}")
@@ -77,17 +98,18 @@ class TemplateSet:
             match = _TEMPLATE_RE.match(path.name)
             if not match:
                 continue
-            image = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
-            if image is None:
+            size = self._png_size(path)
+            if size is None:
                 raise ValueError(f"cannot read template: {path}")
+            image_width_px, image_height_px = size
             name = match.group("name")
             image_width = int(match.group("iw"))
             image_height = int(match.group("ih"))
             x = int(match.group("x"))
             y = int(match.group("y"))
             scale = min(self.screen_width / image_width, self.screen_height / image_height)
-            width = max(1, round(image.shape[1] * scale))
-            height = max(1, round(image.shape[0] * scale))
+            width = max(1, round(image_width_px * scale))
+            height = max(1, round(image_height_px * scale))
             x = _anchor(x, image_width, self.screen_width, scale, "hcenter" in name or name in self.hcenter)
             y = _anchor(y, image_height, self.screen_height, scale, "vcenter" in name or name in self.vcenter)
             self._meta[name] = TemplateMeta(name, path.name, x, y, width, height)
@@ -120,3 +142,28 @@ class TemplateSet:
 
     def __contains__(self, name: object) -> bool:
         return name in self._meta
+
+
+_TEMPLATE_SETS: dict = {}
+_TEMPLATE_SETS_LOCK = threading.Lock()
+
+
+def get_template_set(
+    folder: str | Path,
+    screen: tuple[int, int] = (1920, 1080),
+    hcenter: tuple[str, ...] = (),
+    vcenter: tuple[str, ...] = (),
+) -> TemplateSet:
+    """Return a process-wide cached TemplateSet for the same folder/screen."""
+    key = (
+        str(Path(folder).resolve()),
+        tuple(screen),
+        tuple(hcenter),
+        tuple(vcenter),
+    )
+    with _TEMPLATE_SETS_LOCK:
+        cached = _TEMPLATE_SETS.get(key)
+        if cached is None:
+            cached = TemplateSet(folder, screen=screen, hcenter=hcenter, vcenter=vcenter)
+            _TEMPLATE_SETS[key] = cached
+        return cached

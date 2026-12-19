@@ -738,7 +738,8 @@ class WorkshopDialog(Dialog):
         self.update_button.clicked.connect(self._request_update)
         self.update_all_button.clicked.connect(lambda: self._start_updates(self.entries))
         theme.changed.connect(self._refresh_update_indicators)
-        self.reload_catalog(force_refresh=service is not None)
+        # Show the cached catalog immediately; the refresh button forces a network update.
+        self.reload_catalog(force_refresh=False)
 
     def _configure_mode(self) -> None:
         if self.metadata_only:

@@ -1,28 +1,37 @@
-"""Volleyball star for the NTE board.
+"""异环（NTE）· 排球之星：完整的类原版排球流程。
 
-The complete upstream flow is kept in
-``garden_pilot/nte/combat_vendor/nte_combat/tasks/VolleyballTask.py``.  It
-handles serving, spiking, the four-pass reset, experience farming, three-star
-clears and weekly matches with the two recorded player clicks.
+完整流程位于 ``garden_pilot/nte/combat_vendor/nte_combat/tasks/VolleyballTask.py``，
+包含发球、扣球、四传重置、经验刷取、三星通关，以及按两次球员点击执行的周赛。
 """
 
 from __future__ import annotations
 
+import threading
+import time
+
+import cv2
+import numpy as np
+
 from ..base import NteTask
+from ...errors import StopRequested
 
 WHITE = {"r": (244, 255), "g": (244, 255), "b": (244, 255)}
 SPIKE_BLUE = {"r": (71, 100), "g": (155, 175), "b": (167, 187)}
 SERVICE_UPPER = (0.947, 0.405, 0.965, 0.419)
 SERVICE_LOWER = (0.947, 0.514, 0.965, 0.530)
 SPIKE_BOX = (0.8562, 0.8500, 0.9137, 0.9243)
+WEEKLY_LINE_HSV_LOW = (18, 140, 140)
+WEEKLY_LINE_HSV_HIGH = (38, 255, 255)
+WEEKLY_COURT_MIN_RATIO = 0.012
 
 MODE_NAMES = {"wc": "自动周赛"}
 
 
 class NteVolleyballTask(NteTask):
     key = "nte_volleyball"
-    name = "排球之星"
+    name = "异环-排球之星"
     group = "其他"
+    mode_name = "自动周赛"
     requires_ocr = False
     requires_foreground = True
 
@@ -43,11 +52,19 @@ class NteVolleyballTask(NteTask):
     def run(self) -> None:
         """Delegate to the complete original volleyball task."""
         settings = self.settings
-        self.ensure_login_if_needed()
-        minutes = float(getattr(settings, "volleyball_minutes", 60.0))
-        self.status("排球之星")
+        test_mode = str(getattr(settings, "volleyball_mode", "wc")).lower() == "test"
+        # Volleyball starts from the open world and navigates through ESC →
+        # 都市大亨.  Wait for the team bar (login/loading included) instead of
+        # treating a not-yet-ready client as "no login needed".
+        if test_mode:
+            self.log_info("排球测试模式：不等待大世界、不做赛前导航，直接执行比赛内操作")
+        else:
+            self.ensure_main()
+        minutes = float(getattr(settings, "volleyball_minutes", 15.0))
+        self.status(self.name)
+        mode_name = getattr(self, "mode_name", MODE_NAMES["wc"])
         self.log_info(
-            f"使用完整原版排球流程：{MODE_NAMES['wc']}，"
+            f"使用完整原版排球流程：{mode_name}，"
             f"运行 {minutes:g} 分钟"
         )
         from ..combat_runner import run_volleyball_task
@@ -56,21 +73,255 @@ class NteVolleyballTask(NteTask):
         if self.stopped():
             self.status("已停止")
             return
-        self._return_to_world()
+        if not test_mode:
+            self._return_to_world()
         if not ok:
             self.status("失败")
-            raise RuntimeError("排球之星未完成，请查看异环引擎日志")
+            raise RuntimeError(f"{self.name}未完成，请查看异环引擎日志")
         self.status("已完成")
-        self.log_info("排球之星结束")
+        self.log_info(f"{self.name}结束")
 
     def _return_to_world(self) -> None:
         """排球结束后可能还停在比赛/菜单里，多按几次 ESC 回到大世界。"""
+        # A completed weekly match can leave a court/cinematic view that still
+        # exposes the HP bar.  Close the top layer once before trusting the
+        # team check, so the task does not finish on the result screen.
+        self._close_result_screen()
+        self.press_foreground("esc", times=1, interval=0.3)
+        self.sleep(1.2)
         for _ in range(6):
+            if self._close_result_screen():
+                continue
             if self.is_in_team():
                 self.sleep(0.8)
                 if self.is_in_team():
                     self.log_info("已回到大世界")
                     return
-            self.log_info("排球结束，按 ESC 返回大世界")
+            self.log_info(f"{self.name}结束，按 ESC 返回大世界")
             self.press_foreground("esc", times=1, interval=0.3)
             self.sleep(1.2)
+        self.log_warning(f"{self.name}结束，但未确认回到大世界")
+
+    def _close_result_screen(self) -> bool:
+        """Weekly tournament results can use a generic top-right X close button."""
+        try:
+            box = self.find("volleyball_result_close", threshold=0.72)
+        except Exception:
+            box = None
+        if box is None:
+            return False
+        self.log_info("关闭周常排球结算界面")
+        self.click(box=box, after_sleep=2.0)
+        self.sleep(0.8)
+        return True
+
+
+class NteVolleyballEnergyTask(NteVolleyballTask):
+    """Play rookie volleyball until the open-world energy counter reaches 0."""
+
+    key = "nte_volleyball_energy"
+    name = "异环-排球清活力"
+    mode_name = "清活力"
+    requires_ocr = True
+    COURT_BOX = (0.55, 0.44, 0.84, 0.64)
+
+    def run(self) -> None:
+        from ..combat_runner import run_volleyball_energy_task
+        from ..launcher import close_nte_session, launch_nte
+
+        self._owned_capture = None
+        try:
+            self._prepare_client()
+        except StopRequested:
+            raise
+        except Exception as error:  # noqa: BLE001 - the engine loop retries
+            self.log_info(f"排球清活力：启动时未确认大世界：{error}，继续尝试")
+        self.status(self.name)
+        self.log_info(
+            "排球清活力：自动读取右上角活力，胜利每场按 40 计算，失败按 0 计算；"
+            "只在手动停止或活力清空后结束。"
+        )
+
+        stop_event = threading.Event()
+
+        def watch_stop() -> None:
+            while not stop_event.wait(0.2):
+                if self.stopped():
+                    stop_event.set()
+                    return
+
+        threading.Thread(target=watch_stop, daemon=True).start()
+        failures = 0
+        relaunch_streak = 0
+        try:
+            while not self.stopped():
+                try:
+                    result = run_volleyball_energy_task(
+                        self.settings, self.log_info, self.stopped
+                    )
+                except StopRequested:
+                    raise
+                except Exception as error:  # noqa: BLE001 - retry the client
+                    self.log_info(
+                        f"排球清活力：引擎启动失败：{error}（连续第 {failures + 1} 次）"
+                    )
+                    result = {"error": str(error)}
+                if self.stopped():
+                    break
+                if result.get("completed"):
+                    self.status("已完成")
+                    self.log_info("排球清活力：目标完成，活力已清空")
+                    return
+
+                failures += 1
+                reason = str(result.get("reason") or result.get("error") or "")
+                detail = f"：{reason}" if reason else ""
+                self.log_info(
+                    f"排球清活力：本次未完成{detail}（连续第 {failures} 次），继续恢复"
+                )
+                if result.get("need_relaunch") or failures >= 5:
+                    relaunch_streak += 1
+                    if relaunch_streak > 5:
+                        self.log_info(
+                            "排球清活力：连续重拉 5 次仍未恢复，等待 60 秒后继续"
+                        )
+                        relaunch_streak = 0
+                        self.sleep(60.0)
+                    self.log_info("排球清活力：升级恢复，关闭并重新拉起异环")
+                    try:
+                        close_nte_session(self.log_info)
+                    except Exception as error:  # noqa: BLE001 - recovery continues
+                        self.log_info(f"排球清活力：关闭异环失败：{error}")
+                    failures = 0
+                    self.sleep(3.0)
+
+                if not launch_nte(self.log_info, stop_event, timeout=300):
+                    self.log_info("排球清活力：未能拉起异环，10 秒后重试")
+                    self.sleep(10.0)
+                    continue
+                if not self._wait_for_window():
+                    self.log_info("排球清活力：暂未找到异环窗口，稍后重试")
+                    self.sleep(10.0)
+                    continue
+                try:
+                    self._prepare_client(600)
+                except StopRequested:
+                    raise
+                except Exception as error:  # noqa: BLE001 - keep waiting
+                    self.log_info(f"排球清活力：等待大世界失败：{error}")
+                    self.sleep(10.0)
+        finally:
+            stop_event.set()
+            if self._owned_capture is not None:
+                try:
+                    self._owned_capture.close()
+                except Exception:
+                    pass
+        if self.stopped():
+            self.status("已停止")
+            self.log_info("排球清活力：用户停止，结束任务")
+
+    def _rebind_window(self) -> bool:
+        """Refresh capture/input after the client was closed and relaunched."""
+        from ...capture import create_capture
+        from ...games import get_game
+        from ...window import find_game_window
+
+        try:
+            window = find_game_window("nte")
+            if window is None:
+                return False
+            current = getattr(self.capture, "window", None)
+            if current is not None and getattr(current, "hwnd", None) == window.hwnd:
+                self.input.hwnd = window.hwnd
+                self.input.client_size = window.client_rect
+                self.input.use_foreground = True
+                self._foreground = None
+                self.frame = None
+                return True
+            capture, backend = create_capture(window, screen=get_game("nte").screen)
+            if self._owned_capture is not None:
+                try:
+                    self._owned_capture.close()
+                except Exception:
+                    pass
+            self._owned_capture = capture
+            self.capture = capture
+            # Keep the same GameInput object: the shared task runner may hand
+            # it to the next task in the same game group.
+            self.input.hwnd = window.hwnd
+            self.input.client_size = window.client_rect
+            self.input.use_foreground = True
+            self._foreground = None
+            self.frame = None
+            self.log_info(f"排球清活力：重新绑定异环窗口（{backend}）")
+            return True
+        except Exception as error:  # noqa: BLE001 - retry on the next poll
+            self.log_info(f"排球清活力：重新绑定窗口失败：{error}")
+            return False
+
+    def _wait_for_window(self, timeout: float = 120.0) -> bool:
+        deadline = time.time() + max(5.0, timeout)
+        while time.time() < deadline:
+            if self.stopped():
+                return False
+            if self._rebind_window():
+                return True
+            self.sleep(2.0)
+        return False
+
+    def _at_court(self) -> bool:
+        return (
+            self.find(
+                "volleyball_start_prompt",
+                threshold=0.70,
+                box=self.COURT_BOX,
+            )
+            is not None
+        )
+
+    def _at_rookie_court(self) -> bool:
+        """The weekly stadium also shows 开始比赛, so check its court lines."""
+        return self._at_court() and not self._weekly_court_visual()
+
+    def _weekly_court_visual(self) -> bool:
+        """The weekly arena keeps yellow court/seating lines."""
+        frame = self.frame
+        if frame is None or not frame.size:
+            return False
+        height, width = frame.shape[:2]
+        crop = frame[
+            int(height * 0.10) : int(height * 0.98),
+            int(width * 0.02) : int(width * 0.92),
+        ]
+        if crop.size == 0:
+            return False
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(
+            hsv,
+            np.array(WEEKLY_LINE_HSV_LOW, np.uint8),
+            np.array(WEEKLY_LINE_HSV_HIGH, np.uint8),
+        )
+        return float((mask > 0).mean()) >= WEEKLY_COURT_MIN_RATIO
+
+    def _prepare_client(self, time_out: float = 600) -> None:
+        """Log in when needed and wait for the open world before starting."""
+        if not self.refresh_quiet():
+            self.ensure_main(time_out)
+            return
+        if self.is_login_screen():
+            self.ensure_main(time_out)
+            return
+        if self._at_rookie_court() or self.is_in_team():
+            return
+        if self._close_result_screen():
+            self.sleep(1.5)
+            if not self.refresh_quiet():
+                return
+            if self._at_rookie_court() or self.is_in_team():
+                return
+        if self._in_match():
+            # A running match is left to the engine, which can finish it.
+            return
+        self.log_info("排球清活力：启动前等待进入大世界…")
+        self.ensure_main(time_out)

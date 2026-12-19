@@ -69,6 +69,11 @@ class WorkshopRepository:
                 WorkshopRepositoryError,
             ) as error:
                 errors.append(f"{source.name}: {error}")
+        # Offline or rate-limited hosts can still browse the last valid catalog.
+        for source in sources:
+            cached = self._load_cached_catalog(source, allow_expired=True)
+            if cached is not None:
+                return cached, source
         raise WorkshopRepositoryError("; ".join(errors) or "workshop catalog is unavailable")
 
     def download_archive(self, source: IndexSource, entry: CatalogEntry) -> bytes:
@@ -118,14 +123,19 @@ class WorkshopRepository:
         except (AttributeError, TypeError, ValueError):
             return None
 
-    def _load_cached_catalog(self, source: IndexSource) -> list[CatalogEntry] | None:
+    def _load_cached_catalog(
+        self, source: IndexSource, *, allow_expired: bool = False
+    ) -> list[CatalogEntry] | None:
         try:
             cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
             item = cache["sources"][source.name]
             fetched_at = datetime.fromisoformat(item["fetched_at"])
             if fetched_at.tzinfo is None:
                 return None
-            if self._utc_now() - fetched_at.astimezone(UTC) >= CATALOG_CACHE_TTL:
+            if (
+                not allow_expired
+                and self._utc_now() - fetched_at.astimezone(UTC) >= CATALOG_CACHE_TTL
+            ):
                 return None
             return parse_catalog(item["catalog"])
         except (OSError, KeyError, TypeError, ValueError):

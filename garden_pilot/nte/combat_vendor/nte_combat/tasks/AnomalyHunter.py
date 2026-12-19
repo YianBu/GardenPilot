@@ -1,5 +1,11 @@
+import re
+import unicodedata
+from difflib import SequenceMatcher
+
 import cv2
 import numpy as np
+
+from gpcore import Box, WaitFailedException
 
 from nte_combat.combat.BaseCombatTask import BaseCombatTask, TeamSurvivalStatus
 from nte_combat.Labels import Labels
@@ -10,6 +16,75 @@ from nte_combat.ui.icons import task_icon
 
 class _KeepRewardDungeonError(RuntimeError):
     pass
+
+
+def normalize_hunter_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    return re.sub(r"[\s·.,，。:：\-_/]+", "", normalized)
+
+
+def hunter_text_match_score(text: str, target: str) -> float:
+    """Score OCR text against a boss name, tolerating one misread character."""
+    candidate = normalize_hunter_text(text)
+    wanted = normalize_hunter_text(target)
+    if not candidate or not wanted:
+        return 0.0
+    if candidate == wanted:
+        return 1.0
+    if wanted in candidate or candidate in wanted:
+        return min(len(candidate), len(wanted)) / max(len(candidate), len(wanted))
+    return SequenceMatcher(None, candidate, wanted).ratio()
+
+
+def pick_hunter_target_row(ocr_boxes, target: str, threshold: float = 0.5):
+    """Return the OCR row box whose text best matches *target*."""
+    rows: list[list] = []
+    for box in sorted(ocr_boxes or [], key=lambda item: (item.y, item.x)):
+        raw = normalize_hunter_text(getattr(box, "name", ""))
+        text = "".join(re.findall(r"[\u4e00-\u9fff]+", raw))
+        if not text:
+            continue
+        for row in rows:
+            row_box, row_text = row
+            overlap = min(
+                row_box.y + row_box.height, box.y + box.height
+            ) - max(row_box.y, box.y)
+            if overlap >= 0.45 * min(row_box.height, box.height):
+                x1 = min(row_box.x, box.x)
+                y1 = min(row_box.y, box.y)
+                x2 = max(row_box.x + row_box.width, box.x + box.width)
+                y2 = max(row_box.y + row_box.height, box.y + box.height)
+                merged = f"{row_text}{text}" if box.x >= row_box.x else f"{text}{row_text}"
+                row[0] = Box(x1, y1, x2 - x1, y2 - y1, confidence=box.confidence, name=merged)
+                row[1] = merged
+                break
+        else:
+            rows.append([box, text])
+
+    best_box = None
+    best_score = 0.0
+    for row_box, row_text in rows:
+        score = hunter_text_match_score(row_text, target)
+        if score > best_score:
+            best_score = score
+            best_box = row_box
+    if best_score < threshold:
+        return None
+    return best_box
+
+
+def pick_hunter_action_button(buttons, name_box, tolerance: float):
+    """Choose the travel button on the same row as the matched boss name."""
+    target_y = name_box.y + name_box.height / 2
+    best = None
+    best_distance = tolerance
+    for button in buttons or []:
+        center_y = button.y + button.height / 2
+        distance = abs(center_y - target_y)
+        if distance <= best_distance:
+            best = button
+            best_distance = distance
+    return best
 
 
 class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
@@ -51,10 +126,23 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
     TASK_COST = 60
     MAX_CONSECUTIVE_FAILURES = 3
     HUNTER_TRAVEL_X = 0.867
-    HUNTER_TRAVEL_Y_START = 0.262
-    HUNTER_NEXT_PAGE_TRAVEL_Y_START = 0.468
-    HUNTER_TRAVEL_Y_STEP = 0.148
-    HUNTER_FIRST_PAGE_SIZE = 4
+    HUNTER_NAME_REGION = (0.22, 0.20, 0.50, 0.94)
+    HUNTER_ACTION_REGION = (0.78, 0.20, 0.99, 0.95)
+    HUNTER_LIST_REGION = (0.22, 0.21, 0.95, 0.89)
+    HUNTER_SCROLL_X = 0.5
+    HUNTER_SCROLL_Y = 0.5
+    HUNTER_SCROLL_STEP = -8
+    HUNTER_SCROLL_UP_STEP = 8
+    HUNTER_MAX_SCROLLS = 16
+    HUNTER_LIST_READY_TIMEOUT = 6.0
+    HUNTER_SCROLL_CHANGE_TIMEOUT = 1.5
+    HUNTER_SCROLL_SETTLE_TIMEOUT = 2.5
+    HUNTER_SCROLL_SETTLE_STEP = 0.18
+    HUNTER_STATIC_MAE = 1.0
+    HUNTER_BUTTON_THRESHOLD = 0.62
+    HUNTER_NAME_MATCH_THRESHOLD = 0.5
+    HUNTER_ACTION_Y_TOLERANCE = 0.09
+    HUNTER_NAME_TO_BUTTON_OFFSET = 0.026
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -185,7 +273,7 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
     def start_hunter_attempt(self, target: str, target_idx: int, reopen_page=False):
         if reopen_page:
             self.open_hunter_page()
-        self.travel_to_hunter_target(target_idx)
+        self.travel_to_hunter_target(target, target_idx)
         self.enter_hunter(target)
 
     def open_hunter_page(self):
@@ -206,27 +294,173 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
         target = self.normalize_target(target)
         return self.HUNTER_TARGETS.index(target)
 
-    def travel_to_hunter_target(self, target_idx: int):
-        self.log_info(f"正在选择第 {target_idx} 个异象追猎目标并前往传送")
-        page_idx = target_idx
-        y_start = self.HUNTER_TRAVEL_Y_START
-        if target_idx >= self.HUNTER_FIRST_PAGE_SIZE:
-            self.turn_to_next_hunter_page()
-            page_idx = target_idx - self.HUNTER_FIRST_PAGE_SIZE
-            y_start = self.HUNTER_NEXT_PAGE_TRAVEL_Y_START
-
-        y = y_start + page_idx * self.HUNTER_TRAVEL_Y_STEP
-        self.operate_click(self.HUNTER_TRAVEL_X, y)
-        self.click_traval_button()
+    def travel_to_hunter_target(self, target: str, target_idx: int):
+        self.log_info(f"正在选择第 {target_idx} 个异象追猎目标并前往传送: {target}")
+        button = self.locate_hunter_target_button(target)
+        if button is None:
+            visible = self._hunter_visible_names() or "未识别到"
+            raise WaitFailedException(
+                f"异象追猎列表中没有找到目标: {target}（当前可见: {visible}）"
+            )
+        _, button_y = button.center()
+        self.log_info(f"找到异象追猎目标 {target} 的前往按钮: Y={button_y}/{self.height}")
+        self.operate_click(self.HUNTER_TRAVEL_X, button_y / max(1, self.height))
+        self.click_traval_button(find_time_out=30)
         self.wait_in_team(time_out=300)
 
-    def turn_to_next_hunter_page(self):
-        self.log_info("异象追猎目标位于下一页，执行翻页")
-        self.operate(
-            lambda: self.scroll_relative(0.5, 0.5, -40),
-            block=True,
+    def _hunter_name_box(self) -> Box:
+        return self.box_of_screen(*self.HUNTER_NAME_REGION)
+
+    def _hunter_action_box(self) -> Box:
+        return self.box_of_screen(*self.HUNTER_ACTION_REGION)
+
+    def _hunter_list_box(self) -> Box:
+        return self.box_of_screen(*self.HUNTER_LIST_REGION)
+
+    def _recognize_hunter_rows(self):
+        return self.ocr(box=self._hunter_name_box()) or []
+
+    def _hunter_target_visible(self, rows) -> bool:
+        return any(
+            hunter_text_match_score(getattr(box, "name", ""), target)
+            >= self.HUNTER_NAME_MATCH_THRESHOLD
+            for box in rows
+            for target in self.HUNTER_TARGETS
         )
-        self.sleep(0.5)
+
+    def _hunter_visible_names(self) -> str:
+        names = []
+        for box in self._recognize_hunter_rows():
+            raw = normalize_hunter_text(getattr(box, "name", ""))
+            name = "".join(re.findall(r"[\u4e00-\u9fff]+", raw))
+            if name and name not in names:
+                names.append(name)
+        return "、".join(names)
+
+    def _hunter_action_buttons(self):
+        try:
+            buttons = self.find_feature(
+                Labels.teleport,
+                box=self._hunter_action_box(),
+                threshold=self.HUNTER_BUTTON_THRESHOLD,
+                limit=0,
+            )
+        except Exception:
+            return []
+        return list(buttons or [])
+
+    def find_hunter_target_button(self, target: str, ocr_boxes=None) -> Box | None:
+        if ocr_boxes is None:
+            ocr_boxes = self._recognize_hunter_rows()
+        name_box = pick_hunter_target_row(
+            ocr_boxes, target, self.HUNTER_NAME_MATCH_THRESHOLD
+        )
+        if name_box is None:
+            return None
+        button = pick_hunter_action_button(
+            self._hunter_action_buttons(),
+            name_box,
+            self.height * self.HUNTER_ACTION_Y_TOLERANCE,
+        )
+        if button is not None:
+            return button
+        center_y = name_box.y + name_box.height / 2
+        if self.height * 0.24 <= center_y <= self.height * 0.86:
+            button_y = center_y - self.height * self.HUNTER_NAME_TO_BUTTON_OFFSET
+            half = max(8, round(self.height * 0.02))
+            return Box(
+                round(self.HUNTER_TRAVEL_X * self.width),
+                round(button_y - half),
+                max(16, round(self.width * 0.08)),
+                half * 2,
+                name=f"hunter_travel_fallback_{target}",
+            )
+        return None
+
+    def _hunter_list_sample(self, snap_box: Box, frame=None):
+        frame = self.frame if frame is None else frame
+        if frame is None:
+            return None
+        crop = snap_box.crop_frame(frame)
+        if crop is None or crop.size == 0:
+            return None
+        small = cv2.resize(crop, (80, 40), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+        return gray.astype(np.float32)
+
+    def _hunter_sample_static(self, previous, current) -> bool:
+        if previous is None or current is None or previous.shape != current.shape:
+            return False
+        return float(np.abs(previous - current).mean()) <= self.HUNTER_STATIC_MAE
+
+    def _scroll_hunter_list_once(self, count: int) -> bool:
+        snap_box = self._hunter_list_box()
+        before = self._hunter_list_sample(snap_box)
+        if before is None:
+            return False
+        self.operate(
+            lambda: self.scroll_relative(
+                self.HUNTER_SCROLL_X, self.HUNTER_SCROLL_Y, count
+            ),
+            block=True,
+            restore_cursor=False,
+        )
+        timer = self.clock.timer(timeout=self.HUNTER_SCROLL_CHANGE_TIMEOUT)
+        changed = False
+        while not timer.expired():
+            self.sleep(0.15)
+            current = self._hunter_list_sample(snap_box)
+            if not self._hunter_sample_static(before, current):
+                changed = True
+                break
+        if not changed:
+            return False
+        previous = self._hunter_list_sample(snap_box)
+        stable = 0
+        settle_timer = self.clock.timer(timeout=self.HUNTER_SCROLL_SETTLE_TIMEOUT)
+        while not settle_timer.expired():
+            self.sleep(self.HUNTER_SCROLL_SETTLE_STEP)
+            current = self._hunter_list_sample(snap_box)
+            if self._hunter_sample_static(previous, current):
+                stable += 1
+                if stable >= 2:
+                    break
+            else:
+                stable = 0
+                previous = current
+        return True
+
+    def _scroll_hunter_list(self, count: int) -> bool:
+        if self._scroll_hunter_list_once(count):
+            return True
+        retry_count = int(count * 1.5) if count else count
+        return self._scroll_hunter_list_once(retry_count or count)
+
+    def _reset_hunter_list_scroll(self):
+        for _ in range(self.HUNTER_MAX_SCROLLS):
+            if not self._scroll_hunter_list(self.HUNTER_SCROLL_UP_STEP):
+                return
+
+    def locate_hunter_target_button(self, target: str) -> Box | None:
+        timer = self.clock.timer(timeout=self.HUNTER_LIST_READY_TIMEOUT)
+        while True:
+            rows = self._recognize_hunter_rows()
+            if self._hunter_target_visible(rows):
+                break
+            if timer.expired():
+                break
+            self.sleep(0.25)
+
+        self._reset_hunter_list_scroll()
+        for step in range(self.HUNTER_MAX_SCROLLS + 1):
+            button = self.find_hunter_target_button(target)
+            if button is not None:
+                return button
+            if step >= self.HUNTER_MAX_SCROLLS:
+                break
+            if not self._scroll_hunter_list(self.HUNTER_SCROLL_STEP):
+                break
+        return self.find_hunter_target_button(target)
 
     def enter_hunter(self, target: str):
         self.sleep(3)

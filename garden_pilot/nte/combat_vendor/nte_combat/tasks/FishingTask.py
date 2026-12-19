@@ -1,5 +1,8 @@
 import math
 import re
+import time
+import json
+import os
 from dataclasses import dataclass
 from enum import Enum
 
@@ -14,12 +17,53 @@ from nte_combat.tasks.flow.scene_flow import SceneReplan, StepFailure, StepPolic
 from nte_combat.tasks.NTEOneTimeTask import NTEOneTimeTask
 from nte_combat.ui.icons import task_icon
 from nte_combat.utils import image_utils as iu
+from garden_pilot.paths import LOG_DIR
 
 
 @dataclass
 class FishingSession:
     awaiting_result_round: int | None = None
     interrupted_control_round: int | None = None
+
+
+class NavigationTrace:
+    """Append-only JSONL trace of one fishing navigation run."""
+
+    def __init__(self, label: str = "fishing") -> None:
+        self.started = time.time()
+        self.handle = None
+        self.path = None
+        try:
+            folder = LOG_DIR / "fishing_nav"
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            self.path = folder / f"{label}-{stamp}-{os.getpid()}.jsonl"
+            self.handle = self.path.open("a", encoding="utf-8")
+        except Exception:
+            self.handle = None
+
+    def event(self, kind: str, **fields) -> None:
+        if self.handle is None:
+            return
+        payload = {"type": kind, "t": round(time.time() - self.started, 3)}
+        for key, value in fields.items():
+            if isinstance(value, (int, float, str, bool)) or value is None:
+                payload[key] = value
+            else:
+                payload[key] = str(value)
+        try:
+            self.handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self.handle.flush()
+        except Exception:
+            pass
+
+    def close(self, **fields) -> None:
+        self.event("end", **fields)
+        try:
+            if self.handle is not None:
+                self.handle.close()
+        except Exception:
+            pass
 
 
 class FishingTask(NTEOneTimeTask, BaseNTETask):
@@ -35,6 +79,7 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
     RETURN_READY_TIMEOUT = 60
     CONTROL_TIMEOUT = 30
     STALLED_BAIT_SECONDS = 5
+    BAR_CONFIRM_SECONDS = 0.25
     MAX_SELL_BATCHES = 40
 
     class FishingStep(Enum):
@@ -49,6 +94,7 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         OPEN_BAIT = "open_bait"
         BUY_BAIT = "buy_bait"
         CONFIRM_BAIT = "confirm_bait"
+        RESULT_CLOSE = "result_close"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -87,6 +133,7 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         self._morph_kernel = np.ones((3, 3), dtype=np.uint8)
         self._last_direction = None
         self._bar_active_key = None
+        self._bar_candidate_since = None
         self._fishing_session: FishingSession | None = None
         self.add_exit_after_config()
         self._configure_scene_flow()
@@ -100,6 +147,12 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
             timeout=self.RETURN_READY_TIMEOUT,
         )
         flow.guard(step.ENTER, self.is_in_team, self._enter_fishing_from_interaction, priority=100)
+        flow.guard(
+            step.RESULT_CLOSE,
+            self._catch_result_visible,
+            lambda: self._close_catch_result(count=True),
+            priority=200,
+        )
         flow.step(
             step.CAST,
             self.is_ready_to_cast,
@@ -128,7 +181,6 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
             self.has_success_overlay,
             self._collect_result,
             next=(step.CAST,),
-            transition=return_to_ready,
         )
         flow.step(
             step.OPEN_SELL,
@@ -217,26 +269,20 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         Teleport/loading times vary, so every stage waits for a visual anchor
         instead of sleeping for a fixed duration.
         """
-        if self.find_exit():
-            # 排球任务跑完可能还停在排球/异环场景，先退回大世界再导航。
-            self.log_info("检测到还在排球/异环场景，先退出到大世界")
-            self.exit_anomaly()
         if self._fishing_prep_panel_visible():
             # 人已经站在钓点，准备好界面开着：直接点开始钓鱼。
             self.log_info("已在钓鱼准备界面，直接点击开始钓鱼")
             self._click_start_fishing()
             self.sleep(1.5)
             return
-        if (
-            self.has_fish_start()
-            or self.is_sell_menu()
-            or self.is_fish_hold()
-            or self.is_playing_fish()
-            or self.is_ready_to_cast()
-            or self.is_waiting_bite()
-        ):
+        if self._fishing_interface_visible():
             self.log_info("已在钓鱼点或钓鱼界面，跳过赛前导航")
             return
+        if self.find_exit():
+            # 排球任务跑完可能还停在排球/异环场景，先退回大世界再导航。
+            # 必须放在钓鱼界面检测之后：钓鱼界面左上角也可能匹配到 exit 图标。
+            self.log_info("检测到还在排球/异环场景，先退出到大世界")
+            self.exit_anomaly()
 
         self.log_info(
             "赛前导航：ESC → 都市大亨 → 都市闲趣 → 粉爪大劫案 → 电话亭 → 传送"
@@ -244,25 +290,23 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         )
         try:
             if not self.is_in_team():
-                self.ensure_main()
+                # Do not send ESC here: a fishing prep/menu panel may look
+                # like an unknown screen and ESC would leave the fishing spot.
+                self.ensure_main(esc=False, time_out=60)
             self._goto_city_tycoon()
             self._goto_city_fun()
             self._goto_pink_paw_heist()
             self._select_phone_booth()
             self._teleport_to_phone_booth()
             self._open_map_and_track()
-            try:
-                self._set_night_time()
-            except TaskDisabledException:
-                raise
-            except Exception as error:  # noqa: BLE001 - 时间只影响判定，失败不阻断钓鱼
-                self.log_warning(f"调整夜晚时间失败：{error}")
-                self._close_panels_to_world()
+            self._set_night_time()
             self._follow_fishing_track()
         except Exception as error:  # noqa: BLE001 - surface a clear navigation error
             self.log_error(f"钓鱼赛前导航失败：{error}")
             try:
-                self.ensure_main()
+                # Never send ESC here: the user may already be on a fishing
+                # screen that the world detector does not understand.
+                self.ensure_main(esc=False, time_out=10)
             except Exception:
                 pass
             raise
@@ -319,44 +363,85 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
                 best = (float(centroids[index][0]), float(centroids[index][1]), area)
         return best
 
-    def _drag_time_knob_to_night(self) -> bool:
-        """把黄色滑块沿圆盘拖到底部 0:00（在 19:00~02:00 区间内）。"""
+    def _is_time_knob_at_night(self) -> bool:
+        """The dial's bottom sector is 0:00; use geometry when OCR is unreliable."""
         knob = self._find_time_knob()
         if knob is None:
             return False
         center_x = self.width * 0.4996
         center_y = self.height * 0.4722
-        radius = math.hypot(knob[0] - center_x, knob[1] - center_y)
-        if radius < self.height * 0.1:
-            radius = self.height * 0.223
-        start = math.atan2(knob[1] - center_y, knob[0] - center_x)
-        end = math.pi / 2  # 圆盘底部 = 0:00
-        sweep = end - start
-        # 游戏里滑块只能顺时针拖动：角度取正值 (0, 2π]。
-        while sweep <= 0:
-            sweep += 2 * math.pi
-        self.log_info(
-            f"时间滑块：从 {math.degrees(start):.0f}° 顺时针拖到底部 {math.degrees(sweep):.0f}°"
+        dx = knob[0] - center_x
+        dy = knob[1] - center_y
+        if dy <= 0:
+            return False
+        radius = math.hypot(dx, dy)
+        return radius > self.height * 0.08 and abs(dx) <= radius * 0.75
+
+    def _drag_time_knob_to_night(self) -> bool:
+        """把黄色滑块沿圆盘拖到底部 0:00（在 19:00~02:00 区间内）。"""
+        centers = (
+            (self.width * 0.4996, self.height * 0.4722),
+            (self.width * 0.5, self.height * 0.5),
         )
-        self.mouse_down(int(knob[0]), int(knob[1]))
-        self.sleep(0.15)  # 按住滑块再开始拖
-        try:
-            steps = 24
-            for index in range(1, steps + 1):
-                angle = start + sweep * index / steps
-                point = (
-                    int(center_x + radius * math.cos(angle)),
-                    int(center_y + radius * math.sin(angle)),
-                )
-                try:
-                    self.executor.interaction.move(point[0], point[1], 1)
-                except TypeError:
-                    self.executor.interaction.move(point[0], point[1])
-                self.sleep(0.03)
-        finally:
-            self.mouse_up()
-        self.sleep(1.0)
-        return True
+        for center_x, center_y in centers:
+            knob = self._find_time_knob()
+            if knob is None:
+                return False
+            radius = math.hypot(knob[0] - center_x, knob[1] - center_y)
+            if radius < self.height * 0.1:
+                radius = self.height * 0.223
+            start = math.atan2(knob[1] - center_y, knob[0] - center_x)
+            end = math.pi / 2  # 圆盘底部 = 0:00
+            sweep = end - start
+            # 游戏里滑块只能顺时针拖动。
+            while sweep <= 0:
+                sweep += 2 * math.pi
+            if abs(sweep) < 0.02:
+                continue
+            self.log_info(
+                f"时间滑块：从 {math.degrees(start):.0f}° "
+                f"顺时针拖 {math.degrees(sweep):.0f}°"
+            )
+            before = knob
+            self.mouse_down(int(knob[0]), int(knob[1]))
+            self.sleep(0.2)  # 按住滑块再开始拖
+            moved = False
+            try:
+                steps = 72
+                for index in range(1, steps + 1):
+                    angle = start + sweep * index / steps
+                    point = (
+                        int(center_x + radius * math.cos(angle)),
+                        int(center_y + radius * math.sin(angle)),
+                    )
+                    try:
+                        self.executor.interaction.move(point[0], point[1], 1)
+                    except TypeError:
+                        self.executor.interaction.move(
+                            point[0], point[1], down_btn=1
+                        )
+                    self.sleep(0.02)
+                    if index == 12:
+                        # 前 0.24 秒应该已经能看到滑块离开原位；
+                        # 没动说明圆心不对，松开换一个圆心。
+                        self.next_frame()
+                        now = self._find_time_knob()
+                        if now is None or math.hypot(
+                            now[0] - before[0], now[1] - before[1]
+                        ) < 4:
+                            break
+                        moved = True
+            finally:
+                self.mouse_up()
+            self.sleep(0.4)
+            self.next_frame()
+            after = self._find_time_knob()
+            if moved or (
+                after is not None
+                and math.hypot(after[0] - before[0], after[1] - before[1]) >= 4
+            ):
+                return True
+        return False
 
     def _close_panels_to_world(self) -> bool:
         for attempt in range(5):
@@ -373,13 +458,77 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         """识别“钓鱼准备”面板（标题文字）。"""
         try:
             results = self.ocr(
-                0.60, 0.02, 0.80, 0.13, match=re.compile("钓鱼准备")
+                0.55, 0.02, 1.0, 0.98, match=re.compile("钓鱼准备|开始钓鱼")
             )
         except TaskDisabledException:
             raise
         except Exception:
             return False
         return bool(results)
+
+    def _fishing_spot_ready(self) -> bool:
+        """Fishing-spot idle UI: R/Q/E/F icons and the 溜鱼 hints, no bar yet."""
+        now = time.time()
+        if now < getattr(self, "_spot_ready_until", 0.0):
+            return bool(getattr(self, "_spot_ready_value", False))
+        value = False
+        try:
+            if (
+                not self.is_valid_bar_state(self.detect_fishing_bar_state())
+                and not self.has_fish_start()
+                and not self.has_fish_bait()
+                and self.ocr(0.85, 0.45, 1.0, 0.75, match=re.compile("溜鱼"))
+            ):
+                value = True
+        except TaskDisabledException:
+            raise
+        except Exception:
+            value = False
+        self._spot_ready_value = value
+        self._spot_ready_until = now + 1.0
+        return value
+
+    def _fishing_interface_visible(self) -> bool:
+        """Broad check for any fishing-related screen before sending ESC."""
+        if self.is_valid_bar_state(self.detect_fishing_bar_state()):
+            return True
+        if self._fishing_spot_ready():
+            return True
+        if self.find_interac():
+            return True
+        for label in (
+            Labels.fish_start,
+            Labels.fish_bait,
+            Labels.fish_sell,
+            Labels.fish_hold,
+            Labels.fish_shop,
+            Labels.fish_sucess,
+            Labels.fishing_spot,
+            Labels.fishing_panel_market,
+            Labels.fishing_booth_panel,
+            Labels.map_zoom_in,
+        ):
+            try:
+                if self.find_one(label) is not None:
+                    return True
+            except Exception:
+                continue
+        try:
+            if self.ocr(
+                0.0,
+                0.0,
+                1.0,
+                0.35,
+                match=re.compile(
+                    "钓鱼|鱼饵|归流鱼舱|海上钓客|选择鱼饵|溜鱼|开始钓鱼"
+                ),
+            ):
+                return True
+        except TaskDisabledException:
+            raise
+        except Exception:
+            pass
+        return False
 
     def _click_start_fishing(self) -> bool:
         """点击面板右下角的“开始钓鱼”。"""
@@ -397,7 +546,8 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         except Exception:
             clicked = False
         if not clicked:
-            self.operate_click(0.846, 0.873, after_sleep=1.5)
+            # Panel button centre measured from the 1920x1080 fishing-prep UI.
+            self.operate_click(0.84, 0.91, after_sleep=1.5)
         self.log_info("已点击开始钓鱼")
         return True
 
@@ -449,40 +599,148 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
                 return True
         return False
 
-    def _set_night_time(self) -> None:
-        """ESC → 时间系统 → 拖到夜晚，白天光线会影响追踪/判定。"""
-        self.send_key("esc", after_sleep=1.3)
-        if not self._esc_menu_visible():
-            self.log_warning("ESC 菜单没有打开，跳过调整时间")
-            self._close_panels_to_world()
-            return
-        opened = self._ocr_click("时间系统", (0.80, 0.55, 0.99, 0.73), after_sleep=1.6)
-        if not opened:
-            self.operate_click(0.908, 0.617, after_sleep=1.6)
-        if not self.wait_until(lambda: self._find_time_knob() is not None, time_out=6):
-            raise CannotFindException("没有找到时间面板滑块")
-        times = self._read_time_preview()
-        target = times[-1] if times else None
-        dragged = False
-        for _ in range(3):
-            if self._is_night_clock(target):
-                break
-            if not self._drag_time_knob_to_night():
-                break
-            dragged = True
+    def _current_ui_state(self) -> str:
+        """Identify the screen we are actually looking at before acting."""
+        self.next_frame()
+        if self._esc_menu_visible():
+            return "esc"
+        # Require the panel's time text before treating a yellow blob as the
+        # time knob; the phone menu also contains yellow icons.
+        if self._read_time_preview():
+            return "time"
+        if self.find_one(Labels.map_zoom_in) is not None:
+            return "map"
+        if self._fishing_prep_panel_visible():
+            return "fishing_prep"
+        if self._is_world_ready():
+            return "world"
+        if self.find_exit():
+            return "other_scene"
+        return "unknown"
+
+    def _time_panel_visible(self) -> bool:
+        self.next_frame()
+        return bool(self._read_time_preview())
+
+    def _find_time_menu_item(self):
+        try:
+            results = self.ocr(
+                0.55, 0.0, 1.0, 1.0, match=re.compile("时间系统|时间")
+            )
+        except TaskDisabledException:
+            raise
+        except Exception:
+            return None
+        return max(results, key=lambda item: item.width * item.height, default=None)
+
+    def _open_time_panel(self, attempts: int = 3) -> bool:
+        """Reach the time panel by reading the menu, not by blind coordinates."""
+        for _ in range(max(1, attempts)):
+            if self.exit_is_set():
+                raise TaskDisabledException("钓鱼任务已停止")
+            state = self._current_ui_state()
+            if state == "time":
+                return True
+            if state == "world":
+                try:
+                    self._open_esc_menu()
+                except CannotFindException as error:
+                    self.log_warning(f"打开 ESC 菜单失败：{error}")
+                    self._back_to_world_for_time_retry()
+                    continue
+                state = "esc"
+            elif state == "other_scene":
+                self.log_info("当前在异环/排球场景，先退出到大世界")
+                self.exit_anomaly()
+                continue
+            elif state in ("map", "fishing_prep", "unknown"):
+                self.send_key("esc", after_sleep=1.2)
+                continue
+
+            item = self._find_time_menu_item()
+            if item is None:
+                # The phone menu is a carousel; scroll it instead of clicking
+                # a fixed point that may be interpreted as a drag.
+                for direction in (-5, 5, -5):
+                    self.scroll_relative(0.88, 0.5, direction)
+                    self.sleep(0.8)
+                    item = self._find_time_menu_item()
+                    if item is not None:
+                        break
+            if item is None:
+                self.log_warning("ESC 菜单里没有找到时间系统，回大世界重试")
+                self._back_to_world_for_time_retry()
+                continue
+
+            self.operate_click(item, after_sleep=1.6)
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                self.next_frame()
+                if self._time_panel_visible():
+                    return True
+                self.sleep(0.2)
+            self.log_warning("点击时间系统后没有出现时间面板，回大世界重试")
+            self._back_to_world_for_time_retry()
+        return False
+
+    def _set_night_time(self, attempts: int = 3) -> None:
+        """Reach the time panel from wherever we are, then drag it to night.
+
+        A failed step usually means a map, menu or the time panel is already
+        open.  Re-read the current screen and continue from there instead of
+        sending the same ESC/click sequence again and again.
+        """
+        last_error = None
+        for attempt in range(1, max(1, attempts) + 1):
+            if self.exit_is_set():
+                raise TaskDisabledException("钓鱼任务已停止")
+            if not self._open_time_panel():
+                last_error = CannotFindException("无法打开时间系统面板")
+                self.log_warning(
+                    f"调整夜晚时间：第 {attempt}/{attempts} 次没能进入时间面板"
+                )
+                continue
+
+            # The time panel is open; adjust it now.
             times = self._read_time_preview()
             target = times[-1] if times else None
-        if dragged or self._is_night_clock(target):
+            dragged = False
+            for _ in range(4):
+                if self._is_night_clock(target) or self._is_time_knob_at_night():
+                    break
+                if not self._drag_time_knob_to_night():
+                    break
+                dragged = True
+                self.sleep(0.5)
+                self.next_frame()
+                times = self._read_time_preview()
+                target = times[-1] if times else None
+            night_ready = self._is_night_clock(target) or self._is_time_knob_at_night()
+            if not night_ready:
+                last_error = CannotFindException(
+                    f"时间没有调到夜晚（当前 {target}），不继续钓鱼"
+                )
+                self.log_warning(str(last_error))
+                self._close_panels_to_world()
+                continue
             # 滑完必须点右下角确认，时间才会真正生效；
             # 面板里可能留着上次未确认的夜间目标，这种也一并确认。
-            if not self._ocr_click("确认", (0.80, 0.90, 0.99, 0.98), after_sleep=1.5):
+            if not self._ocr_click(
+                "确认", (0.80, 0.90, 0.99, 0.98), after_sleep=1.5
+            ):
                 self.operate_click(0.906, 0.944, after_sleep=1.5)
             self.log_info("已点击时间面板右下角确认")
-        if target is None:
-            self.log_info("时间已拖到圆盘底部（0:00 附近）")
-        else:
-            self.log_info(f"已把游戏时间调整到 {target // 60:02d}:{target % 60:02d}")
-        self._close_panels_to_world()
+            if target is None:
+                self.log_info("时间滑块已到圆盘底部（0:00 附近）")
+            else:
+                self.log_info(
+                    f"已把游戏时间调整到 {target // 60:02d}:{target % 60:02d}"
+                )
+            self._close_panels_to_world()
+            return
+        raise CannotFindException(
+            f"调整夜晚时间失败：{last_error or '无法进入时间面板'}"
+        )
 
     def _esc_menu_visible(self) -> bool:
         # The phone menu hides the world HUD; this also prevents the menu
@@ -682,6 +940,14 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
     def _open_map_and_track(self) -> None:
         opened = False
         for _ in range(3):
+            self.next_frame()
+            if self.find_one(Labels.map_zoom_in) is not None:
+                opened = True
+                break
+            if self._find_time_knob() is not None or self._esc_menu_visible():
+                # Another panel is covering the world; close it before M.
+                self.send_key("esc", after_sleep=1.2)
+                continue
             self.send_key("m", after_sleep=1.2)
             if self._wait_feature(Labels.map_zoom_in, time_out=4, threshold=0.7):
                 opened = True
@@ -865,8 +1131,11 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
 
     def _follow_fishing_track(self) -> None:
         self._track_scale = None
+        trace = NavigationTrace("fishing")
+        trace.event("start", screen_w=self.width, screen_h=self.height)
         if self._fishing_prompt_visible():
             self.log_info("已出现钓鱼交互提示，无需移动")
+            trace.close(success=True, reason="prompt_already_visible")
             return
         if not self.bring_to_front(after_sleep=0.5):
             self.log_warning("无法把游戏窗口置前，鼠标转向可能无效")
@@ -881,7 +1150,15 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
             self.sleep(0.18)
         if icon is None:
             self.log_warning("没有看到钓鱼跟踪图标，直接尝试交互")
+            trace.close(success=False, reason="no_track_icon")
             return
+        trace.event(
+            "initial_icon",
+            x=icon.x,
+            y=icon.y,
+            width=icon.width,
+            height=icon.height,
+        )
         deadline = self.clock.now() + 180
         walking = False
         sprinting = False
@@ -897,12 +1174,15 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         def stop_move():
             nonlocal walking, sprinting
             # Release Shift before W: Shift alone makes the character dodge.
+            was_moving = walking or sprinting
             if sprinting:
                 self.send_key_up("shift")
                 sprinting = False
             if walking:
                 self.send_key_up("w")
                 walking = False
+            if was_moving:
+                trace.event("move_stop")
 
         def ensure_walking():
             nonlocal walking, walk_started, last_shift_at
@@ -911,10 +1191,12 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
                 walking = True
                 walk_started = self.clock.now()
                 last_shift_at = 0.0
+                trace.event("move_start")
 
         def avoid_obstacle():
             nonlocal strafe_side
             # 撞到障碍时小幅跳/侧移，换条线继续走
+            trace.event("avoid", side=strafe_side, dx=last_dx)
             self.send_key("space", down_time=0.05)
             self.sleep(0.1)
             key = "a" if strafe_side % 2 == 0 else "d"
@@ -922,41 +1204,74 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
             self.sleep(0.1)
             strafe_side += 1
 
-        def arrive():
-            """原地确认钓鱼交互；判定点在椅子正前方，必要时转身找 F。"""
+        def _arrive_impl():
+            """追踪消失后保持视角不变，只短距离前探/换线找 F。"""
             stop_move()
             self.sleep(0.2)
             self.next_frame()
-            if self._fishing_prompt_visible():
+            if self._fishing_prompt_visible() or self.find_interac():
                 self.log_info("已出现钓鱼交互提示")
                 return True
-            move = getattr(self.executor.interaction, "move_mouse_relative", None)
+
+            # 不再转动视角：追踪消失时镜头通常还对着终点，旋转反而会把
+            # 方向带偏。保持当前朝向，只做短距离前探和左右换线。
             for attempt in range(3):
-                if self.find_interac():
-                    self.log_info("已到达钓鱼点交互范围")
+                self.send_key("space", down_time=0.05)
+                self.sleep(0.1)
+                side = "a" if attempt % 2 == 0 else "d"
+                self.send_key_down(side)
+                try:
+                    self.sleep(0.28)
+                finally:
+                    self.send_key_up(side)
+                self.send_key_down("w")
+                try:
+                    self.sleep(0.3)
+                finally:
+                    self.send_key_up("w")
+                self.sleep(0.12)
+                if self._fishing_prompt_visible() or self.find_interac():
+                    self.log_info("绕开障碍后已到达钓鱼点交互范围")
                     return True
-                if move is not None:
-                    # 判定点可能在身后，缓慢转一圈找 F；看到 F 就停下。
-                    for _ in range(10 if attempt == 0 else 6):
-                        move(140, 0)
-                        self.sleep(0.08)
-                        self.next_frame()
-                        if self.find_interac():
-                            self.log_info("已到达钓鱼点交互范围")
-                            return True
-                if attempt < 2:
-                    # 判定点在椅子正前方：冲过头时先退一小步，再补一小步，两边都试。
-                    for key in ("s", "w"):
-                        self.send_key_down(key)
-                        try:
-                            self.sleep(0.12)
-                        finally:
-                            self.send_key_up(key)
-                        self.sleep(0.2)
-                        if self.find_interac():
-                            self.log_info("已到达钓鱼点交互范围")
-                            return True
+                # 这一侧被挡住就换另一侧再试。
+                other = "d" if side == "a" else "a"
+                self.send_key_down(other)
+                try:
+                    self.sleep(0.56)
+                finally:
+                    self.send_key_up(other)
+                self.send_key_down("w")
+                try:
+                    self.sleep(0.3)
+                finally:
+                    self.send_key_up("w")
+                self.sleep(0.12)
+                if self._fishing_prompt_visible() or self.find_interac():
+                    self.log_info("绕开障碍后已到达钓鱼点交互范围")
+                    return True
+                # 退回一点，下一轮重新试。
+                self.send_key_down("s")
+                try:
+                    self.sleep(0.2)
+                finally:
+                    self.send_key_up("s")
+                self.sleep(0.1)
+            stop_move()
+            self.log_warning(
+                f"终点附近未找到钓鱼交互，停止移动（最后方向 dx={last_dx:.0f}）"
+            )
+            self.screenshot("fishing_arrive_failed")
             return False
+
+        def arrive():
+            trace.event("arrive_start", last_dx=last_dx)
+            try:
+                ok = _arrive_impl()
+            except Exception:
+                trace.event("arrive_exception")
+                raise
+            trace.event("arrive_result", success=bool(ok), last_dx=last_dx)
+            return ok
 
         try:
             while self.clock.now() < deadline:
@@ -982,6 +1297,12 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
                     if misses < 2:
                         self.sleep(0.1)
                         continue
+                    if misses == 2:
+                        self.log_info(
+                            f"追踪图标消失：最后方向 dx={last_dx:.0f}，开始到点确认"
+                        )
+                        trace.event("track_lost", last_dx=last_dx, misses=misses)
+                        self.screenshot("fishing_track_lost")
                     marker = self._tracking_marker_offset()
                     at_target = (
                         marker is not None
@@ -1025,6 +1346,13 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
                 center_x = icon.x + icon.width / 2
                 dx = center_x - self.width / 2
                 last_dx = dx
+                trace.event(
+                    "tick",
+                    icon_cx=center_x,
+                    icon_cy=icon.y + icon.height / 2,
+                    dx=dx,
+                    scale=self._track_scale,
+                )
                 close = self._track_scale is not None and self._track_scale >= 1.0
                 if abs(dx) > 60:
                     stop_move()
@@ -1037,6 +1365,7 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
                     else:
                         step = int(max(-100, min(100, dx * 0.15)))
                     if step and hasattr(self.executor.interaction, "move_mouse_relative"):
+                        trace.event("turn", step=step, dx=dx)
                         self.executor.interaction.move_mouse_relative(step, 0)
                     self.sleep(0.05)
                 else:
@@ -1115,6 +1444,17 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         finally:
             stop_move()
             self._track_scale = None
+            try:
+                at_prompt = bool(
+                    self._fishing_prompt_visible() or self.find_interac()
+                )
+            except Exception:
+                at_prompt = False
+            trace.close(
+                success=at_prompt,
+                last_dx=last_dx,
+                misses=misses,
+            )
         self.log_warning("跟随钓鱼跟踪图标超时，尝试交互")
 
     def _run_fishing_flow(self):
@@ -1335,10 +1675,13 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         self._set_stage("控条")
         self.log_info("进入溜鱼状态")
         try:
-            self.control_until_finish()
+            ok = self.control_until_finish()
         except SceneReplan:
             session.interrupted_control_round = self.current_round
             raise
+        if not ok:
+            self.log_warning("钓鱼条提前消失，本次控条作废并重新抛竿")
+            raise WaitFailedException("钓鱼条提前消失")
         session.awaiting_result_round = self.current_round
         session.interrupted_control_round = None
 
@@ -1349,7 +1692,7 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
             self.add_success()
             self.log_round_info("钓鱼成功")
             self._clear_completed_control(session)
-            self.sleep(1)
+            self._close_catch_result()
 
     def _record_missing_result_before_next_control(self, session: FishingSession):
         if not session.awaiting_result_round:
@@ -1398,13 +1741,25 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         check_timer = self.clock.timer(timeout=1)
         timer = self.clock.timer(timeout=self.CONTROL_TIMEOUT)
         bait_visible_since = self.clock.UNSET
+        bar_missing_since = None
         try:
             while not timer.expired():
                 state = self.detect_fishing_bar_state()
                 if self.is_valid_bar_state(state):
+                    bar_missing_since = None
                     self.apply_bar_control(state)
                 else:
                     self._clear_bar_key_if_hold_mode()
+                    now = self.clock.now()
+                    if bar_missing_since is None:
+                        bar_missing_since = now
+                    elif now - bar_missing_since >= 3.0:
+                        if self.has_success_overlay():
+                            return True
+                        if self.has_fish_start():
+                            return False
+                        self.log_warning("钓鱼条已消失超过 3 秒")
+                        return False
 
                 if check_timer.expired():
                     self.scene_flow.safe_point()
@@ -1427,6 +1782,9 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
 
     def _recover_fishing_scene(self):
         self._clear_bar_key_if_hold_mode()
+        if self._fishing_interface_visible():
+            self.log_info("已在钓鱼界面，跳过 ESC 恢复")
+            return
         self._set_stage("恢复钓鱼界面")
         self.send_key("esc")
 
@@ -1682,11 +2040,23 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
 
     def is_playing_fish(self):
         is_fishing_ui_hidden = not self.has_fish_bait() and not self.has_fish_start()
-        has_valid_control_bar = self.is_valid_bar_state(self.detect_fishing_bar_state())
-        return is_fishing_ui_hidden and has_valid_control_bar
+        has_valid_control_bar = self.is_valid_bar_state(
+            self.detect_fishing_bar_state()
+        )
+        if not (is_fishing_ui_hidden and has_valid_control_bar):
+            self._bar_candidate_since = None
+            return False
+        now = self.clock.now()
+        if self._bar_candidate_since is None:
+            self._bar_candidate_since = now
+        # A single transition frame can look like a fishing bar.  Require the
+        # bar to stay valid for a short moment before entering the control flow.
+        return now - self._bar_candidate_since >= self.BAR_CONFIRM_SECONDS
 
     def is_ready_to_cast(self):
-        return self.has_fish_bait() and self.has_fish_start()
+        return (
+            self.has_fish_bait() and self.has_fish_start()
+        ) or self._fishing_spot_ready()
 
     def is_waiting_bite(self):
         return not self.has_fish_bait() and self.has_fish_start()
@@ -1699,6 +2069,46 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
 
     def is_bait_shop(self):
         return self.find_one(Labels.fish_shop) is not None
+
+    def _catch_result_visible(self, force: bool = False) -> bool:
+        """The catch-result card (fish weight / click blank to close)."""
+        now = time.time()
+        if not force and now < getattr(self, "_catch_result_until", 0.0):
+            return bool(getattr(self, "_catch_result_value", False))
+        value = bool(self.has_success_overlay())
+        if not value:
+            try:
+                value = bool(
+                    self.ocr(
+                        0.28,
+                        0.80,
+                        0.72,
+                        0.98,
+                        match=re.compile("点击空白区域关闭|垂钓等级|落日波纹"),
+                    )
+                )
+            except TaskDisabledException:
+                raise
+            except Exception:
+                value = False
+        self._catch_result_value = value
+        self._catch_result_until = now + 0.5
+        return value
+
+    def _close_catch_result(self, count: bool = False) -> bool:
+        if count:
+            session = self._fishing_session
+            if session is not None and session.awaiting_result_round:
+                self.add_success()
+                self.log_round_info("钓鱼成功")
+                self._clear_completed_control(session)
+        for x, y in ((0.20, 0.50), (0.80, 0.50), (0.50, 0.95)):
+            self.operate_click(x, y, after_sleep=1.0)
+            if not self._catch_result_visible(force=True):
+                self._catch_result_until = 0.0
+                return True
+        self._catch_result_until = 0.0
+        return False
 
     def has_success_overlay(self):
         return self.find_one(Labels.fish_sucess)
@@ -1719,6 +2129,7 @@ class FishingTask(NTEOneTimeTask, BaseNTETask):
         self._set_bar_key(None)
         self._last_direction = None
         self._bar_active_key = None
+        self._bar_candidate_since = None
 
     def _publish_config_info(self):
         self.info_set("控条模式", self.config.get(self.CONF_CONTROL_MODE, self.MODE_HOLD))

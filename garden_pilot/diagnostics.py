@@ -13,6 +13,10 @@ from pathlib import Path
 
 from .games import GAMES, get_game
 from .hotkeys import load_settings as load_hotkey_settings, parse_hotkey
+from .notifications import (
+    load_settings as load_serverchan_settings,
+    validate_api_url as validate_serverchan_url,
+)
 from .paths import APP_DIR, CONFIG_DIR, LOG_DIR, TEMPLATE_DIR
 from .plans import PLANS_PATH, load_plans
 from .window import find_game_window
@@ -123,7 +127,7 @@ def collect_diagnostics() -> list[CheckResult]:
 
     ocr_missing = [name for name in ("onnxocr", "openvino") if not _has_module(name)]
     engine_model = (
-        Path(__file__).resolve().parent / "engine" / "assets" / "echo_model" / "echo.onnx"
+        Path(__file__).resolve().parent / "ww" / "engine" / "assets" / "echo_model" / "echo.onnx"
     )
     checks.append(
         CheckResult(
@@ -187,6 +191,17 @@ def collect_diagnostics() -> list[CheckResult]:
             f"每日 {daily} 个 · 每周 {weekly} 个 · {PLANS_PATH}",
         )
     )
+
+    serverchan = load_serverchan_settings()
+    if not serverchan.enabled:
+        checks.append(CheckResult("Server酱通知", "ok", "未启用"))
+    else:
+        try:
+            validate_serverchan_url(serverchan.api_url)
+        except ValueError as exc:
+            checks.append(CheckResult("Server酱通知", "error", str(exc)))
+        else:
+            checks.append(CheckResult("Server酱通知", "ok", "已启用，API URL 已填写"))
 
     try:
         usage = shutil.disk_usage(APP_DIR)

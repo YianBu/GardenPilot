@@ -13,7 +13,7 @@ from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
 from .assets import ensure_nte_home, nte_home
 
 VENDOR_ROOT = Path(__file__).resolve().parent / "combat_vendor"
-ENGINE_DIR = Path(__file__).resolve().parents[1] / "engine"
+RUNTIME_DIR = Path(__file__).resolve().parents[1] / "runtime"
 COMBAT_ASSETS = Path(__file__).resolve().parent / "combat_assets"
 NTE_HOME = nte_home()
 NTE_ASSETS = NTE_HOME / "assets"
@@ -41,6 +41,11 @@ _ENGINE_NOISE_RE = re.compile(
     r"|run one-time task|Traceback \(most recent call last\)"
 )
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_CHAR_LOAD_HINT_RE = re.compile(
+    r"load chars?|fixed char|fixed implementation|unknown character implementation"
+    r"|no match found for char|using basechar",
+    re.IGNORECASE,
+)
 
 
 def simplify_engine_line(line: str) -> str | None:
@@ -59,7 +64,11 @@ def simplify_engine_line(line: str) -> str | None:
     message = match.group("message").strip()
     if not message or _ENGINE_NOISE_RE.search(message):
         return None
-    if level not in ("WARNING", "ERROR") and not _CJK_RE.search(message):
+    if (
+        level not in ("WARNING", "ERROR")
+        and not _CJK_RE.search(message)
+        and not _CHAR_LOAD_HINT_RE.search(message)
+    ):
         return None
     return message[:220]
 
@@ -73,6 +82,10 @@ DEFAULT_TRIGGER_TASKS = (
     ["nte_combat.tasks.trigger.AutoCombatTask", "AutoCombatTask"],
 )
 
+# Weekly roster layout at 1920x1080: first row, first two cards (主控 + 队友).
+# Both team slots start empty and each card fills one of them.
+WEEKLY_PLAYER_POINTS = ((0.617, 0.21), (0.707, 0.21))
+
 # 一咖舍只领取累计收益; 补货、购买与商品优化交给玩家自己决定.
 COFFEE_CLAIM_ONLY_UPDATES = {
     "模式": "自动化",
@@ -83,12 +96,27 @@ COFFEE_CLAIM_ONLY_UPDATES = {
 }
 
 
+_PREPARE_LOCK = threading.RLock()
+
+
 def _prepare_path() -> None:
-    for path in (str(VENDOR_ROOT), str(ENGINE_DIR)):
-        if path not in sys.path:
-            sys.path.insert(0, path)
-    _install_audio_stub()
-    ensure_nte_home()
+    # External NTE character scripts import ``src.*``; if a WuWa engine run
+    # already loaded the real ``src`` package, move it out of the way so the
+    # NTE alias finder can resolve those imports.  The WuWa bridge does the
+    # symmetric cleanup before it imports its own tasks.
+    with _PREPARE_LOCK:
+        for name in list(sys.modules):
+            if name != "src" and not name.startswith("src."):
+                continue
+            module = sys.modules.get(name)
+            loader = getattr(getattr(module, "__spec__", None), "loader", None)
+            if type(loader).__name__ != "_ExternalAliasLoader":
+                sys.modules.pop(name, None)
+        for path in (str(VENDOR_ROOT), str(RUNTIME_DIR)):
+            if path not in sys.path:
+                sys.path.insert(0, path)
+        _install_audio_stub()
+        ensure_nte_home()
 
 
 def _install_audio_stub() -> None:
@@ -147,6 +175,14 @@ def build_config(onetime_tasks=None, trigger_tasks=None) -> dict:
             "links": {},
             "about": "GardenPilot 异环战斗引擎",
             "version": "GardenPilot",
+            # Keep the game at one fixed 16:9 size for stable template
+            # matching and player-selection clicks.  Without this the
+            # vendored engine picks 2560x1440 on a 2K desktop.
+            "supported_resolution": {
+                "ratio": "16:9",
+                "min_size": (1920, 1080),
+                "resize_to": [(1920, 1080)],
+            },
             "onetime_tasks": [
                 list(item)
                 for item in (DEFAULT_ONETIME_TASKS if onetime_tasks is None else onetime_tasks)
@@ -262,6 +298,52 @@ def _task_error(task) -> str:
         return ""
 
 
+class _HeadlessEngineSession:
+    """Own process-global engine state for one headless GPCore run."""
+
+    def __init__(self, config: dict) -> None:
+        self.config = config
+        self.app = None
+        self.tail_stop = threading.Event()
+        self._stdout = None
+        self._stderr = None
+        self._argv = None
+
+    def open(self):
+        _prepare_path()
+        import gpcore  # noqa: PLC0415
+
+        self._stdout, self._stderr = sys.stdout, sys.stderr
+        self._argv = list(sys.argv)
+        sys.stdout = _EngineSink()
+        sys.stderr = _EngineSink()
+        sys.argv = [str(NTE_ENTRY)]
+        try:
+            self.app = gpcore.GPCore(self.config)
+        except BaseException:
+            self.close()
+            raise
+        return self.app
+
+    def _restore(self) -> None:
+        if self._argv is not None:
+            sys.argv = self._argv
+            self._argv = None
+        if self._stdout is not None:
+            sys.stdout, sys.stderr = self._stdout, self._stderr
+            self._stdout = self._stderr = None
+
+    def close(self) -> None:
+        self.tail_stop.set()
+        self._restore()
+        if self.app is not None:
+            try:
+                self.app.quit()
+            except Exception:
+                pass
+            self.app = None
+
+
 def volleyball_replay_operations(
     player1: tuple[float, float] | list[float],
     player2: tuple[float, float] | list[float],
@@ -294,38 +376,43 @@ def _run_headless_task(
     on_log: Callable[[str], None],
     stop_requested: Callable[[], bool],
     max_seconds: float = 0,
+    result_out: dict | None = None,
 ) -> bool:
     """Create a headless gpcore app, configure one vendor task, and run it."""
-    _prepare_path()
-    import gpcore  # noqa: PLC0415
-
-    original_stdout, original_stderr = sys.stdout, sys.stderr
-    original_argv = list(sys.argv)
-    tail_stop = threading.Event()
+    config["locale"] = "zh_CN"
+    session = _HeadlessEngineSession(config)
+    tail_stop = session.tail_stop
     finished = threading.Event()
+    watchdog_stopped = threading.Event()
     app = None
+    last_activity = [time.time()]
+    original_on_log = on_log
+
+    def _activity_log(message: str) -> None:
+        last_activity[0] = time.time()
+        original_on_log(message)
+
+    on_log = _activity_log
     try:
-        sys.stdout = _EngineSink()
-        sys.stderr = _EngineSink()
-        gpcore.GPCore.exit_event.clear()
+        app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
-        config["locale"] = "zh_CN"
-        sys.argv = [str(NTE_ENTRY)]
         try:
-            app = gpcore.GPCore(config)
-            try:
-                app.headless_app.tr(label)
-            except Exception:
-                pass
-            task = app.get_task(task_class)[0]
-            prepare(task)
-        finally:
-            sys.argv = original_argv
+            app.headless_app.tr(label)
+        except Exception:
+            pass
+        task = app.get_task(task_class)[0]
+        prepare(task)
+        if result_out is not None:
+            result_out["task"] = task
         app.start_runtime()
         _wait_capture_ready(app, on_log)
         if not app.task_executor.connected():
             on_log(f"{label}未连接异环游戏窗口，请先进入大世界并保持窗口可见")
             return False
+        initial_size = (
+            int(getattr(app.device_manager, "width", 0) or 0),
+            int(getattr(app.device_manager, "height", 0) or 0),
+        )
 
         ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
         start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
@@ -333,9 +420,88 @@ def _run_headless_task(
             target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
         ).start()
         deadline = time.time() + max_seconds if max_seconds > 0 else None
+        next_resolution_retry = 0.0
 
         def stop_later() -> None:
+            nonlocal next_resolution_retry
             while not finished.is_set():
+                try:
+                    current_size = (
+                        int(getattr(app.device_manager, "width", 0) or 0),
+                        int(getattr(app.device_manager, "height", 0) or 0),
+                    )
+                except Exception:
+                    current_size = initial_size
+                if (
+                    initial_size[0] > 0
+                    and initial_size[1] > 0
+                    and current_size[0] > 0
+                    and current_size[1] > 0
+                    and current_size != initial_size
+                    and time.time() >= next_resolution_retry
+                ):
+                    on_log(
+                        f"{label}检测到分辨率变化："
+                        f"{initial_size[0]}x{initial_size[1]} -> "
+                        f"{current_size[0]}x{current_size[1]}，连续尝试恢复固定分辨率"
+                    )
+                    recovered = False
+                    for attempt in range(1, 6):
+                        if finished.is_set():
+                            break
+                        try:
+                            capture = app.device_manager.capture_method
+                            hwnd_window = getattr(capture, "hwnd_window", None)
+                            if hwnd_window is not None and hasattr(
+                                hwnd_window, "try_resize_to"
+                            ):
+                                hwnd_window.try_resize_to([initial_size])
+                        except Exception as error:
+                            on_log(
+                                f"{label}第 {attempt}/5 次恢复失败：{error}"
+                            )
+                        recover_deadline = time.time() + 1.5
+                        while time.time() < recover_deadline and not finished.is_set():
+                            try:
+                                now_size = (
+                                    int(getattr(app.device_manager, "width", 0) or 0),
+                                    int(getattr(app.device_manager, "height", 0) or 0),
+                                )
+                            except Exception:
+                                now_size = current_size
+                            if now_size == initial_size:
+                                on_log(
+                                    f"{label}分辨率已恢复为 "
+                                    f"{initial_size[0]}x{initial_size[1]}，继续运行"
+                                )
+                                recovered = True
+                                break
+                            time.sleep(0.2)
+                        if recovered:
+                            break
+                        on_log(
+                            f"{label}第 {attempt}/5 次仍未恢复，继续尝试"
+                        )
+                    if recovered:
+                        next_resolution_retry = 0.0
+                    else:
+                        on_log(
+                            f"{label}暂未恢复固定分辨率，继续按当前分辨率运行，"
+                            "10 秒后重试"
+                        )
+                        next_resolution_retry = time.time() + 10.0
+                if time.time() - last_activity[0] > 600.0:
+                    on_log(f"{label} 已 10 分钟没有进度，自动结束当前任务")
+                    watchdog_stopped.set()
+                    try:
+                        app.task_executor.stop_current_task()
+                    except Exception:
+                        pass
+                    try:
+                        app.quit()
+                    except Exception:
+                        pass
+                    return
                 timed_out = deadline is not None and time.time() >= deadline
                 if stop_requested() or timed_out:
                     if timed_out:
@@ -354,7 +520,16 @@ def _run_headless_task(
         threading.Thread(target=stop_later, daemon=True).start()
         on_log(f"异环原版任务：{label} 开始执行")
         app.run_task(task)
-        return not stop_requested()
+        if stop_requested():
+            return False
+        if watchdog_stopped.is_set():
+            on_log(f"{label}因长时间无进度中止")
+            return False
+        error = _task_error(task)
+        if error:
+            on_log(f"{label}未完成：{error}")
+            return False
+        return True
     except Exception as exc:  # noqa: BLE001 - surfaced to the task log
         if stop_requested():
             on_log(f"{label}已停止")
@@ -364,13 +539,7 @@ def _run_headless_task(
     finally:
         finished.set()
         tail_stop.set()
-        sys.argv = original_argv
-        sys.stdout, sys.stderr = original_stdout, original_stderr
-        if app is not None:
-            try:
-                app.quit()
-            except Exception:
-                pass
+        session.close()
 
 
 def run_fishing_task(
@@ -406,7 +575,7 @@ def run_fishing_task(
         task.config["自动补饵卖鱼"] = auto_bait
         task.config["Exit After Task"] = False
 
-    return _run_headless_task("自动钓鱼", FishingTask, config, prepare, on_log, stop_requested)
+    return _run_headless_task("异环-钓鱼", FishingTask, config, prepare, on_log, stop_requested)
 
 
 def run_volleyball_task(
@@ -426,24 +595,28 @@ def run_volleyball_task(
         onetime_tasks=[_task_entry(VolleyballTask)],
         trigger_tasks=[_task_entry(AutoLoginTask), _task_entry(SkipDialogTask)],
     )
-    # The module keeps the weekly match as the only supported mode; older
-    # configs that still say exp/auto are run as the weekly match.
     mode_key = str(getattr(settings, "volleyball_mode", "wc")).strip().lower()
-    if mode_key != "wc":
-        on_log("排球只保留自动周赛模式，本次按自动周赛运行")
-    mode = "自动周赛"
-    minutes = max(1.0, float(getattr(settings, "volleyball_minutes", 60.0)))
-    p1 = getattr(settings, "volleyball_wc_p1", (0.50, 0.50))
-    p2 = getattr(settings, "volleyball_wc_p2", (0.62, 0.50))
-    on_log(f"排球参数：{mode}，运行 {minutes:g} 分钟；周赛球员点击 {tuple(p1)} / {tuple(p2)}")
+    test_mode = mode_key == "test"
+    if mode_key not in {"wc", "test"}:
+        on_log("排球模式未知，本次按自动周赛运行")
+    mode = "测试" if test_mode else "自动周赛"
+    minutes = max(1.0, float(getattr(settings, "volleyball_minutes", 15.0)))
+    # Player slots are part of the game layout, not a user preference.
+    p1, p2 = WEEKLY_PLAYER_POINTS
+    repeat_pass = bool(getattr(settings, "volleyball_repeat_pass", True))
+    on_log(
+        f"排球参数：{mode}，运行 {minutes:g} 分钟；"
+        f"复读接球/传球：{'开' if repeat_pass else '关'}"
+    )
 
     def prepare(task) -> None:
-        task.config["模式"] = mode
-        task.config["复读接球/传球"] = bool(getattr(settings, "volleyball_repeat_pass", False))
+        task.config["模式"] = "自动周赛"
+        task.config["复读接球/传球"] = repeat_pass
+        task.config["测试模式"] = test_mode
         task.record_config[RECORD_OPERATIONS_KEY] = volleyball_replay_operations(p1, p2)
 
     return _run_headless_task(
-        "排球之星",
+        "异环-排球之星",
         VolleyballTask,
         config,
         prepare,
@@ -451,6 +624,107 @@ def run_volleyball_task(
         stop_requested,
         max_seconds=minutes * 60,
     )
+
+
+def run_volleyball_energy_task(
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+) -> dict:
+    """Run the rookie-volleyball energy clearing loop until it is empty.
+
+    Returns a small status dictionary instead of a bare bool so the caller can
+    distinguish completion from a request to relaunch the client and retry.
+    """
+    _prepare_path()
+    import nte_combat.tasks.RecordTask as record_module  # noqa: PLC0415
+    from nte_combat.tasks.VolleyballEnergyTask import VolleyballEnergyTask  # noqa: PLC0415
+    from nte_combat.tasks.trigger.AutoLoginTask import AutoLoginTask  # noqa: PLC0415
+    from nte_combat.tasks.trigger.SkipDialogTask import SkipDialogTask  # noqa: PLC0415
+
+    record_module.RECORD_CONFIG_FOLDER = str(CONFIG_DIR / "nte_engine" / "records")
+    config = build_config(
+        onetime_tasks=[_task_entry(VolleyballEnergyTask)],
+        trigger_tasks=[_task_entry(AutoLoginTask), _task_entry(SkipDialogTask)],
+    )
+    on_log("排球清活力：新秀赛事「热身时间 01」，胜利消耗 40，失败不扣活力")
+
+    def prepare(task) -> None:
+        task.config["模式"] = "自动周赛"
+        task.config["复读接球/传球"] = True
+        task.config["测试模式"] = False
+        # RecordTask.run() shows a blocking recording prompt when this list is
+        # empty.  This task selects players directly and never replays these
+        # operations, so a harmless placeholder keeps the headless run quiet.
+        task.record_config[record_module.RECORD_OPERATIONS_KEY] = (
+            volleyball_replay_operations((0.5, 0.5), (0.5, 0.5))
+        )
+
+    result_out: dict = {}
+    ok = _run_headless_task(
+        "异环-排球清活力",
+        VolleyballEnergyTask,
+        config,
+        prepare,
+        on_log,
+        stop_requested,
+        max_seconds=0,
+        result_out=result_out,
+    )
+    task = result_out.get("task")
+    info = getattr(task, "info", {}) or {}
+    completed = bool(info.get("EnergyCompleted"))
+    need_relaunch = bool(info.get("EnergyNeedRelaunch"))
+    reason = str(info.get("EnergyReason") or "")
+    error = _task_error(task) if task is not None else ""
+    return {
+        "ok": bool(ok) and not need_relaunch,
+        "completed": completed and not stop_requested(),
+        "need_relaunch": need_relaunch,
+        "stopped": bool(stop_requested()),
+        "reason": reason,
+        "error": error,
+    }
+
+
+def run_city_delivery_task(
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+) -> bool:
+    """Run the city-delivery activity: settle yesterday's orders and dispatch today's."""
+    _prepare_path()
+    from nte_combat.tasks.CityDeliveryTask import CityDeliveryTask  # noqa: PLC0415
+    from nte_combat.tasks.trigger.AutoLoginTask import AutoLoginTask  # noqa: PLC0415
+    from nte_combat.tasks.trigger.SkipDialogTask import SkipDialogTask  # noqa: PLC0415
+
+    config = build_config(
+        onetime_tasks=[_task_entry(CityDeliveryTask)],
+        trigger_tasks=[_task_entry(AutoLoginTask), _task_entry(SkipDialogTask)],
+    )
+    try:
+        limit = max(1, min(20, int(getattr(settings, "city_delivery_limit", 3))))
+    except (TypeError, ValueError):
+        limit = 3
+    on_log(f"运通全城：先结算昨日派遣，今日最多派遣 {limit} 单")
+
+    def prepare(task) -> None:
+        task.config[task.CONF_DAILY_LIMIT] = limit
+
+    result_out: dict = {}
+    ok = _run_headless_task(
+        "异环-运通全城",
+        CityDeliveryTask,
+        config,
+        prepare,
+        on_log,
+        stop_requested,
+        max_seconds=1800,
+        result_out=result_out,
+    )
+    task = result_out.get("task")
+    info = getattr(task, "info", {}) or {}
+    if ok and info.get("CityDeliveryCompleted") is False:
+        error = str(info.get("Error") or "未能派出任何订单")
+        on_log(f"运通全城未完成：{error}")
+        return False
+    return ok
 
 
 def run_anomaly_task(
@@ -462,7 +736,6 @@ def run_anomaly_task(
 ) -> bool:
     """Run the vendored original anomaly task, including walking and combat."""
     _prepare_path()
-    import gpcore  # noqa: PLC0415
 
     if mode == "domain":
         from nte_combat.tasks.AnomalyTask import AnomalyTask as TaskClass  # noqa: PLC0415
@@ -488,9 +761,8 @@ def run_anomaly_task(
         from nte_combat.tasks.AnomalyPilgrimage import AnomalyPilgrimage as TaskClass  # noqa: PLC0415
 
         updates = {
-            "目标": list(settings.pilgrimage_targets),
+            "目标": [settings.pilgrimage_target],
             "每周开始运行日": settings.pilgrimage_start_day,
-            "轮换起始日期": settings.pilgrimage_start_date,
             "领取奖励次数": 0,
         }
         label = "异象巡礼"
@@ -507,29 +779,18 @@ def run_anomaly_task(
         on_log(f"未知异环任务模式：{mode}")
         return False
 
-    class _Sink:
-        def write(self, _text: str) -> int:
-            return 0
+    from .character_center import sync_character_center
 
-        def flush(self) -> None:
-            return None
+    sync_character_center(settings, on_log)
 
-        def isatty(self) -> bool:
-            return False
-
-    original_stdout, original_stderr = sys.stdout, sys.stderr
-    original_argv = list(sys.argv)
-    tail_stop = threading.Event()
+    config = build_config()
+    config["locale"] = "zh_CN"
+    session = _HeadlessEngineSession(config)
+    tail_stop = session.tail_stop
     app = None
     try:
-        sys.stdout = _Sink()
-        sys.stderr = _Sink()
-        gpcore.GPCore.exit_event.clear()
+        app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
-        sys.argv = [str(NTE_ENTRY)]
-        config = build_config()
-        config["locale"] = "zh_CN"
-        app = gpcore.GPCore(config)
         try:
             app.headless_app.tr("异象界域")
         except Exception:
@@ -575,19 +836,17 @@ def run_anomaly_task(
         if error:
             on_log(f"{label}未完成：{error}")
             return False
+        info = getattr(task, "info", {}) or {}
+        if mode == "pilgrimage" and info.get("PilgrimageCompleted") is False:
+            on_log(f"{label}未完成：未能确认巡礼领奖成功")
+            return False
         return True
     except Exception as exc:  # noqa: BLE001 - surfaced to the task log
         on_log(f"{label}原版任务失败：{exc}")
         return False
     finally:
         tail_stop.set()
-        sys.argv = original_argv
-        sys.stdout, sys.stderr = original_stdout, original_stderr
-        if app is not None:
-            try:
-                app.quit()
-            except Exception:
-                pass
+        session.close()
 
 
 def run_daily_nte_task(
@@ -599,7 +858,6 @@ def run_daily_nte_task(
 ) -> bool:
     """Run one full original daily task from the vendored engine."""
     _prepare_path()
-    import gpcore  # noqa: PLC0415
 
     if mode == "daily":
         from nte_combat.tasks.daily.DailyClaimTask import DailyClaimTask as TaskClass  # noqa: PLC0415
@@ -628,29 +886,28 @@ def run_daily_nte_task(
         on_log(f"未知异环日常模式：{mode}")
         return False
 
-    class _Sink:
-        def write(self, _text: str) -> int:
-            return 0
+    # Coffee/claim/store/cinema are UI tasks that work with window messages.
+    # Avoid bringing the game forward on every click; fishing and volleyball
+    # keep the default foreground activation.
+    interaction_class = None
+    previous_auto_activate = True
+    try:
+        from nte_combat.interaction.NTEInteraction import NTEInteraction  # noqa: PLC0415
 
-        def flush(self) -> None:
-            return None
+        interaction_class = NTEInteraction
+        previous_auto_activate = NTEInteraction.allow_auto_activate
+        NTEInteraction.allow_auto_activate = False
+    except Exception:
+        interaction_class = None
 
-        def isatty(self) -> bool:
-            return False
-
-    original_stdout, original_stderr = sys.stdout, sys.stderr
-    original_argv = list(sys.argv)
-    tail_stop = threading.Event()
+    config = build_config()
+    config["locale"] = "zh_CN"
+    session = _HeadlessEngineSession(config)
+    tail_stop = session.tail_stop
     app = None
     try:
-        sys.stdout = _Sink()
-        sys.stderr = _Sink()
-        gpcore.GPCore.exit_event.clear()
+        app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
-        sys.argv = [str(NTE_ENTRY)]
-        config = build_config()
-        config["locale"] = "zh_CN"
-        app = gpcore.GPCore(config)
         try:
             app.headless_app.tr("每日任务")
         except Exception:
@@ -700,86 +957,6 @@ def run_daily_nte_task(
         return False
     finally:
         tail_stop.set()
-        sys.argv = original_argv
-        sys.stdout, sys.stderr = original_stdout, original_stderr
-        if app is not None:
-            try:
-                app.quit()
-            except Exception:
-                pass
-
-
-def run_auto_combat(
-    seconds: float,
-    on_log: Callable[[str], None],
-    stop_requested: Callable[[], bool],
-    max_seconds: float = 0,
-) -> bool:
-    """Start the combat engine, let it fight for *seconds*, then quit."""
-    _prepare_path()
-    import gpcore  # noqa: PLC0415
-    from nte_combat.tasks.trigger.AutoCombatTask import AutoCombatTask  # noqa: PLC0415
-
-    class _Sink:
-        def write(self, _text: str) -> int:
-            return 0
-
-        def flush(self) -> None:
-            return None
-
-        def isatty(self) -> bool:
-            return False
-
-    original_stdout, original_stderr = sys.stdout, sys.stderr
-    original_argv = list(sys.argv)
-    tail_stop = threading.Event()
-    app = None
-    try:
-        sys.stdout = _Sink()
-        sys.stderr = _Sink()
-        gpcore.GPCore.exit_event.clear()
-        on_log("异环战斗引擎：初始化角色、模板与 OpenVINO…")
-        sys.argv = [str(NTE_ENTRY)]
-        app = gpcore.GPCore(build_config())
-        app.start_runtime()
-        _prewarm_target_detector()
-        _wait_capture_ready(app, on_log)
-
-        ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
-        start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
-        threading.Thread(
-            target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
-        ).start()
-
-        duration = max(1.0, float(seconds))
-        if max_seconds:
-            duration = min(duration, max_seconds)
-
-        def stop_later() -> None:
-            deadline = time.time() + duration
-            while time.time() < deadline:
-                if stop_requested():
-                    break
-                time.sleep(0.2)
-            if app is not None:
-                try:
-                    app.quit()
-                except Exception:
-                    pass
-
-        threading.Thread(target=stop_later, daemon=True).start()
-        on_log(f"异环战斗引擎：自动战斗 {duration:.0f} 秒")
-        app.run_task(AutoCombatTask)
-        return True
-    except Exception as exc:  # noqa: BLE001 - surfaced to the task log
-        on_log(f"异环战斗引擎启动失败：{exc}")
-        return False
-    finally:
-        tail_stop.set()
-        sys.argv = original_argv
-        sys.stdout, sys.stderr = original_stdout, original_stderr
-        if app is not None:
-            try:
-                app.quit()
-            except Exception:
-                pass
+        if interaction_class is not None:
+            interaction_class.allow_auto_activate = previous_auto_activate
+        session.close()

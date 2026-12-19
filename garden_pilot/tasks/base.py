@@ -152,6 +152,23 @@ class PilotTask:
             raise RuntimeError("截图失败：游戏窗口可能已关闭或最小化")
         return self.frame
 
+    preview_max_width = 960
+
+    def _build_preview_frame(self) -> np.ndarray | None:
+        """Return a new array for preview callbacks, downscaled to the panel size."""
+        frame = self.frame
+        if frame is None:
+            return None
+        height, width = frame.shape[:2]
+        if width > self.preview_max_width > 0:
+            target_height = max(1, round(height * self.preview_max_width / width))
+            return cv2.resize(
+                frame,
+                (self.preview_max_width, target_height),
+                interpolation=cv2.INTER_AREA,
+            )
+        return frame.copy()
+
     def emit_preview(self, force: bool = False) -> None:
         if self.on_frame is None or self.frame is None:
             return
@@ -160,7 +177,9 @@ class PilotTask:
             return
         self._last_preview = now
         try:
-            self.on_frame(self.frame.copy())
+            preview = self._build_preview_frame()
+            if preview is not None:
+                self.on_frame(preview)
         except RuntimeError:
             pass
 

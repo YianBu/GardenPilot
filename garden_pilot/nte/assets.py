@@ -1,6 +1,6 @@
 """Locate the NTE-only asset tree used by the vendored combat runtime.
 
-The WuWa engine keeps its own assets under ``garden_pilot/engine/assets``.
+The WuWa engine keeps its own assets under ``garden_pilot/ww/engine/assets``.
 NTE must never fall back to that tree, so every vendored lookup that needs
 game art, models, sounds or presets asks this module instead of resolving
 paths relative to the running executable.

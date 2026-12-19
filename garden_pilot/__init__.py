@@ -6,6 +6,6 @@ assets/THIRD_PARTY_LICENSE.txt.
 """
 
 from .features import TemplateSet
-from .runner import GardenRunner
+from .ww.runner import GardenRunner
 
 __all__ = ["TemplateSet", "GardenRunner"]

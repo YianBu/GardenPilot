@@ -1,4 +1,4 @@
-"""Shared helpers for Neverness to Everness tasks."""
+"""异环（NTE）· 任务共享辅助。"""
 
 from __future__ import annotations
 
@@ -39,7 +39,26 @@ LOGIN_TEXTS = (
     "log in",
     "login",
 )
+# The title/loading screen can produce a faint health-bar match in its
+# artwork.  Its version line and resource-check progress live in the bottom
+# strip, so reject those frames before trusting ``is_in_team`` on a cold start.
+STARTUP_REGION = (0.0, 0.86, 1.0, 1.0)
+STARTUP_TEXTS = (
+    "资源校验",
+    "资源校驗",
+    "版本",
+    "开始游戏",
+    "開始遊戲",
+    "进入游戏",
+    "进入遊戲",
+    "点击进入",
+    "更新中",
+)
 MONTHLY_CARD_BUTTON = (0.50, 0.89)
+# Player HP sits at the bottom centre of the world HUD.  Searching the whole
+# frame made the small title-screen version line look like the HP slash and
+# sent a cold-start task into the world before the login finished.
+TEAM_BAR_BOX = (0.40, 0.88, 0.62, 0.99)
 
 
 def color_percentage(image: np.ndarray | None, color: dict) -> float:
@@ -73,6 +92,9 @@ class NteTask(PilotTask):
 
     game = "nte"
     requires_foreground = False
+    # Template names this task cannot work without; checked once at start so a
+    # missing asset shows up in the log instead of failing silently.
+    required_templates: tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -87,6 +109,15 @@ class NteTask(PilotTask):
         self.templates = templates
         self.settings = settings or load_settings()
         self._matcher = Matcher(templates) if templates is not None else None
+        self._missing_template_warned: set[str] = set()
+        missing = [
+            name
+            for name in self.required_templates
+            if self.templates is not None and name not in self.templates
+        ]
+        if missing:
+            self.log_warning("缺少异环任务模板：" + "、".join(missing))
+            self._missing_template_warned.update(missing)
         self._foreground = None
         self._last_login_notice = 0.0
         self._login_active = False
@@ -180,6 +211,12 @@ class NteTask(PilotTask):
         return True
 
     # ------------------------------------------------------------- pictures
+    def _warn_missing_template(self, name: str) -> None:
+        if name in self._missing_template_warned:
+            return
+        self._missing_template_warned.add(name)
+        self.log_warning(f"缺少异环模板：{name}（后续不再重复提示）")
+
     def find(
         self,
         name: str,
@@ -189,6 +226,8 @@ class NteTask(PilotTask):
         y_variance: float = 0.002,
     ) -> Box | None:
         if self._matcher is None or name not in self.templates:
+            if self._matcher is not None and name not in self.templates:
+                self._warn_missing_template(name)
             return None
         frame = self.frame if self.frame is not None else self.next_frame()
         if box is not None:
@@ -214,6 +253,8 @@ class NteTask(PilotTask):
         y_variance: float = 0.002,
     ) -> list[Box]:
         if self._matcher is None or name not in self.templates:
+            if self._matcher is not None and name not in self.templates:
+                self._warn_missing_template(name)
             return []
         frame = self.frame if self.frame is not None else self.next_frame()
         result = self._matcher.find(
@@ -344,6 +385,33 @@ class NteTask(PilotTask):
             and float(self.frame.mean()) >= 2.0
         )
 
+    def wait_for_stable_resolution(
+        self, stable_seconds: float = 2.0, time_out: float = 20.0
+    ) -> tuple[int, int] | None:
+        """Wait until the client size stops changing.
+
+        Remote-desktop and display-mode switches resize the game window while
+        it is running.  Starting template matching or replaying normalised
+        clicks during that resize makes the UI land in the wrong place.
+        """
+        deadline = time.time() + max(0.0, time_out)
+        last: tuple[int, int] | None = None
+        stable_since = time.time()
+        while time.time() < deadline:
+            self.check_stop()
+            if self.refresh_quiet():
+                size = (self.width, self.height)
+                if size != last:
+                    last = size
+                    stable_since = time.time()
+                elif time.time() - stable_since >= stable_seconds:
+                    self.log_info(f"游戏画面分辨率已稳定：{size[0]}x{size[1]}")
+                    return size
+            self.sleep(0.3)
+        if last is not None:
+            self.log_warning(f"游戏画面分辨率仍在变化，当前 {last[0]}x{last[1]}")
+        return last
+
     def refresh_quiet(self) -> bool:
         """Grab a frame without logging every failed attempt."""
         try:
@@ -382,6 +450,33 @@ class NteTask(PilotTask):
                 if any(keyword in compact for keyword in LOGIN_TEXTS):
                     return True
         return False
+
+    def startup_screen_text(self) -> str:
+        """Return OCR text from the title/loading strip under the world HUD."""
+        if self.recognizer is None:
+            return ""
+        return "".join(
+            box.name for box in self.texts(STARTUP_REGION)
+        ).replace(" ", "")
+
+    def is_startup_screen(self) -> bool:
+        """True while the client is still on the title, update or check screen."""
+        text = self.startup_screen_text()
+        return any(keyword in text for keyword in STARTUP_TEXTS)
+
+    def confirm_world(self) -> bool:
+        """Require two team-bar reads and reject a title/loading frame between."""
+        if not self.is_in_team():
+            return False
+        if self.is_login_screen() or self.is_startup_screen():
+            return False
+        self.sleep(1.2)
+        self.next_frame()
+        return (
+            self.is_in_team()
+            and not self.is_login_screen()
+            and not self.is_startup_screen()
+        )
 
     def handle_monthly_card(self) -> bool:
         """Dismiss/claim the monthly-card popup like the upstream task."""
@@ -451,6 +546,27 @@ class NteTask(PilotTask):
         self.click_foreground(*LOGIN_BUTTON, after_sleep=3.0)
         return True
 
+    def dismiss_obtained_popup(self) -> bool:
+        """Close the "获得物品" overlay that hides the world HUD.
+
+        Escape does not dismiss this panel; the game asks for a click on the
+        empty area around it.  While it stays open the health bar is hidden,
+        so the world check would otherwise wait until its timeout.
+        """
+        if self.find("reward_popup", threshold=0.72) is None:
+            return False
+        self.log_info("关闭获得物品弹窗")
+        for attempt in range(3):
+            if attempt == 0:
+                self.click_ratio(0.5, 0.76, after_sleep=0.8)
+            else:
+                self.click_foreground(0.5, 0.76, after_sleep=0.8)
+            self.next_frame()
+            if self.find("reward_popup", threshold=0.72) is None:
+                return True
+        self.log_warning("获得物品弹窗未能关闭，继续等待")
+        return False
+
     def ensure_login_if_needed(self, time_out: float = 600.0) -> bool:
         """Log in when the client is on the login screen.
 
@@ -467,7 +583,11 @@ class NteTask(PilotTask):
             self.sleep(1.0)
         else:
             return False
-        if self.is_in_team():
+        if (
+            self.is_in_team()
+            and not self.is_startup_screen()
+            and not self.is_login_screen()
+        ):
             if self._login_active:
                 self._login_active = False
                 self.log_info("异环自动登录完成，已进入大世界")
@@ -481,7 +601,11 @@ class NteTask(PilotTask):
             if not self.refresh_quiet() or not self.frame_ready():
                 self.sleep(1.0)
                 continue
-            if self.is_in_team():
+            if (
+                self.is_in_team()
+                and not self.is_startup_screen()
+                and not self.is_login_screen()
+            ):
                 if self._login_active:
                     self._login_active = False
                     self.log_info("异环自动登录完成，已进入大世界")
@@ -492,31 +616,14 @@ class NteTask(PilotTask):
         raise RuntimeError("自动登录超时，请检查异环客户端是否停在登录界面")
 
     def is_in_team(self) -> bool:
-        for threshold, x_variance, y_variance in (
-            (0.70, 0.01, 0.005),
-            (0.58, 0.03, 0.02),
-            (0.50, 0.06, 0.04),
-        ):
-            if (
-                self.find(
-                    "health_bar_slash",
-                    threshold=threshold,
-                    x_variance=x_variance,
-                    y_variance=y_variance,
-                )
-                is not None
-            ):
+        for threshold in (0.70, 0.58, 0.50):
+            if self.find("health_bar_slash", threshold=threshold, box=TEAM_BAR_BOX) is not None:
                 return True
         return False
 
     def team_match_score(self) -> float:
         """Best available health-bar score, for diagnostics only."""
-        found = self.find(
-            "health_bar_slash",
-            threshold=0.0,
-            x_variance=0.06,
-            y_variance=0.04,
-        )
+        found = self.find("health_bar_slash", threshold=0.0, box=TEAM_BAR_BOX)
         return float(found.confidence) if found is not None else 0.0
 
     def find_confirm(self, box: tuple[float, float, float, float] | None = None) -> Box | None:
@@ -559,6 +666,7 @@ class NteTask(PilotTask):
         Escape is only used once the login screen is gone so it cannot open a
         settings dialog over the login button.
         """
+        self.wait_for_stable_resolution()
         self.status("等待回到大世界")
         deadline = time.time() + max(2.0, time_out)
         # Give the client a few seconds to render the login screen or finish
@@ -576,12 +684,38 @@ class NteTask(PilotTask):
                     last_notice = now
                 self.sleep(1.0)
                 continue
+            if self.dismiss_obtained_popup():
+                continue
             if self.is_in_team():
+                if self.is_startup_screen() or self.is_login_screen():
+                    # A cold launch can briefly match the health bar on the
+                    # title artwork.  Keep waiting (and press the login button
+                    # once it appears) instead of starting the task early.
+                    if self.handle_login_prompt():
+                        continue
+                    now = time.time()
+                    if now - last_notice >= 15.0:
+                        last_notice = now
+                        self.log_info("正在等待异环登录与资源校验完成…")
+                    self.sleep(1.0)
+                    continue
                 if self._login_active:
                     self._login_active = False
                     self.log_info("异环自动登录完成，已进入大世界")
-                return
+                if self.confirm_world():
+                    return
+                continue
             if self.handle_login_prompt():
+                continue
+            if self.is_startup_screen():
+                # Resource check and title screens ignore Escape; keep the
+                # client focused and wait for the login button instead of
+                # opening a settings dialog over the loading screen.
+                now = time.time()
+                if now - last_notice >= 15.0:
+                    last_notice = now
+                    self.log_info("正在等待异环登录与资源校验完成…")
+                self.sleep(1.0)
                 continue
             now = time.time()
             if esc_attempts >= 6 and now - last_notice >= 15.0:
@@ -590,7 +724,13 @@ class NteTask(PilotTask):
                     f"等待大世界：队伍栏匹配 {self.team_match_score():.2f}"
                 )
             if esc_attempts < 6 and time.time() - last_esc >= 2.0:
-                self.press_foreground("esc")
+                # Try background Escape first; it is enough for most menus and
+                # does not steal focus from another window.  Fall back to a
+                # real key press only when the first attempts are ignored.
+                if esc_attempts < 2:
+                    self.press("esc")
+                else:
+                    self.press_foreground("esc")
                 esc_attempts += 1
                 last_esc = time.time()
             elif esc_attempts >= 6 and not esc_pause_logged:
@@ -615,11 +755,23 @@ class NteTask(PilotTask):
         return False
 
     # ------------------------------------------------------------ navigation
-    def open_esc_panel(self, time_out: float = 5.0) -> bool:
-        if self.is_in_team():
+    def open_esc_panel(self, time_out: float = 5.0, attempts: int = 3) -> bool:
+        """Open the Escape menu, retrying when the first press is swallowed.
+
+        Menus opened right after a previous task often ignore the first
+        foreground Escape.  Pressing again also closes any stale panel that
+        was left behind, so each attempt starts from a predictable state.
+        """
+        for attempt in range(max(1, attempts)):
+            self.check_stop()
             self.press_foreground("esc")
             self.sleep(1.0)
-        return self.wait_for("esc_option", time_out=time_out, threshold=0.3) is not None
+            if self.wait_for("esc_option", time_out=time_out, threshold=0.3) is not None:
+                return True
+            if attempt + 1 < attempts:
+                self.log_info("菜单未出现，重新按 Esc")
+                self.sleep(0.5)
+        return False
 
     def open_panel(self, key: str, panel: str, time_out: float = 6.0) -> bool:
         self.ensure_main()

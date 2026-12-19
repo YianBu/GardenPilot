@@ -34,10 +34,10 @@ class GameProfile:
         return score
 
 
-WUTHERING = GameProfile(
+WW = GameProfile(
     key="wuthering",
     name="鸣潮",
-    subtitle="鸣潮 · 自动化助手",
+    subtitle="鸣潮 · 每日任务与周常乐园",
     exe_names=("client-win64-shipping.exe",),
     title_hints=("鸣潮", "wuthering waves", "鳴潮"),
     foreground_default=False,
@@ -49,7 +49,7 @@ WUTHERING = GameProfile(
 NTE = GameProfile(
     key="nte",
     name="异环",
-    subtitle="异环 · 自动化助手",
+    subtitle="异环 · 每日任务、周常与羁遇赠礼",
     exe_names=("htgame.exe",),
     title_hints=("异环", "neverness", "nte"),
     foreground_default=False,
@@ -58,7 +58,22 @@ NTE = GameProfile(
 )
 
 
-GAMES: tuple[GameProfile, ...] = (WUTHERING, NTE)
+DNA = GameProfile(
+    key="dna",
+    name="二重螺旋",
+    subtitle="二重螺旋 · 云游戏每日与迷津",
+    exe_names=("em-win64-shipping.exe",),
+    title_hints=("二重螺旋", "duet night abyss"),
+    window_classes=("UnrealWindow",),
+    screen=(1600, 900),
+    foreground_default=False,
+    template_prefix="dna_",
+)
+
+
+# Add a profile here and a matching module in garden_pilot/modules/ when
+# integrating another game.
+GAMES: tuple[GameProfile, ...] = (WW, NTE, DNA)
 
 
 def get_game(key: str) -> GameProfile:

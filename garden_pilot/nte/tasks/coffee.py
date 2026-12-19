@@ -1,4 +1,4 @@
-"""One Coffee House: collect the accumulated income only."""
+"""异环（NTE）· 一咖舍：只领取累计收益。"""
 
 from __future__ import annotations
 

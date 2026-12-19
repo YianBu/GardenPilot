@@ -15,6 +15,13 @@ from ..paths import CONFIG_DIR
 PROFILES_PATH = CONFIG_DIR / "gift_profiles.json"
 FRAMES_DIR = CONFIG_DIR / "gift_frames"
 
+# The NTE client prints the account UID in the bottom-left corner. Gift frames
+# are reference screenshots, and the gift grid / character name box used for
+# matching never reach this strip, so blank it before the frame is stored or
+# read back.
+UID_MASK = (0.0, 0.968, 0.16, 1.0)
+_frames_sanitized = False
+
 GIFT_FIRST = (0.533, 0.479, 0.584, 0.516)
 GIFT_COLUMNS = 5
 GIFT_ROWS = 2
@@ -46,14 +53,55 @@ def _frame_path(frame_id: str) -> Path:
     return FRAMES_DIR / f"{frame_id}.png"
 
 
+def mask_account_ids(frame: np.ndarray, copy: bool = True) -> np.ndarray:
+    """Blank the bottom-left account UID strip on a captured NTE frame."""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return frame
+    masked = frame.copy() if copy else frame
+    height, width = masked.shape[:2]
+    if height <= 0 or width <= 0:
+        return masked
+    left = max(0, min(width, int(round(UID_MASK[0] * width))))
+    top = max(0, min(height, int(round(UID_MASK[1] * height))))
+    right = max(left, min(width, int(round(UID_MASK[2] * width))))
+    bottom = max(top, min(height, int(round(UID_MASK[3] * height))))
+    if right > left and bottom > top:
+        masked[top:bottom, left:right] = 0
+    return masked
+
+
 def save_frame(frame_id: str, frame: np.ndarray) -> None:
     if frame is None or getattr(frame, "size", 0) == 0:
         return
     FRAMES_DIR.mkdir(parents=True, exist_ok=True)
-    success, encoded = cv2.imencode(".png", frame)
+    success, encoded = cv2.imencode(".png", mask_account_ids(frame))
     if not success:
         raise OSError("无法编码赠礼截图")
     encoded.tofile(str(_frame_path(frame_id)))
+
+
+def sanitize_frames() -> None:
+    """Rewrite stored frames that still contain the account UID."""
+    global _frames_sanitized
+    if _frames_sanitized:
+        return
+    _frames_sanitized = True
+    if not FRAMES_DIR.is_dir():
+        return
+    for path in sorted(FRAMES_DIR.glob("*.png")):
+        try:
+            data = np.fromfile(str(path), dtype=np.uint8)
+            frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            if frame is None:
+                continue
+            masked = mask_account_ids(frame)
+            if np.array_equal(masked, frame):
+                continue
+            success, encoded = cv2.imencode(".png", masked)
+            if success:
+                encoded.tofile(str(path))
+        except Exception:
+            continue
 
 
 def load_frame(profile_or_id) -> np.ndarray | None:
@@ -71,12 +119,14 @@ def load_frame(profile_or_id) -> np.ndarray | None:
         return None
     try:
         data = np.fromfile(str(path), dtype=np.uint8)
-        return cv2.imdecode(data, cv2.IMREAD_COLOR)
+        frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
     except Exception:
         return None
+    return mask_account_ids(frame, copy=False)
 
 
 def load_profiles() -> dict[str, dict]:
+    sanitize_frames()
     if not PROFILES_PATH.exists():
         return {}
     try:

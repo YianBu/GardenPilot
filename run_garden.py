@@ -25,7 +25,7 @@ from garden_pilot.capture import create_capture
 from garden_pilot.features import TemplateSet
 from garden_pilot.input import GameInput
 from garden_pilot.paths import LOG_DIR, TEMPLATE_DIR
-from garden_pilot.runner import LOGGER, GardenRunner
+from garden_pilot.ww.runner import LOGGER, GardenRunner
 from garden_pilot.window import enable_dpi_awareness, find_game_window
 
 HCENTER_FEATURES = (
@@ -60,7 +60,7 @@ VCENTER_FEATURES = ("monthly_card", "skip_dialog_check")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="自动周常乐园（独立脚本）")
+    parser = argparse.ArgumentParser(description="鸣潮-周常乐园（独立脚本）")
     parser.add_argument("--dry-run", action="store_true", help="只截图并保存，不执行任何点击")
     parser.add_argument("--no-ocr", action="store_true", help="不加载 OCR，跳过进度与结算判定")
     parser.add_argument("--foreground", action="store_true", help="使用前台鼠标点击（默认后台消息点击）")
