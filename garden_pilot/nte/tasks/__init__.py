@@ -1,4 +1,4 @@
-"""Task implementations for the NTE module."""
+"""异环（NTE）· 任务实现。"""
 
 from .daily import NteDailyTask
 from .fishing import NteFishingTask
@@ -7,7 +7,8 @@ from .coffee import NteCoffeeTask
 from .gift import NteGiftTask
 from .routine import NteRoutineTask
 from .store import NteStoreTask
-from .volleyball import NteVolleyballTask
+from .city_delivery import NteCityDeliveryTask
+from .volleyball import NteVolleyballEnergyTask, NteVolleyballTask
 from .anomaly import NteAnomalyDomainTask, NteHunterTask, NtePilgrimageTask
 
 __all__ = [
@@ -18,7 +19,9 @@ __all__ = [
     "NteGiftTask",
     "NteRoutineTask",
     "NteStoreTask",
+    "NteCityDeliveryTask",
     "NteVolleyballTask",
+    "NteVolleyballEnergyTask",
     "NteAnomalyDomainTask",
     "NteHunterTask",
     "NtePilgrimageTask",

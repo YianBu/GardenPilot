@@ -1,0 +1,663 @@
+"""Floating run HUD pinned to the top-right corner of the screen.
+
+A calm single-column card (hairline rows, status glyphs, text actions) that
+mirrors the current GardenPilot run and offers start/stop without leaving the
+game.
+
+The HUD must never disturb the automation:
+
+* it never activates (``Qt.WindowDoesNotAcceptFocus`` plus
+  ``WS_EX_NOACTIVATE``), so keyboard focus stays with the game;
+* it lives in its own top-level window while game capture grabs the game's
+  window handle (WGC / PrintWindow), so the HUD never enters the frames.
+  Do not add ``WDA_EXCLUDEFROMCAPTURE``: it hides the window from remote
+  desktop / streamed captures too, which is where users actually look at it;
+* while a run is active and the card overlaps a game window, the caller turns
+  the window click-through (``WS_EX_TRANSPARENT``) so real foreground clicks
+  aimed at the game pass through it. When nothing overlaps, or after the run
+  has finished, the text actions are clickable again.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+from dataclasses import dataclass
+
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+@dataclass
+class HudRow:
+    """One line of the HUD list: a lane, a task or the finished run."""
+
+    title: str
+    detail: str = ""
+    state: str = "pending"  # done | running | pending | failed | stopped
+    action: str = ""  # "stop" | "run" | ""
+
+
+_LIGHT = {
+    "card": "#FAFAF8",
+    "border": "#E7E5E2",
+    "text": "#1C1917",
+    "secondary": "#78716C",
+    "muted": "#A8A29E",
+    "divider": "#E7E5E2",
+    "run": "#0F766E",
+    "stop": "#B91C1C",
+    "running": "#D97706",
+    "done": "#1C1917",
+    "failed": "#B91C1C",
+    "stopped": "#78716C",
+    "pending_ring": "#D6D3D1",
+    "glyph_mark": "#FAFAF8",
+}
+
+_DARK = {
+    "card": "#1B1B1F",
+    "border": "#2E2E35",
+    "text": "#EDEDF2",
+    "secondary": "#A6A6B3",
+    "muted": "#8F8F9C",
+    "divider": "#2A2A31",
+    "run": "#5EEAD4",
+    "stop": "#F87171",
+    "running": "#FBBF24",
+    "done": "#EDEDF2",
+    "failed": "#F87171",
+    "stopped": "#A6A6B3",
+    "pending_ring": "#3F3F4A",
+    "glyph_mark": "#1B1B1F",
+}
+
+_QSS = """
+QWidget#runHudRoot {{
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+}}
+QFrame#hudCard {{
+    background: {card};
+    border: 1px solid {border};
+    border-radius: 14px;
+}}
+QLabel#hudCaption {{ color: {secondary}; font-size: 11px; }}
+QLabel#hudElapsed {{
+    color: {muted}; font-size: 11px;
+    font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+}}
+QLabel#hudTitle {{ color: {text}; font-size: 15px; font-weight: 600; }}
+QPushButton#hudClose {{
+    background: transparent; border: 0; color: {muted}; font-size: 15px; padding: 0;
+}}
+QPushButton#hudClose:hover {{ color: {text}; }}
+QFrame#hudRow {{
+    background: transparent; border: 0; border-top: 1px solid {divider};
+}}
+QLabel#hudRowTitle {{ color: {text}; font-size: 13px; font-weight: 600; }}
+QLabel#hudDetail {{ color: {secondary}; font-size: 11px; }}
+QPushButton#hudAction {{
+    background: transparent; border: 0; padding: 1px 0 1px 4px;
+    font-size: 12px; font-weight: 600;
+}}
+QPushButton#hudAction[tone="run"] {{ color: {run}; }}
+QPushButton#hudAction[tone="stop"] {{ color: {stop}; }}
+QFrame#hudFooter {{
+    background: transparent; border: 0; border-top: 1px solid {divider};
+}}
+QLabel#hudHint {{ color: {muted}; font-size: 11px; }}
+"""
+
+_CAPTIONS = {
+    "running": "运行中",
+    "done": "已完成",
+    "failed": "运行失败",
+    "stopped": "已停止",
+    "idle": "待命",
+}
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+class _Dot(QWidget):
+    """Small status dot next to the caption."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(6, 6)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._color = QColor(_LIGHT["muted"])
+
+    def set_color(self, color) -> None:
+        color = QColor(color)
+        if color != self._color:
+            self._color = color
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._color)
+        painter.drawEllipse(QRectF(0, 0, self.width(), self.height()))
+
+
+class _Glyph(QWidget):
+    """Row status glyph: filled check, amber ring, hollow ring, cross, stop."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(22, 22)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._state = "pending"
+        self._palette = _LIGHT
+
+    def set_state(self, state: str, palette: dict) -> None:
+        state = state if state in ("done", "running", "pending", "failed", "stopped") else "pending"
+        if state == self._state and palette is self._palette:
+            return
+        self._state = state
+        self._palette = palette
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pal = self._palette
+        w = float(self.width())
+        ring = QRectF(1.5, 1.5, w - 3.0, w - 3.0)
+        state = self._state
+        if state in ("done", "failed", "stopped"):
+            fills = {"done": pal["done"], "failed": pal["failed"], "stopped": pal["stopped"]}
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(fills[state]))
+            painter.drawEllipse(QRectF(1, 1, w - 2, w - 2))
+            pen = QPen(QColor(pal["glyph_mark"]))
+            pen.setWidthF(1.7)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if state == "done":
+                painter.drawPolyline(
+                    QPolygonF(
+                        [
+                            QPointF(w * 0.30, w * 0.52),
+                            QPointF(w * 0.44, w * 0.66),
+                            QPointF(w * 0.70, w * 0.36),
+                        ]
+                    )
+                )
+            elif state == "failed":
+                painter.drawLine(QPointF(w * 0.35, w * 0.35), QPointF(w * 0.65, w * 0.65))
+                painter.drawLine(QPointF(w * 0.65, w * 0.35), QPointF(w * 0.35, w * 0.65))
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(pal["glyph_mark"]))
+                painter.drawRoundedRect(QRectF(w * 0.36, w * 0.36, w * 0.28, w * 0.28), 1.2, 1.2)
+            return
+        if state == "running":
+            pen = QPen(QColor(pal["running"]))
+            pen.setWidthF(2.0)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(ring)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(pal["running"]))
+            painter.drawEllipse(QPointF(w / 2.0, w / 2.0), w * 0.16, w * 0.16)
+            return
+        pen = QPen(QColor(pal["pending_ring"]))
+        pen.setWidthF(1.5)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(ring)
+
+
+class _HudRow(QFrame):
+    action_clicked = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("hudRow")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 11, 0, 11)
+        layout.setSpacing(10)
+        self.glyph = _Glyph()
+        layout.addWidget(self.glyph, 0, Qt.AlignmentFlag.AlignTop)
+        text_box = QVBoxLayout()
+        text_box.setContentsMargins(0, 0, 0, 0)
+        text_box.setSpacing(2)
+        self.title = QLabel("")
+        self.title.setObjectName("hudRowTitle")
+        self.title.setWordWrap(True)
+        self.detail = QLabel("")
+        self.detail.setObjectName("hudDetail")
+        self.detail.setWordWrap(True)
+        text_box.addWidget(self.title)
+        text_box.addWidget(self.detail)
+        layout.addLayout(text_box, 1)
+        self.action = QPushButton("")
+        self.action.setObjectName("hudAction")
+        self.action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.action.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.action.setFlat(True)
+        self.action.clicked.connect(lambda: self.action_clicked.emit(str(self._action or "")))
+        layout.addWidget(self.action, 0, Qt.AlignmentFlag.AlignTop)
+        self._action = ""
+        self._title_text = ""
+        self._detail_text = ""
+        self._action_text = ""
+
+    def update_row(self, row: HudRow, palette: dict, interactive: bool = True) -> None:
+        if row.title != self._title_text:
+            self._title_text = row.title
+            self.title.setText(row.title)
+        detail = row.detail or ""
+        if detail != self._detail_text:
+            self._detail_text = detail
+            self.detail.setText(detail)
+            self.detail.setVisible(bool(detail))
+        self.glyph.set_state(row.state, palette)
+        action = row.action or ""
+        self._action = action
+        visible = bool(action) and interactive
+        if self.action.isVisible() != visible:
+            self.action.setVisible(visible)
+        if visible:
+            text = "停止" if action == "stop" else "运行"
+            if text != self._action_text:
+                self._action_text = text
+                self.action.setText(text)
+            tone = "stop" if action == "stop" else "run"
+            if self.action.property("tone") != tone:
+                self.action.setProperty("tone", tone)
+                style = self.action.style()
+                style.unpolish(self.action)
+                style.polish(self.action)
+                self.action.update()
+
+
+class RunHud(QWidget):
+    """Corner card: run progress rows plus start/stop text actions."""
+
+    run_requested = Signal()
+    stop_requested = Signal()
+    dismissed = Signal()
+
+    CARD_WIDTH = 340
+    SHADOW_PAD_X = 16
+    SHADOW_PAD_TOP = 10
+    SHADOW_PAD_BOTTOM = 22
+    SCREEN_MARGIN = 18
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("runHudRoot")
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self._palette_key = ""
+        self._palette = _LIGHT
+        self._running = False
+        self._started_at: float | None = None
+        self._frozen_elapsed = ""
+        self._elapsed_text = ""
+        self._click_through = False
+        self._user_position: QPoint | None = None
+        self._drag_offset: QPoint | None = None
+        self._rows: list[_HudRow] = []
+        self._caption_key = ""
+        self._title_text = ""
+        self._hint_text = ""
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(
+            self.SHADOW_PAD_X, self.SHADOW_PAD_TOP, self.SHADOW_PAD_X, self.SHADOW_PAD_BOTTOM
+        )
+        outer.setSpacing(0)
+        self.card = QFrame()
+        self.card.setObjectName("hudCard")
+        self.card.setFixedWidth(self.CARD_WIDTH)
+        outer.addWidget(self.card, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self._shadow = QGraphicsDropShadowEffect(self.card)
+        self._shadow.setBlurRadius(26)
+        self._shadow.setOffset(0, 5)
+        self._shadow.setColor(QColor(0, 0, 0, 54))
+        self.card.setGraphicsEffect(self._shadow)
+
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(16, 11, 12, 10)
+        card_layout.setSpacing(0)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
+        self.dot = _Dot()
+        header.addWidget(self.dot)
+        self.caption = QLabel(_CAPTIONS["idle"])
+        self.caption.setObjectName("hudCaption")
+        header.addWidget(self.caption)
+        header.addStretch(1)
+        self.elapsed = QLabel("")
+        self.elapsed.setObjectName("hudElapsed")
+        header.addWidget(self.elapsed)
+        self.close_button = QPushButton("×")
+        self.close_button.setObjectName("hudClose")
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.close_button.setFixedSize(20, 20)
+        self.close_button.setToolTip("隐藏悬浮窗，下次运行再出现")
+        self.close_button.clicked.connect(self._on_close_clicked)
+        header.addWidget(self.close_button)
+        card_layout.addLayout(header)
+
+        self.title = QLabel("")
+        self.title.setObjectName("hudTitle")
+        self.title.setWordWrap(True)
+        self.title.setContentsMargins(0, 4, 4, 0)
+        card_layout.addWidget(self.title)
+
+        self.rows_box = QVBoxLayout()
+        self.rows_box.setContentsMargins(0, 8, 0, 0)
+        self.rows_box.setSpacing(0)
+        card_layout.addLayout(self.rows_box)
+
+        self.footer = QFrame()
+        self.footer.setObjectName("hudFooter")
+        footer_layout = QHBoxLayout(self.footer)
+        footer_layout.setContentsMargins(0, 9, 4, 0)
+        footer_layout.setSpacing(0)
+        self.hint = QLabel("F9 运行 · F10 停止")
+        self.hint.setObjectName("hudHint")
+        self.hint.setWordWrap(True)
+        footer_layout.addWidget(self.hint, 1)
+        card_layout.addWidget(self.footer)
+
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._refresh_elapsed)
+
+        try:
+            hints = QGuiApplication.styleHints()
+            if hints is not None and hasattr(hints, "colorSchemeChanged"):
+                hints.colorSchemeChanged.connect(lambda *_: self._apply_palette())
+        except Exception:  # noqa: BLE001 - theme following is best effort
+            pass
+        self._apply_palette()
+
+    # ------------------------------------------------------------------ view
+    def _apply_palette(self) -> dict:
+        dark = False
+        try:
+            hints = QGuiApplication.styleHints()
+            dark = bool(hints is not None and hints.colorScheme() == Qt.ColorScheme.Dark)
+        except Exception:  # noqa: BLE001
+            dark = False
+        key = "dark" if dark else "light"
+        palette = _DARK if dark else _LIGHT
+        if key != self._palette_key:
+            self._palette_key = key
+            self._palette = palette
+            self.setStyleSheet(_QSS.format(**palette))
+            self._caption_key = ""
+            self._shadow.setColor(QColor(0, 0, 0, 110 if dark else 54))
+            for row in self._rows:
+                row.glyph.set_state(row.glyph._state, palette)
+            self.update()
+        return palette
+
+    def present(
+        self,
+        *,
+        running: bool,
+        caption: str,
+        title: str,
+        rows: list[HudRow],
+        hint: str = "",
+        passthrough: bool = False,
+    ) -> None:
+        palette = self._apply_palette()
+        if running and not self._running:
+            self._started_at = time.monotonic()
+            self._frozen_elapsed = ""
+        elif not running and self._running and self._started_at is not None:
+            self._frozen_elapsed = _format_elapsed(time.monotonic() - self._started_at)
+        self._running = bool(running)
+        if self._running and self._started_at is None:
+            self._started_at = time.monotonic()
+
+        caption_key = caption if caption in _CAPTIONS else "idle"
+        if caption_key != self._caption_key:
+            self._caption_key = caption_key
+            self.caption.setText(_CAPTIONS[caption_key])
+            dot_key = {"running": "running", "done": "done", "failed": "failed"}.get(caption_key, "muted")
+            self.dot.set_color(palette[dot_key])
+
+        if title != self._title_text:
+            self._title_text = title
+            self.title.setText(title)
+            self.title.setVisible(bool(title))
+
+        interactive = not passthrough
+        while len(self._rows) < len(rows):
+            row = _HudRow(self)
+            row.action_clicked.connect(self._on_row_action)
+            self._rows.append(row)
+            self.rows_box.addWidget(row)
+        for index, row_widget in enumerate(self._rows):
+            if index < len(rows):
+                row_widget.setVisible(True)
+                row_widget.update_row(rows[index], palette, interactive=interactive)
+            else:
+                row_widget.setVisible(False)
+
+        hint_text = hint or "F9 运行 · F10 停止"
+        if hint_text != self._hint_text:
+            self._hint_text = hint_text
+            self.hint.setText(hint_text)
+
+        if self.close_button.isVisible() != interactive:
+            self.close_button.setVisible(interactive)
+        self.set_click_through(not interactive)
+
+        self._refresh_elapsed()
+        if self._running:
+            if not self._tick.isActive():
+                self._tick.start()
+        elif self._tick.isActive():
+            self._tick.stop()
+        if self.isVisible():
+            layout = self.layout()
+            if layout is not None:
+                layout.activate()
+            self.adjustSize()
+            # A top-level window only picks up a shrunk layout after the
+            # pending layout request has been processed.
+            QTimer.singleShot(0, self.adjustSize)
+
+    def _refresh_elapsed(self) -> None:
+        if self._running and self._started_at is not None:
+            text = _format_elapsed(time.monotonic() - self._started_at)
+        else:
+            text = self._frozen_elapsed
+        if text != self._elapsed_text:
+            self._elapsed_text = text
+            self.elapsed.setText(text)
+
+    def _on_row_action(self, kind: str) -> None:
+        if self._click_through:
+            return
+        if kind == "stop":
+            self.stop_requested.emit()
+        elif kind == "run":
+            self.run_requested.emit()
+
+    def _on_close_clicked(self) -> None:
+        self.dismissed.emit()
+        self.hide()
+
+    # -------------------------------------------------------------- geometry
+    def card_global_rect(self) -> QRect:
+        top_left = self.card.mapToGlobal(self.card.rect().topLeft())
+        return QRect(top_left, self.card.size())
+
+    def _target_screen(self):
+        return QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+
+    def _clamp_position(self, pos: QPoint) -> QPoint:
+        screen = QGuiApplication.screenAt(pos + QPoint(self.width() // 2, 10)) or self._target_screen()
+        if screen is None:
+            return pos
+        geo = screen.availableGeometry()
+        min_x = geo.left() - self.SHADOW_PAD_X
+        max_x = geo.right() + 1 - self.width() + self.SHADOW_PAD_X
+        min_y = geo.top() - self.SHADOW_PAD_TOP
+        max_y = geo.bottom() + 1 - self.height() + self.SHADOW_PAD_BOTTOM
+        x = pos.x() if min_x > max_x else max(min_x, min(pos.x(), max_x))
+        y = pos.y() if min_y > max_y else max(min_y, min(pos.y(), max_y))
+        return QPoint(x, y)
+
+    def _default_position(self) -> None:
+        screen = self._target_screen()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        self.adjustSize()
+        x = geo.right() + 1 - self.width() - self.SCREEN_MARGIN + self.SHADOW_PAD_X
+        y = geo.top() + self.SCREEN_MARGIN - self.SHADOW_PAD_TOP
+        self.move(x, y)
+
+    def reveal(self) -> None:
+        """Show the card (top-right by default) without taking focus."""
+
+        if not self.isVisible():
+            self.adjustSize()
+            if self._user_position is not None:
+                self.move(self._clamp_position(self._user_position))
+            else:
+                self._default_position()
+            self.show()
+            self.raise_()
+            self._apply_native_flags()
+        elif self._user_position is not None:
+            self.move(self._clamp_position(self._user_position))
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._apply_native_flags()
+
+    # ------------------------------------------------------------ mouse drag
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._click_through or event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            pos = event.globalPosition().toPoint() - self._drag_offset
+            self.move(self._clamp_position(pos))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._drag_offset is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+            self._user_position = self.pos()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    # ---------------------------------------------------------- win32 flags
+    def set_click_through(self, enabled: bool) -> None:
+        """Let mouse input pass through to the window underneath (or stop)."""
+
+        enabled = bool(enabled)
+        if enabled == self._click_through:
+            return
+        self._click_through = enabled
+        if self.isVisible():
+            self._apply_native_flags()
+
+    def _apply_native_flags(self) -> None:
+        """Keep the window unfocusable and click-through while it overlaps
+        a running game window."""
+
+        if sys.platform != "win32" or QGuiApplication.platformName() == "offscreen":
+            return
+        try:
+            hwnd = int(self.winId())
+        except Exception:  # noqa: BLE001
+            return
+        GWL_EXSTYLE = -20
+        WS_EX_TRANSPARENT = 0x00000020
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_LAYERED = 0x00080000
+        WS_EX_NOACTIVATE = 0x08000000
+        SWP_NOSIZE = 0x0001
+        SWP_NOMOVE = 0x0002
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        SWP_FRAMECHANGED = 0x0020
+        try:
+            user32 = ctypes.windll.user32
+            get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+            set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+            get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            get_long.restype = ctypes.c_ssize_t
+            set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+            set_long.restype = ctypes.c_ssize_t
+            style = get_long(hwnd, GWL_EXSTYLE)
+            style |= WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            if self._click_through:
+                style |= WS_EX_TRANSPARENT
+            else:
+                style &= ~WS_EX_TRANSPARENT
+            set_long(hwnd, GWL_EXSTYLE, style)
+            user32.SetWindowPos.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            user32.SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+        except Exception:  # noqa: BLE001 - never let window flags break a run
+            pass

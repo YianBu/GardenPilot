@@ -1,0 +1,44 @@
+# 鸣潮（WW）模块
+
+鸣潮板块已经从 `garden_app.py` 的内联页面、`garden_pilot/daily_bridge.py` 与 `garden_pilot/runner.py` 拆成独立的 `garden_pilot/ww/` 包；界面布局、文案、交互和引擎执行逻辑保持原有行为。
+
+## 目录结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `garden_pilot/ww/__init__.py` | 对外导出设置、桥接与路径入口 |
+| `garden_pilot/ww/paths.py` | `ENGINE_DIR`、`RUNTIME_DIR`、`ROOT`、配置与日志路径 |
+| `garden_pilot/ww/settings.py` | 每日任务默认设置、`config/daily_settings.json` 读写、引擎 JSON 配置生成 |
+| `garden_pilot/ww/bridge.py` | 启动引擎、日志跟踪、进度监控、启动等待提示与引擎错误转换 |
+| `garden_pilot/ww/runtime.py` | `WwEngineWorker`、`WwEngineController` 与线程启动辅助 |
+| `garden_pilot/ww/runner.py` | 周常乐园状态机 `GardenRunner` |
+| `garden_pilot/ww/ui.py` | `WwPage`、`WwWeeklyPage`，并重新导出 `WwDailyPage` |
+| `garden_pilot/ww/daily_page.py` | `WwDailyPage`：方向 A「运行台」布局的每日任务页（步骤流水线、配置摘要、状态与日志、底部操作条） |
+| `garden_pilot/ww/engine/` | 鸣潮专用引擎：`config.py`、`src/`、`assets/`、`configs/`、`i18n/`、`icons/` |
+| `garden_pilot/runtime/` | 多游戏共用的 `gpcore/` 与 `pyappify/` 运行时 |
+| `garden_pilot/ui_common.py` | 共享 Qt 组件：`TaskCard`、`TaskBoard`、`WeeklyTaskRow`、`WeeklyTasksPage`、设置行 `setting_row`、状态配色 `status_color` 与帧转换 `frame_to_pixmap` |
+| `garden_pilot/daily_bridge.py` | 兼容转发入口，重新导出 `garden_pilot.ww` 的原有名称 |
+| `garden_pilot/runner.py` | 周常乐园状态机兼容转发入口 |
+
+## 行为约定
+
+- `WwPage` 保留「每日任务 / 周常任务」两个分段并带 `page_qss("wwPage")` 局部样式（方向 A 黑底胶囊分段栏），`WwWeeklyPage` 因此与每日页同样呈中性配色；`WwWeeklyPage` 的控件顺序、对象名、按钮文案、提示文案和信号触发时机与原页面一致。
+- `WwDailyPage` 采用方向 A「运行台」布局：左列是执行流程（启动游戏 → 登录并进入大世界 → 领取月卡 → 刷取体力副本 → 领取每日奖励 → 领取邮件 → 领取先约电台，以及勾选的附加任务）与「本次配置」摘要（点「编辑」展开原有设置控件）；右列是状态与流程日志；底部操作条保留 `run_button`（运行任务）与 `stop_button`（停止）。
+- 步骤流水线由 `log_view` 新追加的日志行（`RunLogView.line_added`，匹配 `bridge.py` 的「步骤：…」等文案）和 `status_label` 的最终文本驱动；`GardenWindow._set_ww_engine_running()` 调用 `WwDailyPage.set_running()`。对外的控件名（`run_button`、`stop_button`、`status_label`、`log_view`、`target_buttons` 等）与 `settings()` 返回结构不变。
+- 每日设置仍保存在 `config/daily_settings.json`，引擎任务配置仍写入 `garden_pilot/ww/engine/configs/`；设置键、默认值和“每周乐园仅周一检查”的规则不变。
+- 鸣潮窗口在运行前统一调整为 `1920x1080` 客户区：每日引擎在 `bridge.run_engine()` 中调整（冷启动时由后台线程等窗口出现后立即调整），周常任务在 `GardenWindow.start()` 与 `GardenRunner.run()` 中调整；引擎的 `resize_to` 也以 `(1920, 1080)` 为首选。引擎读取的界面固定等待改为轮询或缩短，以减少每步之间的空等。
+- 每日引擎仍在后台线程中通过 `run_engine()` 执行；启动检查、进度监控、日志转发、停止事件、报告和自动计划衔接沿用原逻辑。
+- 周常任务的运行/停止/截图测试仍连接到 `GardenWindow.start()`、`stop()`、`snapshot()`；每日任务的运行/停止仍连接到 `start_ww_daily()` 与 `stop_ww_engine()`。
+- `garden_pilot/ww/engine` 保持原引擎内部的 `src.*`、`gpcore`、`config` 导入方式；`garden_pilot/runtime` 提供共享 `gpcore` 与 `pyappify`，异环和二重螺旋引擎也从这里加载同一份 `gpcore`。
+- `garden_pilot/daily_bridge.py` 仅作为兼容名称转发，不包含实现。
+- `garden_pilot/runner.py` 保留 `GardenRunner` 旧导入路径，实现位于 `garden_pilot/ww/runner.py`。
+
+## 自检
+
+离线自检覆盖设置读写与配置生成、日志文案转换、路径与引擎资源存在性、后台 worker 停止事件、兼容入口以及 `WwPage` 的离屏构造和按钮信号。
+
+```powershell
+python -m compileall -q garden_pilot garden_app.py run_garden.py selftest.py
+$env:QT_QPA_PLATFORM='offscreen'; python -c "import garden_app"
+python selftest.py
+```

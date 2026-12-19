@@ -618,12 +618,18 @@ class BaseNTETask(
         self.sleep(0.5)
         return self.click_traval_button(raise_if_not_found=False)
 
-    def click_traval_button(self, travel_btn=None, raise_if_not_found=True):
+    def click_traval_button(
+        self, travel_btn=None, raise_if_not_found=True, find_time_out=10
+    ):
         if not isinstance(travel_btn, Box):
             travel_btn = self.wait_until(
-                self.find_traval_button, time_out=10, raise_if_not_found=raise_if_not_found
+                self.find_traval_button,
+                time_out=find_time_out,
+                raise_if_not_found=False,
             )
         if not travel_btn:
+            if raise_if_not_found:
+                raise WaitFailedException("没有找到传送按钮")
             return False
         self.sleep(0.1)
         self.wait_until(

@@ -88,6 +88,9 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
     TASK_COST = 40
     MAX_ENTRY_ATTEMPTS = 4
     MAX_CLAIM_ATTEMPTS = 2
+    # 点击「前往」后要等服务端返回副本详情；版本更新后的首次加载可能明显
+    # 超过 10 秒，过短会在详情页加载完成前按 Esc 重开，形成死循环。
+    DETAIL_PAGE_TIMEOUT = 30
     # 副本内的战斗区入口并不总是正对出生点；首次直行失败后按方向搜索。
     ARENA_FIRST_WALK_SECONDS = 10
     ARENA_SEARCH_WALK_SECONDS = 5
@@ -342,7 +345,17 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
 
         btn = min(btns, key=lambda x: x.y)
         self.operate_click(btn)
-        self.click_traval_button()
+        self.log_info("等待副本详情页加载")
+        if not self.wait_until(
+            self.find_traval_button,
+            time_out=self.DETAIL_PAGE_TIMEOUT,
+            raise_if_not_found=False,
+        ):
+            self.log_warning(
+                f"副本详情页未在 {self.DETAIL_PAGE_TIMEOUT} 秒内加载完成"
+            )
+            raise WaitFailedException("副本详情页未加载完成")
+        self.click_traval_button(find_time_out=self.DETAIL_PAGE_TIMEOUT)
         self.wait_in_team(time_out=300)
 
         self.enter_anomaly_from_interac(idx)

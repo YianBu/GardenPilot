@@ -1,9 +1,8 @@
-"""Auto fishing for the NTE board.
+"""异环（NTE）· 钓鱼：完整的类原版钓鱼流程。
 
-The full scene flow lives in the bundled vendor task
-``garden_pilot/nte/combat_vendor/nte_combat/tasks/FishingTask.py`` and runs on
-the gpcore runtime.  This module keeps the lightweight template helpers used
-by diagnostics and the UI, but it never substitutes a simplified fishing loop.
+完整场景流程位于内置的 vendor 任务
+``garden_pilot/nte/combat_vendor/nte_combat/tasks/FishingTask.py``，运行在
+gpcore 运行时上。本模块保留诊断和界面使用的轻量模板辅助方法，不使用简化循环替代。
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ BAIT_LIST_BOX = (0.025, 0.118, 0.344, 0.516)
 
 class NteFishingTask(NteTask):
     key = "nte_fishing"
-    name = "自动钓鱼"
+    name = "异环-钓鱼"
     group = "钓鱼"
     requires_ocr = False
     requires_foreground = True
@@ -63,7 +62,9 @@ class NteFishingTask(NteTask):
     def run(self) -> None:
         """Delegate to the complete original fishing task."""
         settings = self.settings
-        self.ensure_login_if_needed()
+        # Fishing also starts from the open world (ESC → 都市大亨 → 都市闲趣).
+        # Wait for the team bar so a cold launch is not mistaken for ready.
+        self.ensure_main()
         self.status("启动异环钓鱼")
         self.log_info(
             "使用完整原版钓鱼流程：自动赛前导航、跟随追踪图标到钓点、"
@@ -77,6 +78,6 @@ class NteFishingTask(NteTask):
             return
         if not ok:
             self.status("失败")
-            raise RuntimeError("自动钓鱼未完成，请查看异环引擎日志")
+            raise RuntimeError("异环-钓鱼未完成，请查看异环引擎日志")
         self.status("已完成")
-        self.log_info("自动钓鱼结束")
+        self.log_info("异环-钓鱼结束")

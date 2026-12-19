@@ -14,6 +14,7 @@ from .tasks.registry import schedule_plan_name
 
 FOLDER_PATH = "\\GardenPilot"
 AUTOSTART_TASK_NAME = "GardenPilot 开机自启"
+WAKE_TASK_NAME = "GardenPilot 计划唤醒"
 TASK_CREATE_OR_UPDATE = 6
 TASK_LOGON_INTERACTIVE_TOKEN = 3
 
@@ -108,6 +109,97 @@ def _start_boundary(hour: int, minute: int, days=()) -> str:
     return candidate.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def build_wake_task_xml(entries, executable: str, workdir: str) -> str:
+    """Build the hidden wake-up task for the local plan dispatcher.
+
+    The task only starts GardenPilot in the tray.  It deliberately carries no
+    ``--tasks`` list: plan cards are read from config/schedule_plans.json every
+    time, so editing a card never leaves a stale flow behind in Task Scheduler.
+    """
+    seen: set[tuple[str, str, tuple[int, ...]]] = set()
+    triggers: list[str] = []
+    for time_text, repeat, days in entries:
+        try:
+            hour, minute = _parse_time(str(time_text))
+        except SchedulerError:
+            continue
+        weekly = str(repeat) == "每周"
+        weekday_set: set[int] = set()
+        if weekly:
+            for day in days:
+                try:
+                    value = int(day)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= value < 7:
+                    weekday_set.add(value)
+        weekdays = tuple(sorted(weekday_set))
+        if weekly and not weekdays:
+            continue
+        token = (f"{hour:02d}:{minute:02d}", "weekly" if weekly else "daily", weekdays)
+        if token in seen:
+            continue
+        seen.add(token)
+        boundary = _start_boundary(hour, minute, weekdays)
+        if weekly:
+            day_xml = "".join(f"<{WEEKDAY_XML[day]} />" for day in weekdays)
+            schedule = (
+                "<ScheduleByWeek><WeeksInterval>1</WeeksInterval>"
+                f"<DaysOfWeek>{day_xml}</DaysOfWeek></ScheduleByWeek>"
+            )
+        else:
+            schedule = "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>"
+        triggers.append(
+            "    <CalendarTrigger>"
+            f"<StartBoundary>{boundary}</StartBoundary>"
+            "<Enabled>true</Enabled>"
+            f"{schedule}"
+            "</CalendarTrigger>"
+        )
+    if not triggers:
+        raise SchedulerError("没有可用的计划启动时间。")
+    trigger_xml = "\n".join(triggers)
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>GardenPilot</Author>
+    <Description>GardenPilot 计划唤醒：只启动后台程序，具体任务由程序内计划决定</Description>
+  </RegistrationInfo>
+  <Triggers>
+{trigger_xml}
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>{{run_level}}</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(executable)}</Command>
+      <Arguments>--background</Arguments>
+      <WorkingDirectory>{escape(workdir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
 class TaskScheduler:
     """Thin wrapper around the Windows Task Scheduler COM service."""
 
@@ -163,7 +255,7 @@ class TaskScheduler:
         for index in range(1, tasks.Count + 1):
             try:
                 task = tasks.Item(index)
-                if str(task.Name) == AUTOSTART_TASK_NAME:
+                if str(task.Name) in (AUTOSTART_TASK_NAME, WAKE_TASK_NAME):
                     continue
                 definition = task.Definition
                 action = definition.Actions.Item(1) if definition.Actions.Count else None
@@ -194,6 +286,113 @@ class TaskScheduler:
                 continue
         return sorted(rows, key=lambda row: (row.time_text, row.name))
 
+    def sync_wake_task(self, entries, enabled: bool = True) -> bool:
+        """Create or remove the hidden wake-up task.
+
+        Returns True when the task matches the requested trigger set.  Callers
+        should keep legacy trigger tasks enabled when this returns False so a
+        missing administrator token cannot silently stop all schedules.
+        """
+        if not enabled or not entries:
+            return self.delete_wake_task()
+        executable, _, workdir = launch_parts()
+        template = build_wake_task_xml(entries, executable, workdir)
+        folder = self._ensure_folder()
+        last_error = None
+        # The wake task must start GardenPilot with the same privileges as the
+        # game, otherwise WGC capture and input will silently fail.
+        for run_level in ("HighestAvailable",):
+            xml = template.format(run_level=run_level)
+            try:
+                folder.RegisterTask(
+                    WAKE_TASK_NAME,
+                    xml,
+                    TASK_CREATE_OR_UPDATE,
+                    None,
+                    None,
+                    TASK_LOGON_INTERACTIVE_TOKEN,
+                )
+                return True
+            except Exception as exc:  # noqa: BLE001 - tried again below
+                last_error = exc
+        raise SchedulerError(_friendly("创建计划唤醒任务", last_error)) from last_error
+
+    def delete_wake_task(self) -> bool:
+        folder = self._folder()
+        if folder is None:
+            return True
+        try:
+            folder.DeleteTask(WAKE_TASK_NAME, 0)
+            return True
+        except Exception:
+            return not self.has_task(WAKE_TASK_NAME)
+
+    def cleanup_legacy_plan_tasks(self) -> list[str]:
+        """Remove old per-plan Windows triggers left by earlier versions.
+
+        The wake task replaces them, so they are deleted.  If Windows refuses
+        deletion, an enabled task is disabled as a fallback and reported.
+        """
+        service = self._connect()
+        folders: list[tuple[str, object]] = [("\\", service.GetFolder("\\"))]
+        plan_folder = self._folder()
+        if plan_folder is not None:
+            folders.append((FOLDER_PATH, plan_folder))
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for folder_path, folder in folders:
+            try:
+                tasks = folder.GetTasks(1)
+            except Exception:
+                continue
+            for index in range(1, tasks.Count + 1):
+                try:
+                    task = tasks.Item(index)
+                    name = str(task.Name)
+                    full_path = folder_path.rstrip("\\") + "\\" + name
+                    if full_path in seen:
+                        continue
+                    seen.add(full_path)
+                    if folder_path == FOLDER_PATH and name in (
+                        AUTOSTART_TASK_NAME,
+                        WAKE_TASK_NAME,
+                    ):
+                        continue
+                    if folder_path != FOLDER_PATH and not self._is_gardenpilot_task(task):
+                        continue
+                    try:
+                        folder.DeleteTask(name, 0)
+                    except Exception:
+                        if bool(task.Enabled):
+                            task.Enabled = False
+                        else:
+                            continue
+                    cleaned.append(full_path)
+                except Exception:
+                    continue
+        return cleaned
+
+    @staticmethod
+    def _is_gardenpilot_task(task) -> bool:
+        """Match tasks outside the app folder by their GardenPilot action."""
+        try:
+            actions = task.Definition.Actions
+        except Exception:
+            return False
+        for index in range(1, actions.Count + 1):
+            try:
+                action = actions.Item(index)
+                text = (
+                    str(getattr(action, "Path", "") or "")
+                    + " "
+                    + str(getattr(action, "Arguments", "") or "")
+                ).lower()
+            except Exception:
+                continue
+            if "garden_app.py" in text or "gardenpilot" in text:
+                return True
+        return False
+
     @staticmethod
     def _describe_trigger(trigger) -> tuple[str, str]:
         if trigger is None:
@@ -221,98 +420,6 @@ class TaskScheduler:
         except Exception:
             return str(value)
 
-    def create(self, name: str, time_text: str, repeat: str, days, task_keys,
-               timeout_hours: int = 0, exit_after: bool = False,
-               wait_previous: bool = False) -> None:
-        name = (name or "").strip()
-        if not name:
-            raise SchedulerError("请填写计划任务名称。")
-        if re.search(r'[\\/:*?"<>|]', name):
-            raise SchedulerError('名称不能包含 \\ / : * ? " < > | 等字符。')
-        keys = [key for key in task_keys if key]
-        if not keys:
-            raise SchedulerError("请至少选择一个任务。")
-        hour, minute = _parse_time(time_text)
-        weekdays = sorted(set(int(day) for day in days)) if repeat == "每周" else []
-        if repeat == "每周" and not weekdays:
-            raise SchedulerError("每周计划至少需要选择一天。")
-
-        boundary = _start_boundary(hour, minute, weekdays)
-        if repeat == "每周":
-            day_xml = "".join(f"<{WEEKDAY_XML[day]} />" for day in weekdays)
-            schedule = (
-                "<ScheduleByWeek><WeeksInterval>1</WeeksInterval>"
-                f"<DaysOfWeek>{day_xml}</DaysOfWeek></ScheduleByWeek>"
-            )
-        else:
-            schedule = "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>"
-
-        executable, _, workdir = launch_parts()
-        arguments = task_arguments(keys, exit_after=exit_after, wait_previous=wait_previous)
-        description = "GardenPilot 自动执行：" + schedule_plan_name(keys)
-        timeout_xml = f"PT{int(timeout_hours)}H" if timeout_hours > 0 else "PT0S"
-        template = f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Author>GardenPilot</Author>
-    <Description>{escape(description)}</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <CalendarTrigger>
-      <StartBoundary>{boundary}</StartBoundary>
-      <Enabled>true</Enabled>
-      {schedule}
-    </CalendarTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>{{run_level}}</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>true</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>{timeout_xml}</ExecutionTimeLimit>
-    <Priority>7</Priority>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>{escape(executable)}</Command>
-      <Arguments>{escape(arguments)}</Arguments>
-      <WorkingDirectory>{escape(workdir)}</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
-"""
-        folder = self._ensure_folder()
-        last_error = None
-        # HighestAvailable needs an elevated caller; fall back so a normal user
-        # session can still create the task.
-        for run_level in ("HighestAvailable", "LeastPrivilege"):
-            xml = template.format(run_level=run_level)
-            try:
-                folder.RegisterTask(
-                    name, xml, TASK_CREATE_OR_UPDATE, None, None, TASK_LOGON_INTERACTIVE_TOKEN
-                )
-                return
-            except Exception as exc:  # noqa: BLE001 - tried again below
-                last_error = exc
-        raise SchedulerError(_friendly("创建计划任务", last_error)) from last_error
-
     def delete(self, name: str) -> None:
         folder = self._folder()
         if folder is None:
@@ -331,15 +438,6 @@ class TaskScheduler:
             task.Enabled = bool(enabled)
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
             raise SchedulerError(_friendly("更新计划任务状态", exc)) from exc
-
-    def run_now(self, name: str) -> None:
-        folder = self._folder()
-        if folder is None:
-            raise SchedulerError("计划任务文件夹不存在。")
-        try:
-            folder.GetTask(name).Run(None)
-        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
-            raise SchedulerError(_friendly("启动计划任务", exc)) from exc
 
     def has_task(self, name: str) -> bool:
         folder = self._folder()

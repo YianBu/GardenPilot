@@ -1,200 +1,22 @@
-"""Task catalogue used by the launcher UI and the scheduler."""
+"""Task catalogue used by the launcher UI and the scheduler.
+
+The concrete task metadata now lives in ``garden_pilot.modules``.  This
+module keeps the historical names and helpers so existing imports, task
+keys and plan files continue to work.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
-from ..games import default_game, get_game
-
-
-@dataclass(frozen=True)
-class TaskSpec:
-    key: str
-    name: str
-    description: str
-    badge: str
-    group: str = "每日任务"
-    requires_ocr: bool = True
-    requires_foreground: bool = False
-    game: str = "wuthering"
+from ..games import default_game
+from ..modules.registry import REGISTRY
+from .spec import TaskSpec
 
 
-DAILY_ENGINE_TASKS: tuple[TaskSpec, ...] = (
-    TaskSpec(
-        key="daily",
-        name="每日任务（完整流程）",
-        description="登录、月卡、体力副本、日常奖励、邮件与角色循环。",
-        badge="日常",
-        requires_ocr=True,
-        game="wuthering",
-    ),
-)
+DAILY_ENGINE_TASKS: tuple[TaskSpec, ...] = REGISTRY.engine_specs()
+TASK_SPECS: tuple[TaskSpec, ...] = REGISTRY.task_specs()
 
-
-TASK_SPECS: tuple[TaskSpec, ...] = (
-    TaskSpec(
-        key="garden",
-        name="自动周常乐园",
-        description="自动完成周常乐园，领取每周积分奖励。",
-        badge="周常",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="wuthering",
-    ),
-    TaskSpec(
-        key="nte_routine",
-        name="每日任务（完整流程）",
-        description="自动登录后按配置执行异象、领取、一咖舍、商店、影院约会与羁遇赠礼。",
-        badge="日常",
-        group="每日任务",
-        requires_ocr=True,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_fishing",
-        name="自动钓鱼",
-        description="自动从大世界进入粉爪大劫案→电话亭传送→地图追踪钓鱼点，跟随图标到点后抛竿、控条、结算与补饵。",
-        badge="钓鱼",
-        group="钓鱼",
-        requires_ocr=False,
-        requires_foreground=True,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_volleyball",
-        name="排球之星",
-        description="自动从大世界进入周常联赛并传送球场，再按原版流程接发球、扣球；只运行自动周赛。",
-        badge="闲趣",
-        group="其他",
-        requires_ocr=False,
-        requires_foreground=True,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_daily",
-        name="每日领取",
-        description="依次领取邮件、F1 活跃度奖励与 F2 环期任务奖励，再回到大世界。",
-        badge="日常",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_coffee",
-        name="一咖舍",
-        description="F5 进入一咖舍，只领取累计收益，不补货、不优化商品、不购买。",
-        badge="日常",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_store",
-        name="商店购买",
-        description="F4 进入常驻活动的九百九十九夜商店，买满异构单元。",
-        badge="日常",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_cinema",
-        name="影院约会",
-        description="传送到影院、走到前台并邀请列表顶部的可选目标。",
-        badge="日常",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_gift",
-        name="羁遇赠礼",
-        description="按赠礼档案扫描角色列表，给匹配到的角色赠送已配置的礼物。",
-        badge="赠礼",
-        group="赠礼",
-        requires_ocr=True,
-        requires_foreground=True,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_anomaly_domain",
-        name="异象界域",
-        description="F1 副本选择类型与序号，传送、战斗并领取双倍/单倍奖励。",
-        badge="体力",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_pilgrimage",
-        name="异象巡礼",
-        description="进入巡礼列表选择目标，传送后挑战并领取奖励。",
-        badge="体力",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-    TaskSpec(
-        key="nte_hunter",
-        name="异象追猎",
-        description="F1 追猎页选择目标，传送后战斗并领取 BOSS 宝箱。",
-        badge="体力",
-        group="每日任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-)
-
-SCHEDULE_TASKS: tuple[TaskSpec, ...] = (
-    *DAILY_ENGINE_TASKS,
-    *TASK_SPECS,
-)
-
-
-# The schedule page only offers the two daily plans.  A plan maps to the
-# task key that the launcher already knows how to run; per-game settings
-# are read from config at run time.
-SCHEDULE_PLANS: tuple[TaskSpec, ...] = (
-    TaskSpec(
-        key="daily",
-        name="鸣潮每日",
-        description="执行鸣潮每日任务配置：登录、刷取体力与领取日常奖励。",
-        badge="每日",
-        group="计划任务",
-        requires_ocr=True,
-        requires_foreground=False,
-        game="wuthering",
-    ),
-    TaskSpec(
-        key="nte_routine",
-        name="异环每日",
-        description="执行异环每日任务配置：日常目标及每日后附加任务。",
-        badge="每日",
-        group="计划任务",
-        requires_ocr=False,
-        requires_foreground=False,
-        game="nte",
-    ),
-)
-
-SCHEDULE_MODULES_DAILY: tuple[tuple[str, str, str], ...] = (
-    ("daily", "鸣潮每日", "鸣潮每日：登录、月卡、体力副本与日常领奖。"),
-    ("nte_routine", "异环每日", "异环每日：自动登录后执行异象、领取、咖舍、商店等配置。"),
-)
-
-SCHEDULE_MODULES_WEEKLY: tuple[tuple[str, str, str], ...] = (
-    ("garden", "鸣潮周常乐园", "鸣潮周常乐园：自动完成周常乐园并领取每周积分奖励。"),
-    ("nte_volleyball", "排球之星", "异环排球之星：接发球、扣球与自动周赛。"),
-    ("nte_fishing", "自动钓鱼", "异环自动钓鱼：抛竿、控条、收杆与补饵。"),
-)
+SCHEDULE_MODULES_DAILY: tuple[tuple[str, str, str], ...] = REGISTRY.schedule_modules("每天")
+SCHEDULE_MODULES_WEEKLY: tuple[tuple[str, str, str], ...] = REGISTRY.schedule_modules("每周")
 
 # Modules that can be added to a schedule sequence; daily and weekly plans
 # deliberately keep separate module lists.
@@ -203,9 +25,25 @@ SCHEDULE_MODULES: tuple[tuple[str, str, str], ...] = (
     *SCHEDULE_MODULES_WEEKLY,
 )
 
+NTE_DAILY_KEYS = {
+    "nte_routine",
+    "nte_daily",
+    "nte_coffee",
+    "nte_store",
+    "nte_cinema",
+    "nte_anomaly_domain",
+    "nte_pilgrimage",
+    "nte_hunter",
+    "nte_gift",
+    "nte_city_delivery",
+    "nte_volleyball",
+    "nte_volleyball_energy",
+}
+
 
 def schedule_modules_for(repeat: str) -> tuple[tuple[str, str, str], ...]:
-    return SCHEDULE_MODULES_WEEKLY if repeat == "每周" else SCHEDULE_MODULES_DAILY
+    return REGISTRY.schedule_modules("每周" if repeat == "每周" else "每天")
+
 
 DEFAULT_TASKS: tuple[str, ...] = tuple(
     spec.key for spec in TASK_SPECS if spec.game == default_game().key
@@ -221,10 +59,7 @@ def default_tasks_for(game: str) -> tuple[str, ...]:
 
 
 def get_spec(key: str) -> TaskSpec:
-    for spec in SCHEDULE_TASKS:
-        if spec.key == key:
-            return spec
-    raise KeyError(f"unknown task: {key}")
+    return REGISTRY.get_spec(key)
 
 
 def task_names(keys) -> str:
@@ -240,13 +75,11 @@ def task_names(keys) -> str:
 def schedule_plan_name(task_keys) -> str:
     """Human-readable label for a scheduled task's keys."""
     keys = [key for key in task_keys if key]
+    schedule_labels = {key: label for key, label, _description in SCHEDULE_MODULES}
     names: list[str] = []
     for key in keys:
-        if key == "daily":
-            label = "鸣潮每日"
-        elif key == "nte_routine":
-            label = "异环每日"
-        else:
+        label = schedule_labels.get(key)
+        if not label:
             try:
                 label = get_spec(key).name
             except KeyError:
@@ -256,31 +89,63 @@ def schedule_plan_name(task_keys) -> str:
     return " → ".join(names)
 
 
-def expand_schedule_keys(task_keys) -> list[str]:
-    """Expand a daily plan into the keys that should run at schedule time.
-
-    The NTE daily plan keeps its targets in config/nte.json, so only the
-    routine entry plus the configured post-daily tasks need to be queued.
-    """
-    keys = [key for key in task_keys if key]
-    if "nte_routine" not in keys:
-        return keys
-    try:
-        from ..nte.settings import load_settings as load_nte_settings
-
-        extras = list(load_nte_settings().extra_tasks)
-    except Exception:
-        extras = []
-    for key in extras:
-        if not key or key in keys:
+def notification_task_label(task_keys) -> str:
+    """Compact task label for notifications, without expanded sub-tasks."""
+    keys = list(dict.fromkeys(str(key) for key in task_keys if key))
+    labels: list[str] = []
+    if "daily" in keys:
+        labels.append("鸣潮每日")
+    if "nte_routine" in keys:
+        labels.append("异环每日")
+    schedule_labels = {key: label for key, label, _description in SCHEDULE_MODULES}
+    for key in keys:
+        if key in ("daily", "nte_routine"):
             continue
-        try:
-            if get_spec(key).game != "nte":
+        if "nte_routine" in keys and key in NTE_DAILY_KEYS:
+            continue
+        label = schedule_labels.get(key)
+        if not label:
+            try:
+                label = get_spec(key).name
+            except KeyError:
                 continue
-        except KeyError:
+        if label not in labels:
+            labels.append(label)
+    return " → ".join(labels)
+
+
+def report_task_label(task_keys) -> str:
+    """Compact task label used by run reports and daily summaries.
+
+    NTE daily runs queue the routine entry plus its configured extras such as
+    羁遇赠礼.  Reports display the plan's single name instead of listing the
+    expanded sub-tasks.
+    """
+    keys = [str(key) for key in task_keys if key]
+    if not keys:
+        return ""
+    has_nte_daily = "nte_routine" in keys
+    has_ww_daily = "daily" in keys
+    labels: list[str] = []
+    if has_ww_daily:
+        labels.append("鸣潮每日")
+    if has_nte_daily:
+        labels.append("异环每日")
+    schedule_labels = {key: label for key, label, _description in SCHEDULE_MODULES}
+    for key in keys:
+        if has_ww_daily and key == "daily":
             continue
-        keys.append(key)
-    return keys
+        if has_nte_daily and key in NTE_DAILY_KEYS:
+            continue
+        label = schedule_labels.get(key)
+        if not label:
+            try:
+                label = get_spec(key).name
+            except KeyError:
+                continue
+        if label not in labels:
+            labels.append(label)
+    return "、".join(labels)
 
 
 def group_by_game(task_keys) -> list[tuple[str, list[str]]]:
@@ -299,6 +164,29 @@ def group_by_game(task_keys) -> list[tuple[str, list[str]]]:
     return [(game, groups[game]) for game in order]
 
 
+def group_task_keys(task_keys) -> list[str]:
+    """Return task keys with every game's cards kept next to each other.
+
+    Games keep the order in which they first appear, and the relative order
+    of cards inside one game is preserved.  Unknown keys stay in their own
+    group so a stale plan never drops entries.
+    """
+    order: list[str] = []
+    groups: dict[str, list[str]] = {}
+    for key in task_keys:
+        if not key:
+            continue
+        try:
+            game = get_spec(key).game
+        except KeyError:
+            game = "\x00" + str(key)
+        if game not in groups:
+            groups[game] = []
+            order.append(game)
+        groups[game].append(key)
+    return [key for game in order for key in groups[game]]
+
+
 def build_task(
     key: str,
     *,
@@ -310,56 +198,13 @@ def build_task(
     on_status=None,
     on_frame=None,
 ):
-    """Instantiate a task runner for *key*."""
-    if key == "garden":
-        from ..runner import GardenRunner
-
-        return GardenRunner(
-            templates,
-            capture,
-            game_input,
-            ocr=ocr,
-            on_log=on_log,
-            on_status=on_status,
-            on_frame=on_frame,
-        )
-    from ..nte.settings import load_settings
-    from ..nte.tasks import (
-        NteCinemaTask,
-        NteCoffeeTask,
-        NteDailyTask,
-        NteFishingTask,
-        NteGiftTask,
-        NteAnomalyDomainTask,
-        NteHunterTask,
-        NtePilgrimageTask,
-        NteRoutineTask,
-        NteStoreTask,
-        NteVolleyballTask,
-    )
-
-    nte_tasks = {
-        "nte_fishing": NteFishingTask,
-        "nte_daily": NteDailyTask,
-        "nte_routine": NteRoutineTask,
-        "nte_coffee": NteCoffeeTask,
-        "nte_store": NteStoreTask,
-        "nte_cinema": NteCinemaTask,
-        "nte_gift": NteGiftTask,
-        "nte_volleyball": NteVolleyballTask,
-        "nte_anomaly_domain": NteAnomalyDomainTask,
-        "nte_pilgrimage": NtePilgrimageTask,
-        "nte_hunter": NteHunterTask,
-    }
-    task_class = nte_tasks.get(key)
-    if task_class is None:
-        raise KeyError(f"unknown task: {key}")
-    return task_class(
-        capture,
-        game_input,
-        ocr=ocr,
+    """Instantiate a task runner for *key* through its game module."""
+    return REGISTRY.build_task(
+        key,
         templates=templates,
-        settings=load_settings(),
+        capture=capture,
+        game_input=game_input,
+        ocr=ocr,
         on_log=on_log,
         on_status=on_status,
         on_frame=on_frame,

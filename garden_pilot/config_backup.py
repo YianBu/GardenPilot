@@ -9,9 +9,24 @@ from pathlib import Path
 from .paths import CONFIG_DIR, LOG_DIR
 
 
+# 运行时缓存（DNA 浏览器 profile/OpenVINO 模型等）可由程序重建，不进备份。
+_EXCLUDED_DIR_NAMES = frozenset({"cache"})
+
+
+def _is_excluded(rel_parts: tuple[str, ...]) -> bool:
+    """True when a config-relative path lives inside an excluded cache directory."""
+    return any(part.lower() in _EXCLUDED_DIR_NAMES for part in rel_parts[:-1])
+
+
 def _target(name: str) -> Path:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    return LOG_DIR / f"gardenpilot-{name}-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = LOG_DIR / f"gardenpilot-{name}-{stamp}.zip"
+    counter = 2
+    while candidate.exists():
+        candidate = LOG_DIR / f"gardenpilot-{name}-{stamp}-{counter}.zip"
+        counter += 1
+    return candidate
 
 
 def export_config() -> Path:
@@ -20,8 +35,11 @@ def export_config() -> Path:
         for path in sorted(CONFIG_DIR.rglob("*")):
             if not path.is_file():
                 continue
+            rel = path.relative_to(CONFIG_DIR)
+            if _is_excluded(rel.parts):
+                continue
             try:
-                archive.write(path, str(Path("config") / path.relative_to(CONFIG_DIR)))
+                archive.write(path, str(Path("config") / rel))
             except OSError:
                 continue
         archive.writestr(
@@ -44,6 +62,8 @@ def restore_config(archive_path: str | Path) -> Path:
             if name.startswith("/") or ".." in Path(name).parts:
                 raise OSError(f"备份包含不安全路径：{name}")
             if not name.startswith("config/") or info.is_dir():
+                continue
+            if _is_excluded(Path(name).relative_to("config").parts):
                 continue
             members.append((info, name))
         if not members:

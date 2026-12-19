@@ -1,4 +1,4 @@
-"""Neverness to Everness module.
+"""异环（NTE）· 内置任务模块。
 """
 
 from .base import NteTask

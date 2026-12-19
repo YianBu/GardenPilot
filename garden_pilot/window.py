@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 from dataclasses import dataclass
 
 import win32con
 import win32gui
 import win32process
 
-from .games import GAMES, GameProfile, WUTHERING, get_game
+from .games import GAMES, WW, GameProfile, get_game
 
-GAME_EXE = WUTHERING.exe_names[0]
-GAME_TITLE_HINTS = WUTHERING.title_hints
+GAME_EXE = WW.exe_names[0]
+GAME_TITLE_HINTS = WW.title_hints
 
 
 def enable_dpi_awareness() -> None:
@@ -50,6 +51,33 @@ class GameWindow:
         client_x, client_y = win32gui.ClientToScreen(self.hwnd, (0, 0))
         return int(client_x - left), int(client_y - top)
 
+    def resize_client(self, width: int, height: int, settle: float = 0.6) -> bool:
+        """Resize the outer window so the client area becomes *width* x *height*."""
+        if self.client_rect() == (int(width), int(height)):
+            return True
+        try:
+            left, top, window_width, window_height = self.window_rect()
+            client_width, client_height = self.client_rect()
+            border_x = max(0, window_width - client_width)
+            border_y = max(0, window_height - client_height)
+            win32gui.SetWindowPos(
+                self.hwnd,
+                0,
+                int(left),
+                int(top),
+                int(width) + border_x,
+                int(height) + border_y,
+                win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+            )
+        except Exception:
+            return False
+        deadline = time.time() + max(0.2, settle)
+        while time.time() < deadline:
+            if self.client_rect() == (int(width), int(height)):
+                return True
+            time.sleep(0.1)
+        return self.client_rect() == (int(width), int(height))
+
 
 def _process_path(pid: int) -> str:
     process_handle = None
@@ -85,29 +113,82 @@ def _iter_windows():
     return windows
 
 
-def find_game_window(profile: GameProfile | str | None = None) -> GameWindow | None:
-    """Return the best window for *profile* (defaults to the first module)."""
-    if isinstance(profile, str):
-        profile = get_game(profile)
-    profile = profile or WUTHERING
+# 窗口枚举结果短 TTL 缓存；进程名按 pid 缓存更久，避免每次查询都对所有窗口 OpenProcess。
+_WINDOW_CACHE_TTL = 0.4
+_PROCESS_NAME_TTL = 5.0
+_windows_cache: tuple[float, list[tuple[int, int, str, str]]] | None = None
+_process_name_cache: dict[int, tuple[float, str]] = {}
+
+
+def _process_name(pid: int) -> str:
+    if not pid:
+        return ""
+    now = time.monotonic()
+    cached = _process_name_cache.get(pid)
+    if cached is not None and now - cached[0] < _PROCESS_NAME_TTL:
+        return cached[1]
+    name = os.path.basename(_process_path(pid)).lower()
+    _process_name_cache[pid] = (now, name)
+    if len(_process_name_cache) > 2048:
+        expired = [
+            key
+            for key, (stamp, _name) in _process_name_cache.items()
+            if now - stamp >= _PROCESS_NAME_TTL
+        ]
+        for key in expired:
+            _process_name_cache.pop(key, None)
+    return name
+
+
+def _windows_snapshot(force: bool = False) -> list[tuple[int, int, str, str]]:
+    global _windows_cache
+    now = time.monotonic()
+    if (
+        not force
+        and _windows_cache is not None
+        and now - _windows_cache[0] < _WINDOW_CACHE_TTL
+    ):
+        return _windows_cache[1]
+    windows = _iter_windows()
+    _windows_cache = (now, windows)
+    return windows
+
+
+def _collect_game_candidates(
+    profile: GameProfile, windows
+) -> list[tuple[int, GameWindow]]:
     candidates: list[tuple[int, GameWindow]] = []
-    for hwnd, pid, title, class_name in _iter_windows():
+    for hwnd, pid, title, class_name in windows:
         if pid == os.getpid() or title.startswith("GardenPilot"):
             continue
-        exe = os.path.basename(_process_path(pid)).lower()
+        if not win32gui.IsWindow(hwnd):
+            continue
+        _, _, right, bottom = win32gui.GetClientRect(hwnd)
+        if right < 320 or bottom < 180:
+            continue
+        exe = _process_name(pid)
         score = profile.matches(exe, title, class_name)
         # A title hint alone (50) is too weak: unrelated tools often contain
         # names like "nte". Require the process name or the game window class
         # as well so other windows are not mistaken for a running game.
         if score <= 50:
             continue
-        _, _, right, bottom = win32gui.GetClientRect(hwnd)
-        if right < 320 or bottom < 180:
-            continue
         candidates.append(
             (score + right * bottom // 1_000_000, GameWindow(hwnd, pid, title, class_name))
         )
+    return candidates
 
+
+def find_game_window(profile: GameProfile | str | None = None) -> GameWindow | None:
+    """Return the best window for *profile* (defaults to the first module)."""
+    if isinstance(profile, str):
+        profile = get_game(profile)
+    profile = profile or WW
+    candidates = _collect_game_candidates(profile, _windows_snapshot())
+    if not candidates:
+        # Snapshot may predate a window that just appeared; re-enumerate once
+        # (process names stay cached, so this is still cheap).
+        candidates = _collect_game_candidates(profile, _windows_snapshot(force=True))
     if not candidates:
         return None
     return max(candidates, key=lambda item: item[0])[1]
@@ -120,17 +201,26 @@ def find_window_by_exe(
     wanted = {str(name).lower() for name in exe_names if name}
     if not wanted:
         return None
-    candidates: list[tuple[int, GameWindow]] = []
-    for hwnd, pid, title, class_name in _iter_windows():
-        if pid == os.getpid() or title.startswith("GardenPilot"):
-            continue
-        exe = os.path.basename(_process_path(pid)).lower()
-        if exe not in wanted:
-            continue
-        _, _, right, bottom = win32gui.GetClientRect(hwnd)
-        if right < min_width or bottom < min_height:
-            continue
-        candidates.append((right * bottom, GameWindow(hwnd, pid, title, class_name)))
+
+    def collect(windows) -> list[tuple[int, GameWindow]]:
+        found: list[tuple[int, GameWindow]] = []
+        for hwnd, pid, title, class_name in windows:
+            if pid == os.getpid() or title.startswith("GardenPilot"):
+                continue
+            if not win32gui.IsWindow(hwnd):
+                continue
+            _, _, right, bottom = win32gui.GetClientRect(hwnd)
+            if right < min_width or bottom < min_height:
+                continue
+            exe = _process_name(pid)
+            if exe not in wanted:
+                continue
+            found.append((right * bottom, GameWindow(hwnd, pid, title, class_name)))
+        return found
+
+    candidates = collect(_windows_snapshot())
+    if not candidates:
+        candidates = collect(_windows_snapshot(force=True))
     if not candidates:
         return None
     return max(candidates, key=lambda item: item[0])[1]
@@ -139,8 +229,22 @@ def find_window_by_exe(
 def detect_running_games() -> dict[str, GameWindow]:
     """Return the running games keyed by module key."""
     found: dict[str, GameWindow] = {}
-    for game in GAMES:
-        window = find_game_window(game)
-        if window is not None:
-            found[game.key] = window
+    best_scores: dict[str, int] = {}
+    for hwnd, pid, title, class_name in _windows_snapshot():
+        if pid == os.getpid() or title.startswith("GardenPilot"):
+            continue
+        if not win32gui.IsWindow(hwnd):
+            continue
+        _, _, right, bottom = win32gui.GetClientRect(hwnd)
+        if right < 320 or bottom < 180:
+            continue
+        exe = _process_name(pid)
+        for game in GAMES:
+            score = game.matches(exe, title, class_name)
+            if score <= 50:
+                continue
+            weight = score + right * bottom // 1_000_000
+            if weight > best_scores.get(game.key, -1):
+                best_scores[game.key] = weight
+                found[game.key] = GameWindow(hwnd, pid, title, class_name)
     return found

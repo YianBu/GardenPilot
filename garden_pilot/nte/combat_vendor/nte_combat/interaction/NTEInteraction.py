@@ -24,6 +24,11 @@ logger = Logger.get_logger(__name__)
 
 
 class NTEInteraction(PostMessageInteraction):
+    # Daily panel tasks can use background window messages.  Fishing and
+    # volleyball explicitly keep the default and may still activate when the
+    # engine reports that a real foreground input is needed.
+    allow_auto_activate = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cursor_position = None
@@ -258,5 +263,5 @@ class NTEInteraction(PostMessageInteraction):
         return SendInput(1, ctypes.pointer(i), ctypes.sizeof(INPUT))
 
     def try_activate(self, force=False):
-        if force or not self.hwnd_window.is_foreground():
+        if force or (self.allow_auto_activate and not self.hwnd_window.is_foreground()):
             super().try_activate(force=force)

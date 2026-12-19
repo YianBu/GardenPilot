@@ -180,8 +180,6 @@ class CombatCheck(BaseNTETask):
             self.middle_click()
             return True
 
-        # The boss LV banner does not change while the loop runs, so check it
-        # once instead of once per poll.
         if self.is_boss():
             self.middle_click()
             return True
@@ -193,6 +191,12 @@ class CombatCheck(BaseNTETask):
         logger.info(f"targeting enemy for {time_out}s")
         timer = self.clock.timer(timeout=time_out)
         while not timer.expired():
+            self.next_frame()
+            # The boss LV banner can return after a phase-transition gap;
+            # recheck it inside the wait instead of only once on entry.
+            if self.is_boss():
+                self.middle_click()
+                return True
             if self.is_in_team():
                 if self.wait_until(lambda: self.combat_detect(lv=lv), time_out=0.2):
                     return True
@@ -204,7 +208,6 @@ class CombatCheck(BaseNTETask):
                 else:
                     self.middle_click()
                     self.sleep(0.3)
-            self.next_frame()
 
     def has_health_bar(self):
         if self._find_red_health_bar():
@@ -340,12 +343,12 @@ class CombatCheck(BaseNTETask):
             return self._set_in_combat("retarget_enemy")
         if self.check_monthly_card() and self.handle_monthly_card():
             return self._set_in_combat("monthly_card")
-        # Wave transitions can briefly hide the target/LV while the next wave
-        # spawns or the camera settles.  Recheck once after a short grace
-        # period before declaring the fight over.
+        # Wave transitions and boss phase changes can briefly hide the
+        # target/LV while the next wave spawns or the camera settles. Recheck
+        # after a short grace period before declaring the fight over.
         self.sleep(2.0)
         self.next_frame()
-        if self.has_health_bar() or self.combat_detect(lv=True):
+        if self._boss_or_combat_visible():
             self.combat_detect_state.reset()
             self.find_lv_future = None
             self._lv_async = None
@@ -353,6 +356,13 @@ class CombatCheck(BaseNTETask):
             return self._set_in_combat("wave_grace")
         logger.error("target_enemy failed, try recheck break out of combat")
         return self.reset_to_false()
+
+    def _boss_or_combat_visible(self) -> bool:
+        return bool(
+            self.has_health_bar()
+            or self.is_boss()
+            or self.combat_detect(lv=True)
+        )
 
     def _try_enter_combat(self):
         from nte_combat.tasks.trigger.AutoCombatTask import AutoCombatTask

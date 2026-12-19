@@ -1,4 +1,4 @@
-"""Daily routine orchestrator for the NTE module."""
+"""异环（NTE）· 每日流程编排。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from .store import NteStoreTask
 from .anomaly import NteAnomalyDomainTask, NteHunterTask, NtePilgrimageTask
 
 ROUTINE_STEPS = (
-    ("domain", "异象界域", NteAnomalyDomainTask),
     ("pilgrimage", "异象巡礼", NtePilgrimageTask),
+    ("domain", "异象界域", NteAnomalyDomainTask),
     ("hunter", "异象追猎", NteHunterTask),
     ("coffee", "一咖舍", NteCoffeeTask),
     ("claim", "每日领取", NteDailyTask),
@@ -26,6 +26,12 @@ ROUTINE_STEPS = (
 ROUTINE_NAMES = {key: name for key, name, _ in ROUTINE_STEPS}
 
 
+def ordered_routine_keys(steps: list[str] | tuple[str, ...]) -> list[str]:
+    """Return enabled steps in execution priority order."""
+    selected = set(steps)
+    return [key for key, _name, _task_class in ROUTINE_STEPS if key in selected]
+
+
 class NteRoutineTask(NteDailyStep):
     key = "nte_routine"
     name = "每日任务（完整流程）"
@@ -33,7 +39,7 @@ class NteRoutineTask(NteDailyStep):
     requires_ocr = False
 
     def run_step(self) -> bool:
-        enabled = [key for key in self.settings.routine_steps if key in ROUTINE_NAMES]
+        enabled = ordered_routine_keys(self.settings.routine_steps)
         if not enabled:
             self.log_warning("config/nte.json 的 routine_steps 为空，跳过日常流程")
             return True
@@ -87,4 +93,10 @@ class NteRoutineTask(NteDailyStep):
         success = sum(1 for value in results.values() if value)
         failed = len(results) - success
         self.log_info(f"日常结束：成功 {success} 项，失败 {failed} 项")
-        return failed == 0
+        if failed:
+            failed_names = "、".join(
+                name for name, ok in results.items() if not ok
+            )
+            self.status("失败")
+            raise RuntimeError(f"{failed_names}未完成")
+        return True

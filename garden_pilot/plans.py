@@ -9,10 +9,45 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from .paths import CONFIG_DIR
 from .scheduler import WEEKDAY_NAMES
-from .tasks.registry import schedule_plan_name
+from .tasks.registry import get_spec, group_task_keys, schedule_plan_name
 
 
 PLANS_PATH = CONFIG_DIR / "schedule_plans.json"
+
+
+def split_plan_lanes(task_keys) -> tuple[list[str], list[str]]:
+    """Split plan cards into the cloud-game lane and the client lane.
+
+    The relative order inside each lane is preserved.  Unknown keys stay on
+    the client lane so a stale plan never silently loses cards.
+    """
+    cloud: list[str] = []
+    client: list[str] = []
+    for key in group_task_keys(task_keys):
+        try:
+            game = get_spec(key).game
+        except KeyError:
+            game = ""
+        if game == "dna":
+            cloud.append(key)
+        else:
+            client.append(key)
+    return group_task_keys(cloud), group_task_keys(client)
+
+
+def task_lane(task_key: str) -> str:
+    """Return the fixed plan row for one task key."""
+    try:
+        game = get_spec(str(task_key or "")).game
+    except KeyError:
+        game = ""
+    return "cloud" if game == "dna" else "client"
+
+
+def normalize_plan_keys(task_keys) -> list[str]:
+    """Store client-row cards first, then cloud-row cards."""
+    cloud, client = split_plan_lanes(task_keys)
+    return group_task_keys([*client, *cloud])
 
 
 def _parse_time(text: str) -> tuple[int, int]:
@@ -35,6 +70,7 @@ class Plan:
     repeat: str = "每天"
     days: list[int] = field(default_factory=list)
     task_keys: list[str] = field(default_factory=list)
+    disabled_task_keys: list[str] = field(default_factory=list)
     enabled: bool = True
     timeout_hours: int = 0
     exit_after: bool = False
@@ -44,6 +80,11 @@ class Plan:
     windows_task_name: str = ""
     created_at: str = ""
     updated_at: str = ""
+
+    def __post_init__(self) -> None:
+        # Store client-row cards first, then cloud-row cards; within each row
+        # cards of one game stay adjacent.
+        self.task_keys = normalize_plan_keys(self.task_keys)
 
     @property
     def weekly(self) -> bool:
@@ -59,6 +100,23 @@ class Plan:
     @property
     def sequence_text(self) -> str:
         return schedule_plan_name(self.task_keys) or "未识别"
+
+    @property
+    def active_task_keys(self) -> list[str]:
+        disabled = set(self.disabled_task_keys or [])
+        return normalize_plan_keys(
+            [key for key in self.task_keys if key not in disabled]
+        )
+
+    @property
+    def client_task_keys(self) -> list[str]:
+        _cloud, client = split_plan_lanes(self.task_keys)
+        return client
+
+    @property
+    def cloud_task_keys(self) -> list[str]:
+        cloud, _client = split_plan_lanes(self.task_keys)
+        return cloud
 
     def matches_day(self, moment: datetime) -> bool:
         return not self.weekly or moment.weekday() in set(self.days)
@@ -110,7 +168,12 @@ class Plan:
     @classmethod
     def from_dict(cls, raw: dict) -> "Plan":
         days = [int(day) for day in raw.get("days", []) if str(day).isdigit()]
-        keys = [str(key) for key in raw.get("task_keys", []) if key]
+        keys = group_task_keys(
+            [str(key) for key in raw.get("task_keys", []) if key]
+        )
+        disabled = [
+            str(key) for key in raw.get("disabled_task_keys", []) if key
+        ]
         plan = cls(
             id=str(raw.get("id") or ""),
             name=str(raw.get("name") or "").strip(),
@@ -118,6 +181,7 @@ class Plan:
             repeat="每周" if raw.get("repeat") == "每周" else "每天",
             days=days,
             task_keys=keys,
+            disabled_task_keys=[key for key in disabled if key in keys],
             enabled=bool(raw.get("enabled", True)),
             timeout_hours=max(0, int(raw.get("timeout_hours", 0) or 0)),
             exit_after=bool(raw.get("exit_after", False)),

@@ -67,12 +67,42 @@ class WGCCapture:
             time.sleep(0.01)
         if image is None:
             return None
+        image = self._crop_to_client(image)
         self.last_black_frame = bool(image.size) and float(image.mean()) < 2.0 and float(image.std()) < 2.0
         if (image.shape[1], image.shape[0]) != (self.screen_width, self.screen_height):
             image = cv2.resize(
                 image, (self.screen_width, self.screen_height), interpolation=cv2.INTER_AREA
             )
         return image
+
+    def _crop_to_client(self, image: np.ndarray) -> np.ndarray:
+        """Drop the window chrome (title bar and borders) that WGC includes.
+
+        WGC captures the whole window rect, while clicks are mapped to the
+        client area and templates/saved frames are authored on the client
+        area.  A decorated game window therefore shifts every UI element down
+        by the title-bar height unless the frame is cropped back to the client.
+        """
+        frame_height, frame_width = image.shape[:2]
+        try:
+            _, _, window_width, window_height = self.window.window_rect()
+            client_width, client_height = self.window.client_rect()
+            offset_x, offset_y = self.window.client_offset()
+        except Exception:
+            return image
+        if window_width <= 0 or window_height <= 0 or client_width <= 0 or client_height <= 0:
+            return image
+        scale_x = frame_width / window_width
+        scale_y = frame_height / window_height
+        left = max(0, min(frame_width - 1, round(offset_x * scale_x)))
+        top = max(0, min(frame_height - 1, round(offset_y * scale_y)))
+        right = max(left + 1, min(frame_width, round((offset_x + client_width) * scale_x)))
+        bottom = max(top + 1, min(frame_height, round((offset_y + client_height) * scale_y)))
+        if (right - left) < 32 or (bottom - top) < 32:
+            return image
+        if (left, top, right, bottom) == (0, 0, frame_width, frame_height):
+            return image
+        return image[top:bottom, left:right]
 
     def close(self) -> None:
         try:

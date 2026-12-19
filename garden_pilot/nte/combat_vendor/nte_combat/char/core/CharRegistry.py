@@ -1,7 +1,10 @@
 import re
+import os
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from importlib.abc import Loader, MetaPathFinder
 from importlib import import_module, invalidate_caches
 from importlib.machinery import ModuleSpec
 from importlib.util import cache_from_source, module_from_spec, spec_from_file_location
@@ -15,6 +18,91 @@ from gpcore import Logger, og
 from nte_combat.char.BaseChar import BaseChar, Element
 
 logger = Logger.get_logger(__name__)
+
+
+class _ExternalAliasLoader(Loader):
+    def __init__(self, mapped_name: str):
+        self.mapped_name = mapped_name
+
+    def create_module(self, spec):
+        return import_module(self.mapped_name)
+
+    def exec_module(self, module):
+        return None
+
+
+class _ExternalSourceAliasFinder(MetaPathFinder):
+    """Redirect community scripts' ``src.*`` / ``ok.*`` imports to this runtime.
+
+    Workshop character scripts are written against the upstream package layout
+    (``src.char`` and ``ok``).  Only imports whose call stack includes a file in
+    the managed external-character directory are redirected, so the WuWa engine's
+    own ``src`` package remains untouched when both engines share a process.
+    """
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "src" or fullname.startswith("src."):
+            mapped = "nte_combat" + fullname[3:]
+        elif fullname == "ok" or fullname.startswith("ok."):
+            mapped = "gpcore" + fullname[2:]
+        else:
+            return None
+        if not self._called_from_external_character():
+            return None
+        return ModuleSpec(fullname, _ExternalAliasLoader(mapped))
+
+    @staticmethod
+    def _called_from_external_character() -> bool:
+        try:
+            import nte_combat.char.custom.CustomCharManager as manager_module
+            from nte_combat.char.custom.CustomCharManager import EXTERNAL_CHARS_DIR
+
+            # Resolve first: %TEMP% may be an 8.3 short path (ADMINI~1) while the
+            # loaded module's __file__ is the expanded long path.
+            root = os.path.normcase(os.path.realpath(str(EXTERNAL_CHARS_DIR)))
+        except Exception:
+            return False
+        root_prefix = root.rstrip(os.sep) + os.sep
+        try:
+            frame = sys._getframe(2)
+        except ValueError:
+            return False
+        while frame is not None:
+            filename = frame.f_code.co_filename
+            if filename and not filename.startswith("<"):
+                normalized = os.path.normcase(os.path.realpath(filename))
+                if normalized.startswith(root_prefix):
+                    return True
+            frame = frame.f_back
+        return False
+
+
+def _install_external_source_alias_finder() -> None:
+    if not any(isinstance(finder, _ExternalSourceAliasFinder) for finder in sys.meta_path):
+        sys.meta_path.insert(0, _ExternalSourceAliasFinder())
+
+
+def _clear_namespace_modules(prefixes=("src", "ok"), *, aliases: bool) -> None:
+    """Keep external ``src.*`` aliases from leaking into the WuWa engine.
+
+    The community character scripts import ``src.*``.  While they are being
+    imported we temporarily map that namespace to ``nte_combat``.  Leaving the
+    alias in ``sys.modules`` makes the WuWa daily engine resolve ``src`` to the
+    NTE runtime and fail with ``No module named 'src.task'``.  Conversely, if
+    WuWa's real ``src`` package is already loaded, the external scripts cannot
+    see their aliases.  Remove only the conflicting side around each load.
+    """
+    for name in list(sys.modules):
+        top = name.split(".", 1)[0]
+        if top not in prefixes:
+            continue
+        module = sys.modules.get(name)
+        loader = getattr(getattr(module, "__spec__", None), "loader", None)
+        is_alias = isinstance(loader, _ExternalAliasLoader)
+        if aliases and not is_alias:
+            sys.modules.pop(name, None)
+        elif not aliases and is_alias:
+            sys.modules.pop(name, None)
 
 
 @dataclass(frozen=True)
@@ -206,10 +294,10 @@ class CharRegistry:
 
     def _get_external_dir(self) -> Path:
         if self._external_dir is not None:
-            return self._external_dir
+            return self._external_dir.resolve()
         from nte_combat.char.custom.CustomCharManager import EXTERNAL_CHARS_DIR
 
-        return Path(EXTERNAL_CHARS_DIR)
+        return Path(EXTERNAL_CHARS_DIR).resolve()
 
     def get_external_impl_ids_by_class_name(self, class_name: str) -> list[str]:
         """Return every external implementation declared with this class name."""
@@ -226,7 +314,7 @@ class CharRegistry:
         if path.stem in {"BaseChar", "Support", "__init__"}:
             return
         try:
-            module = import_module(f"src.char.{path.stem}")
+            module = import_module(f"nte_combat.char.{path.stem}")
         except Exception as error:
             logger.warning(f"Failed to import built-in character module {path.name}: {error}")
             return
@@ -259,6 +347,7 @@ class CharRegistry:
         relative_path = path.relative_to(external_dir)
         relative_stem = relative_path.with_suffix("").as_posix()
         module_name = self._external_module_name(path)
+        _clear_namespace_modules(aliases=True)
         try:
             if path.stem.isidentifier():
                 module = import_module(module_name)
@@ -274,6 +363,8 @@ class CharRegistry:
             modules.pop(module_name, None)
             self._record_external_error(path, error)
             return
+        finally:
+            _clear_namespace_modules(aliases=False)
 
         candidates = [
             value
@@ -310,4 +401,5 @@ class CharRegistry:
         )
 
 
+_install_external_source_alias_finder()
 char_registry = CharRegistry()

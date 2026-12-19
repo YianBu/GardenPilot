@@ -13,3 +13,4 @@ shapely>=2.1
 Pillow>=12.0
 pyclipper>=1.4
 requests>=2.32
+playwright>=1.40

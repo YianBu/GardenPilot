@@ -57,14 +57,14 @@ from nte_combat.ui.icons import resource_icon
 
 WORKSHOP_REPOSITORY = {
     "github": {
-        "index_url": "https://raw.githubusercontent.com/BnanZ0/GardenPilot-char-code/main/teams.json",
-        "archive_base_url": "https://raw.githubusercontent.com/BnanZ0/GardenPilot-char-code/main",
+        "index_url": "https://raw.githubusercontent.com/BnanZ0/ok-nte-char-code/main/teams.json",
+        "archive_base_url": "https://raw.githubusercontent.com/BnanZ0/ok-nte-char-code/main",
     },
     "cnb": {
-        "index_url": "https://cnb.cool/BnanZ0/GardenPilot-char-code/-/git/raw/main/teams.json",
-        "archive_base_url": "https://cnb.cool/BnanZ0/GardenPilot-char-code/-/git/raw/main",
+        "index_url": "https://cnb.cool/BnanZ0/ok-nte-char-code/-/git/raw/main/teams.json",
+        "archive_base_url": "https://cnb.cool/BnanZ0/ok-nte-char-code/-/git/raw/main",
     },
-    "upload_url": "https://github.com/BnanZ0/GardenPilot-char-code",
+    "upload_url": "https://github.com/BnanZ0/ok-nte-char-code",
 }
 
 

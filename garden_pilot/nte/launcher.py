@@ -1,4 +1,4 @@
-"""Start the Neverness to Everness launcher and wait for the game window."""
+"""异环（NTE）· 启动启动器并等待游戏窗口。"""
 
 from __future__ import annotations
 
@@ -44,10 +44,10 @@ def _matcher():
     """Build the scaling matcher once; launcher captures are normalised."""
     global _launcher_matcher
     if _launcher_matcher is None:
-        from ..features import TemplateSet
+        from ..features import get_template_set
         from ..vision import Matcher
 
-        templates = TemplateSet(COMBAT_TEMPLATES, screen=(1920, 1080))
+        templates = get_template_set(COMBAT_TEMPLATES, screen=(1920, 1080))
         _launcher_matcher = Matcher(templates, default_threshold=0.82)
     return _launcher_matcher
 
