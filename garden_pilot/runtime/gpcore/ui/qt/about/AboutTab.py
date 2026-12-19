@@ -145,20 +145,6 @@ class AboutTab(QWidget):
             about_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
             self._add_section(self.tr("Disclaimer"), about_label)
 
-        projects = self._other_projects(config)
-        if projects:
-            grid_widget = QWidget()
-            grid = QGridLayout(grid_widget)
-            grid.setContentsMargins(0, 0, 0, 0)
-            grid.setHorizontalSpacing(12)
-            grid.setVerticalSpacing(12)
-            grid.setColumnStretch(0, 1)
-            grid.setColumnStretch(1, 1)
-            for i, project in enumerate(projects):
-                grid.addWidget(ProjectCard(project['name'], project['url'], project.get('website'), grid_widget),
-                               i // 2, i % 2)
-            self._add_section(self.tr("Other Projects"), grid_widget, card=False)
-
         self.vBoxLayout.addStretch(1)
         theme.install(self)
 
@@ -207,36 +193,6 @@ class AboutTab(QWidget):
         layout.addSpacing(12)
         layout.addWidget(links, 1, Qt.AlignmentFlag.AlignVCenter)
         return header
-
-    @staticmethod
-    def _other_projects(config):
-        projects = [
-            {"name": "GardenPilot", "url": "https://github.com/ok-oldking/GardenPilot", "website": "https://GardenPilot.com/"},
-            {"name": AboutTab.tr_static("GardenPilot App Template"), "url": "https://github.com/ok-oldking/GardenPilot-app",
-             "website": "https://app.GardenPilot.com/"},
-            {"name": AboutTab.tr_static("Wuthering Waves"), "url": "https://github.com/ok-oldking/GardenPilot",
-             "website": "https://GardenPilot.GardenPilot.com/"},
-            {"name": AboutTab.tr_static("Girls' Frontline 2"), "url": "https://github.com/ok-oldking/ok-gf2"},
-            {"name": AboutTab.tr_static("Star Resonance"), "url": "https://github.com/Sanheiii/ok-star-resonance",
-             "website": "https://GardenPilot.com/ok-star-resonance/"},
-            {"name": AboutTab.tr_static("Duet Night Abyss"), "url": "https://github.com/BnanZ0/ok-duet-night-abyss"},
-            {"name": AboutTab.tr_static("Chaos Zero Nightmare"), "url": "https://github.com/baoxin1100/ok-kes",
-             "website": "https://GardenPilot.com/ok-kes/"},
-            {"name": AboutTab.tr_static("Onmyoji"), "url": "https://github.com/YunLiuZ/ok-Onmyoji",
-             "website": "https://GardenPilot.com/ok-onmyoji/"},
-            {"name": AboutTab.tr_static("Arknights: Endfield"), "url": "https://github.com/AliceJump/ok-end-field",
-             "website": "https://GardenPilot.com/ok-end-field/"},
-            {"name": AboutTab.tr_static("Neverness to Everness"),
-             "url": "https://github.com/BnanZ0/ok-neverness-to-everness", "website": "https://GardenPilot.com/ok-nte/"},
-            {"name": AboutTab.tr_static("BrownDust II"), "url": "https://github.com/GodRaymond233/ok-bd2"},
-            {"name": AboutTab.tr_static("Azur Promilia"), "url": "https://github.com/longer-sausage/ok-ap"},
-        ]
-
-        def normalize(url):
-            return url.strip().lower().rstrip('/') if url else ""
-
-        current = normalize(get_localized_app_config(config.get('links') or {}, 'github'))
-        return [project for project in projects if normalize(project['url']) != current]
 
     @staticmethod
     def tr_static(text):

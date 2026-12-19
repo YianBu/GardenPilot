@@ -156,14 +156,14 @@ class GalleryPage(QWidget):
         confirm_button = Button("Confirm delete", "x", "danger", size="small")
         confirm_button.clicked.connect(lambda: confirm(self, "Delete this schedule?",
                                                        "The task stays; only its schedule is removed.",
-                                                       ok_text="Delete", danger=True))
+                                                       confirm_text="Delete", danger=True))
         layout.addLayout(_row(Label("Dialogs", "secondary"), dialog_button, confirm_button))
         layout.addStretch(1)
         return card
 
     def _open_dialog(self) -> None:
         dialog = Dialog(self, "Create schedule", "Run a task at a fixed time while the app is open.",
-                        ok_text="Create")
+                        confirm_text="Create")
         dialog.body.addWidget(Label("Task", "secondary"))
         dialog.body.addWidget(ComboBox(["Daily Task", "Nightmare Nest", "Tacet Field"]))
         dialog.body.addWidget(Label("Time", "secondary"))

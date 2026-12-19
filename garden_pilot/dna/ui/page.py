@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...ui_icons import badge_icon
 from ...ui_theme import page_qss
 from .run import DnaDailyRunPage
 from .task_pages import DnaWeeklyPage
@@ -43,9 +44,13 @@ class DnaPage(QWidget):
         self.tabs = QButtonGroup(self)
         self.tabs.setExclusive(True)
         self.tab_buttons: list[QPushButton] = []
-        for index, label in enumerate(("每日任务", "周常任务")):
+        for index, (label, glyph, tone) in enumerate(
+            (("每日任务", "routine", "indigo"), ("周常任务", "arch", "teal"))
+        ):
             button = QPushButton(label)
             button.setObjectName("segment")
+            button.setIcon(badge_icon(glyph, tone))
+            button.setIconSize(QSize(18, 18))
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.tabs.addButton(button, index)

@@ -63,7 +63,7 @@ class ScheduleTaskInfo:
     """计划任务信息数据类"""
 
     name: str  # 任务名称
-    path: str = ""  # 任务路径 (e.g., "\ok-ef\任务名")
+    path: str = ""  # 任务路径 (e.g., "\GardenPilot\任务名")
     enabled: bool = False  # 是否启用
     status: str = "Unknown"  # 任务状态
     trigger_type: str = ""  # 触发类型 (Daily/Weekly/Monthly/Once/Custom)
@@ -79,7 +79,7 @@ class ScheduleTaskInfo:
     task_identifier: Optional[str] = ""  # 任务稳定标识（模块路径.类名，如 src.tasks.onetime.DailyTask）
     interval_days: int = 0  # 自定义间隔（天数），0 表示不使用
     interval_hours: int = 0  # 自定义间隔（小时数），0 表示不使用
-    read_only: bool = False  # 是否为其他 ok-* 应用的只读任务
+    read_only: bool = False  # 是否为其他 gp-* 应用的只读任务
 
     def to_dict(self):
         """转换为字典"""
@@ -211,11 +211,11 @@ class WindowsScheduleCache:
         self.load_cache()
 
     def _migrate_legacy_cache_if_needed(self):
-        """将旧版 .ok_cache 缓存迁移到 config_folder 下（仅首次）"""
+        """将旧版 .gp_cache 缓存迁移到 config_folder 下（仅首次）"""
         try:
             if self.cache_file.exists():
                 return
-            legacy_cache_file = Path(".ok_cache") / "schedule_tasks_cache.json"
+            legacy_cache_file = Path(".gp_cache") / "schedule_tasks_cache.json"
             if legacy_cache_file.exists():
                 self.cache_file.write_text(
                     legacy_cache_file.read_text(encoding="utf-8"), encoding="utf-8"
@@ -311,7 +311,7 @@ class WindowsScheduleManager:
     # COM 接口
     SCHEDULE_SERVICE = None
     SCHEDULE_FOLDER = None
-    ORIGINAL_NAME_TAG = "[ok-original-name]"
+    ORIGINAL_NAME_TAG = "[gp-original-name]"
 
     def __init__(self, config: Config = None):
         """初始化管理器"""
@@ -439,7 +439,7 @@ class WindowsScheduleManager:
         try:
             import win32com.client
 
-            root_paths = self._get_ok_schedule_root_paths_via_com()
+            root_paths = self._get_gp_schedule_root_paths_via_com()
             if not root_paths:
                 try:
                     self.SCHEDULE_FOLDER = self.SCHEDULE_SERVICE.GetFolder(self.SCHEDULE_ROOT_PATH)
@@ -466,8 +466,8 @@ class WindowsScheduleManager:
 
         return tasks
 
-    def _get_ok_schedule_root_paths_via_com(self) -> List[str]:
-        """获取当前应用文件夹和其他 ok-* 应用文件夹。"""
+    def _get_gp_schedule_root_paths_via_com(self) -> List[str]:
+        """获取当前应用文件夹和其他 gp-* 应用文件夹。"""
         root_paths = []
         try:
             root_folder = self.SCHEDULE_SERVICE.GetFolder("\\")
@@ -477,7 +477,7 @@ class WindowsScheduleManager:
                 folder_path = folder.Path
                 folder_name = folder_path.strip("\\")
                 folder_name_lower = folder_name.lower()
-                if folder_name == self.SCHEDULE_ROOT_PATH.strip("\\") or folder_name_lower.startswith("ok-"):
+                if folder_name == self.SCHEDULE_ROOT_PATH.strip("\\") or folder_name_lower.startswith("gp-"):
                     root_paths.append(folder_path)
         except Exception as e:
             logger.debug(f"Failed to list schedule folders via COM: {e}")
@@ -806,7 +806,7 @@ class WindowsScheduleManager:
     def _should_include_task_path(self, task_path: str) -> bool:
         normalized_path = (task_path or "").lstrip("\\")
         root_name = normalized_path.split("\\", 1)[0]
-        return self._is_own_task_path(task_path) or root_name.lower().startswith("ok-")
+        return self._is_own_task_path(task_path) or root_name.lower().startswith("gp-")
 
     def _is_read_only_task(self, task_name: str) -> bool:
         cached = self.cache.get(task_name)
@@ -985,7 +985,7 @@ class WindowsScheduleManager:
             # 获取根文件夹
             root_folder = self.SCHEDULE_SERVICE.GetFolder("\\")
 
-            # 确保 ok-ef 文件夹存在
+            # 确保计划任务根文件夹存在
             try:
                 self.SCHEDULE_SERVICE.GetFolder(self.SCHEDULE_ROOT_PATH)
             except:
@@ -1039,7 +1039,7 @@ class WindowsScheduleManager:
                         mode="w",
                         encoding="utf-16",
                         suffix=".xml",
-                        prefix="ok_task_",
+                        prefix="gp_task_",
                         delete=False,
                 ) as f:
                     f.write(xml_config)

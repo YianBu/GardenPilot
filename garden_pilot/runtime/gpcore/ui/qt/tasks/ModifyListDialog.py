@@ -23,7 +23,7 @@ class ModifyListDialog(Dialog):
         picking = options_available is not None
         super().__init__(parent, "", width=860 if picking else 520)
         self.title_label.setText(self.tr("Edit List"))
-        self.ok_button.setText(self.tr("Confirm"))
+        self.confirm_button.setText(self.tr("Confirm"))
         self.original_items = list(items)
         self.options_available = list(options_available) if picking else None
         self.allow_duplication = allow_duplication
@@ -200,8 +200,8 @@ class AddTextMessageBox(Dialog):
         self.add_text_edit = QLineEdit(self.panel)
         self.add_text_edit.setClearButtonEnabled(True)
         self.body.addWidget(self.add_text_edit)
-        self.ok_button.setEnabled(False)
-        self.add_text_edit.textChanged.connect(lambda text: self.ok_button.setEnabled(bool(text and text.strip())))
+        self.confirm_button.setEnabled(False)
+        self.add_text_edit.textChanged.connect(lambda text: self.confirm_button.setEnabled(bool(text and text.strip())))
 
     def open(self):
         super().open()

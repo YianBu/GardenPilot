@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .plans import Plan, normalize_plan_keys, split_plan_lanes, task_lane
+from .ui_icons import IconBadge, spec_icon
 from .ui_theme import (
     ACCENT,
     NEUTRAL,
@@ -583,10 +584,13 @@ class ModuleChip(QFrame):
         number = QLabel(f"{index + 1:02d}")
         number.setObjectName("moduleIndex")
         number.setProperty("taskEnabled", self.task_enabled)
+        badge = IconBadge(spec_icon(key), 22)
+        badge.setEnabled(self.task_enabled)
         name = QLabel(label)
         name.setObjectName("moduleName")
         name.setProperty("taskEnabled", self.task_enabled)
         layout.addWidget(number)
+        layout.addWidget(badge)
         layout.addWidget(name, 1)
         self.state_label = QLabel("已停用")
         self.state_label.setObjectName("moduleState")

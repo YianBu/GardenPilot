@@ -118,7 +118,7 @@ def icon_file(name: str, color, stroke_width: float = 1.75) -> str:
 
     markup = svg_markup(name, color, stroke_width)
     digest = hashlib.sha1(markup.encode()).hexdigest()[:12]
-    folder = Path(tempfile.gettempdir()) / "ok-kit-icons"
+    folder = Path(tempfile.gettempdir()) / "gp-kit-icons"
     path = folder / f"{name}-{digest}.svg"
     if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)

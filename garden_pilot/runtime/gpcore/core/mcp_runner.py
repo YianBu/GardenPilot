@@ -296,7 +296,7 @@ class McpTaskRunner:
 
     def _execute(self, run_id, path, source):
         directory = Path(self._runs[run_id]['record']['artifact_directory'])
-        module_name = f'_ok_mcp_task_{run_id}'
+        module_name = f'_gp_mcp_task_{run_id}'
         # Keep sibling imports available through run() and on_destroy(), too.
         added_path = str(path.parent) not in sys.path
         if added_path:

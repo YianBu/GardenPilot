@@ -86,7 +86,7 @@ class _PrefixAdapter(logging.LoggerAdapter):
 
 
 def get_std_logger(name: str) -> logging.LoggerAdapter:
-    """Return a standard-library logger writing to ok's handlers.
+    """Return a standard-library logger writing to gpcore's handlers.
 
     Unlike :class:`Logger`, it accepts printf-style arguments
     (``log.info("%s", value)``), which third-party libraries such as pyappify use.

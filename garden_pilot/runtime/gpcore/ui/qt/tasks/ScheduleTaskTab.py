@@ -345,7 +345,7 @@ class CreateScheduleTaskDialog(Dialog):
     def __init__(self, parent=None):
         super().__init__(parent, _dialog_tr("Create Schedule Task"),
                          _dialog_tr("Windows runs the app with this task at the chosen time, even when it is closed."),
-                         ok_text=_dialog_tr("Create"), cancel_text=_dialog_tr("Cancel"), width=600)
+                         confirm_text=_dialog_tr("Create"), cancel_text=_dialog_tr("Cancel"), width=600)
         self.titleLabel = self.title_label
 
         # 获取所有 onetime_tasks（不筛 visible，未显示在 GUI 的任务也可计划调度）
@@ -368,7 +368,7 @@ class CreateScheduleTaskDialog(Dialog):
 
         # 如果没有可用任务，禁用创建按钮
         if not self.tasks:
-            self.ok_button.setEnabled(False)
+            self.confirm_button.setEnabled(False)
 
     def on_create(self):
         """创建任务"""
@@ -396,7 +396,7 @@ class ModifyScheduleTaskDialog(Dialog):
     # task_name, task_index, trigger_type, timeout_hours, start_hour, start_minute, auto_exit, interval_days, interval_hours
 
     def __init__(self, task_info: ScheduleTaskInfo, parent=None):
-        super().__init__(parent, _dialog_tr("Modify Schedule Task"), ok_text=_dialog_tr("Modify"),
+        super().__init__(parent, _dialog_tr("Modify Schedule Task"), confirm_text=_dialog_tr("Modify"),
                          cancel_text=_dialog_tr("Cancel"), width=600)
         self.titleLabel = self.title_label
         self.task_info = task_info
@@ -811,7 +811,7 @@ class ScheduleTaskTab(QWidget):
         display_name = og.app.tr(task_info.name if task_info else task_name)
         if not confirm(self, self.tr("Delete Task"),
                        self.tr("Are you sure you want to delete task") + f"\n{display_name}?",
-                       ok_text=self.tr("Delete"), danger=True):
+                       confirm_text=self.tr("Delete"), danger=True):
             return
         try:
             if self.schedule_manager.delete_task(task_name):

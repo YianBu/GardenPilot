@@ -67,7 +67,7 @@ def start_task(task, parent: QWidget) -> None:
         task.unpause()
         return
     if task.first_run_alert and not task.config.get('_first_run_alert'):
-        dialog = Dialog(parent, _app_tr('Alert'), _app_tr(task.first_run_alert), ok_text=_app_tr('Confirm'),
+        dialog = Dialog(parent, _app_tr('Alert'), _app_tr(task.first_run_alert), confirm_text=_app_tr('Confirm'),
                         cancel_text=_app_tr('Cancel'))
         dialog.message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         accepted = dialog.exec()

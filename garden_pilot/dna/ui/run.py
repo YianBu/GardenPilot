@@ -151,7 +151,7 @@ class DnaDailyRunPage(QWidget):
             sep = QFrame()
             sep.setObjectName("daSep")
             sep.setFixedHeight(1)
-            row = StepRow()
+            row = StepRow(key)
             flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
             self._step_widgets[key] = (sep, row)

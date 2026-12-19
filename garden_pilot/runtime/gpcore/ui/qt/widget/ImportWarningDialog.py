@@ -20,7 +20,7 @@ class ImportWarningDialog(Dialog):
         set_style_property(self.warning_label, "tone", "danger")
         self.check_box = QCheckBox(self.tr('I understand the risks and want to import this script.'), self.panel)
         self.body.addWidget(self.check_box)
-        self.yesButton = self.ok_button
+        self.yesButton = self.confirm_button
         self.cancelButton = self.cancel_button
         self.cancelButton.setText(self.tr('Cancel'))
         self.countdown = 15

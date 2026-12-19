@@ -6,7 +6,6 @@ from gpcore import Box, ConfigOption, Icon
 from gpcore.util.GlobalConfig import create_basic_options
 from src.game_launcher import get_game_launch_arguments
 from src.task.process_feature import process_feature
-from src.task.task_icons import task_icon
 
 _ENGINE_DIR = os.environ.get("GARDENPILOT_ENGINE_DIR") or os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.environ.get("GARDENPILOT_ROOT") or os.path.dirname(
@@ -167,11 +166,6 @@ config = {
     'custom_tasks': False,
     "gui": {
         "type": "qt",
-    },
-    'task_category_icons': {
-        'all': task_icon('category-all'),
-        'onetime': task_icon('category-onetime'),
-        'trigger': task_icon('category-trigger'),
     },
     'task_category_colors': {
         'all': {'light': '#526174', 'dark': '#B5BECF'},

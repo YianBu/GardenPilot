@@ -205,7 +205,7 @@ class TaskManager:
             if source and any(Path(source).resolve().is_relative_to(Path(entry['folder']).resolve())
                               for entry in plugin_entries.values()):
                 originals[name] = module
-            elif any(name == '_ok_plugin_' + hashlib.sha256(str(Path(entry['folder']).resolve()).encode()).hexdigest()[:16]
+            elif any(name == '_gp_plugin_' + hashlib.sha256(str(Path(entry['folder']).resolve()).encode()).hexdigest()[:16]
                      for entry in plugin_entries.values()):
                 originals[name] = module
         before_names = set(sys.modules)

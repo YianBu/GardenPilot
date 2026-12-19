@@ -47,10 +47,6 @@
             <translation>Downgrade success {from_version} -&gt; {to_version}</translation>
         </message>
         <message>
-            <source>ok-py Automation Tool</source>
-            <translation>ok-py Automation Tool</translation>
-        </message>
-        <message>
             <source>Wuthering Waves</source>
             <translation>Wuthering Waves</translation>
         </message>
@@ -3187,8 +3183,8 @@ Critical: sound even in silent mode</translation>
             <translation>Select Script File</translation>
         </message>
         <message>
-            <source>OKScript Files (*.okscript);;All Files (*)</source>
-            <translation>OKScript Files (*.okscript);;All Files (*)</translation>
+            <source>GardenPilot Script Files (*.gpscript);;All Files (*)</source>
+            <translation>GardenPilot Script Files (*.gpscript);;All Files (*)</translation>
         </message>
         <message>
             <source>Import failed</source>

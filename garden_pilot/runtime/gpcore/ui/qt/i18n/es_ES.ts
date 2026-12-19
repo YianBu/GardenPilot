@@ -47,10 +47,6 @@
             <translation>Reversión correcta {from_version} -&gt; {to_version}</translation>
         </message>
         <message>
-            <source>ok-py Automation Tool</source>
-            <translation>Herramienta de automatización ok-py</translation>
-        </message>
-        <message>
             <source>Wuthering Waves</source>
             <translation>Wuthering Waves</translation>
         </message>
@@ -3185,8 +3181,8 @@ Crítica: sonar incluso en modo silencio</translation>
             <translation>Seleccionar archivo de script</translation>
         </message>
         <message>
-            <source>OKScript Files (*.okscript);;All Files (*)</source>
-            <translation>Archivos OKScript (*.okscript);;Todos los archivos (*)</translation>
+            <source>GardenPilot Script Files (*.gpscript);;All Files (*)</source>
+            <translation>Archivos de script de GardenPilot (*.gpscript);;Todos los archivos (*)</translation>
         </message>
         <message>
             <source>Import failed</source>

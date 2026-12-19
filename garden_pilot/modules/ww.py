@@ -9,6 +9,7 @@ from .base import RunContext
 
 DAILY_TASK = TaskSpec(
     key="daily",
+    icon="routine",
     name="每日任务（完整流程）",
     description="自动完成登录、月卡、体力副本、日常奖励与邮件领取。",
     badge="日常",
@@ -19,6 +20,7 @@ DAILY_TASK = TaskSpec(
 
 GARDEN_TASK = TaskSpec(
     key="garden",
+    icon="arch",
     name="鸣潮-周常乐园",
     description="自动完成周常乐园并领取每周积分奖励。",
     badge="周常",

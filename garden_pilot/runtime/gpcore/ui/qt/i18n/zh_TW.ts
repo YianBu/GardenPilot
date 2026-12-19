@@ -47,10 +47,6 @@
             <translation>降級成功 {from_version} -&gt; {to_version}</translation>
         </message>
         <message>
-            <source>ok-py Automation Tool</source>
-            <translation>ok-py按鍵精靈</translation>
-        </message>
-        <message>
             <source>Wuthering Waves</source>
             <translation>鳴潮</translation>
         </message>
@@ -3181,8 +3177,8 @@ Critical: sound even in silent mode</source>
             <translation>選擇腳本檔案</translation>
         </message>
         <message>
-            <source>OKScript Files (*.okscript);;All Files (*)</source>
-            <translation>OKScript 檔案 (*.okscript);;所有檔案 (*)</translation>
+            <source>GardenPilot Script Files (*.gpscript);;All Files (*)</source>
+            <translation>GardenPilot 指令碼檔案 (*.gpscript);;所有檔案 (*)</translation>
         </message>
         <message>
             <source>Import failed</source>

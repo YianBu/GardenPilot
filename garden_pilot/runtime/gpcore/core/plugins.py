@@ -14,7 +14,11 @@ from urllib.parse import urlparse
 from gpcore.core.script_packager import MAX_ARCHIVE_SIZE, inspect_script_archive
 from gpcore.util.version import compare_versions
 
-PLUGIN_SOURCE_FILE = '.ok-plugin-source.json'
+PLUGIN_SOURCE_FILE = '.gp-plugin-source.json'
+# Publish and recognize the new archive suffix, while accepting the former
+# suffix so third-party plugin releases published earlier keep working.
+ARCHIVE_SUFFIX = '.gpscript'
+LEGACY_ARCHIVE_SUFFIXES = ('.okscript',)
 
 
 def _requests():
@@ -26,7 +30,7 @@ def _requests():
 def import_plugin_class(folder, entry):
     """Isolate declared entry modules while allowing package-relative imports."""
     folder = str(Path(folder).resolve())
-    namespace = '_ok_plugin_' + hashlib.sha256(folder.encode()).hexdigest()[:16]
+    namespace = '_gp_plugin_' + hashlib.sha256(folder.encode()).hexdigest()[:16]
     if namespace not in sys.modules:
         package = types.ModuleType(namespace)
         package.__path__ = [folder]
@@ -37,7 +41,7 @@ def import_plugin_class(folder, entry):
 
 def forget_plugin_modules(folder):
     folder = Path(folder).resolve()
-    namespace = '_ok_plugin_' + hashlib.sha256(str(folder).encode()).hexdigest()[:16]
+    namespace = '_gp_plugin_' + hashlib.sha256(str(folder).encode()).hexdigest()[:16]
     for name, module in tuple(sys.modules.items()):
         source = getattr(module, '__file__', None)
         if (name == namespace or name.startswith(namespace + '.')
@@ -82,7 +86,7 @@ def github_release_assets(repository, session=None):
         assets = []
         for asset in release.get('assets', []):
             filename = asset.get('name', '')
-            if not filename.lower().endswith(('.okscript', '.zip')):
+            if not filename.lower().endswith((ARCHIVE_SUFFIX, '.zip', *LEGACY_ARCHIVE_SUFFIXES)):
                 continue
             if asset.get('size', 0) > MAX_ARCHIVE_SIZE:
                 continue
@@ -93,10 +97,10 @@ def github_release_assets(repository, session=None):
                 'repository': f'{owner}/{name}',
             })
         if assets:
-            assets.sort(key=lambda asset: (not asset['name'].lower().endswith('.okscript'), asset['name']))
+            assets.sort(key=lambda asset: (not asset['name'].lower().endswith((ARCHIVE_SUFFIX, *LEGACY_ARCHIVE_SUFFIXES)), asset['name']))
             candidates.append((bool(release.get('prerelease')), assets))
     if not candidates:
-        raise ValueError('No .zip or .okscript release assets found in this repository')
+        raise ValueError('No .zip or .gpscript release assets found in this repository')
     return next((assets for prerelease, assets in candidates if not prerelease), candidates[0][1])
 
 
@@ -166,7 +170,7 @@ def download_plugin(asset, session=None):
     parsed = urlparse(url)
     if parsed.scheme != 'https' or parsed.netloc.lower() != 'github.com':
         raise ValueError('Invalid GitHub release download URL')
-    temporary = tempfile.TemporaryDirectory(prefix='ok-plugin-')
+    temporary = tempfile.TemporaryDirectory(prefix='gp-plugin-')
     path = Path(temporary.name) / ('plugin' + Path(asset['name']).suffix.lower())
     try:
         with client.get(url, stream=True, timeout=(10, 30)) as response:

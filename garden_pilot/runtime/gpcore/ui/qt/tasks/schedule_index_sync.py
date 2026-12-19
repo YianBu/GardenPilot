@@ -15,7 +15,7 @@ GardenPilot 的 Windows 计划任务通过 `-t N`（1-based 索引）定位 onet
 ``src.tasks.onetime.DailyTask``，对排序免疫）：
 
 1. 读取 schedule_tasks_cache.json；
-2. 只处理本应用（如 ``\\ok-ef\\``）下的任务，其它 ok-* 应用的只读任务不动；
+2. 只处理本应用（如 ``\\GardenPilot\\``）下的任务，其它 gp-* 应用的只读任务不动；
 3. 解析缓存任务当前的 -t 目标（数字索引 / 历史任务名 / 模块路径.类名），
    以缓存任务名（创建时选择的任务名，不随排序变化）或已缓存的稳定标识为权威身份，
    在当前 ``onetime_tasks`` 中定位目标任务；
@@ -102,7 +102,7 @@ def _load_cache_data(cache_file: Path) -> Optional[dict]:
 
 
 def _schedule_root_path() -> str:
-    """返回本应用的 Windows 计划任务根路径（如 \\ok-ef），测试可 monkeypatch。"""
+    """返回本应用的 Windows 计划任务根路径（如 \\GardenPilot），测试可 monkeypatch。"""
     try:
         from gpcore import og
 
@@ -233,7 +233,7 @@ def _register_task_xml_via_schtasks(path: str, new_xml: str) -> bool:
     try:
         # UTF-16 LE with BOM（Windows 任务计划要求）
         with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-16", suffix=".xml", prefix="ok_task_sync_", delete=False) as f:
+                mode="w", encoding="utf-16", suffix=".xml", prefix="gp_task_sync_", delete=False) as f:
             f.write(new_xml)
             xml_file = Path(f.name)
 
@@ -361,7 +361,7 @@ def _collect_corrections(
     for task_key, item in data.items():
         if not isinstance(item, dict):
             continue
-        # 只处理本应用（如 ok-ef）下的任务，其它 ok-* 应用只读任务不动
+        # 只处理本应用（如 GardenPilot）下的任务，其它 gp-* 应用只读任务不动
         if not _is_own_task_path(str(item.get("path") or task_key), root_path):
             continue
         old_target = _extract_task_target(item)
@@ -446,7 +446,7 @@ def _apply_metadata_updates(metadata_updates) -> int:
 def _rewrite_current_process_argv(argv_target_map: Dict[str, str]):
     """改写本次进程的 -t 目标，使本次启动也使用新目标（稳定标识）。
 
-    同时改写 sys.argv，并把 ``og.core.args['task']``（在 OK.__init__ 已解析）同步为
+    同时改写 sys.argv，并把 ``og.core.args['task']``（在 GPCore.__init__ 已解析）同步为
     新目标，否则 start_runtime 读取到的仍是旧目标。
     """
     if not argv_target_map:
@@ -466,13 +466,13 @@ def _rewrite_current_process_argv(argv_target_map: Dict[str, str]):
     try:
         from gpcore import og
 
-        ok_obj = getattr(og, "core", None)
-        if ok_obj is not None and isinstance(getattr(ok_obj, "args", None), dict):
-            current_task = ok_obj.args.get("task")
+        core_obj = getattr(og, "core", None)
+        if core_obj is not None and isinstance(getattr(core_obj, "args", None), dict):
+            current_task = core_obj.args.get("task")
             if current_task is not None:
                 new_index = argv_target_map.get(str(current_task))
                 if new_index:
-                    ok_obj.args["task"] = new_index
+                    core_obj.args["task"] = new_index
                     logger.info(
                         f"schedule index sync: rewrote og.core.args['task'] "
                         f"{current_task} -> {new_index}"

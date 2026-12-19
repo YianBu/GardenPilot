@@ -2,7 +2,7 @@
 
 Shared by the Run Code and Debug tabs and by agent tools. Work goes through
 ``TaskExecutor.submit()``, so it gets the same frame, pause and cancel handling
-as a real task and never runs on the GUI thread. ``print()`` output and ``ok``
+as a real task and never runs on the GUI thread. ``print()`` output and ``gpcore``
 log records are captured from the executor thread only, so other threads keep
 writing to the console as usual.
 """
@@ -85,7 +85,7 @@ class _ThreadLogHandler(logging.Handler):
 
 @contextmanager
 def capture_output(sink):
-    """Send the calling thread's print() output and ``ok`` log records to ``sink``."""
+    """Send the calling thread's print() output and ``gpcore`` log records to ``sink``."""
     thread_id = threading.get_ident()
     streams = []
     with _capture_lock:
@@ -97,12 +97,12 @@ def capture_output(sink):
             stream.sinks[thread_id] = sink
             streams.append((name, stream))
     handler = _ThreadLogHandler(thread_id, sink)
-    ok_logger = logging.getLogger('ok')
-    ok_logger.addHandler(handler)
+    gp_logger = logging.getLogger('gpcore')
+    gp_logger.addHandler(handler)
     try:
         yield
     finally:
-        ok_logger.removeHandler(handler)
+        gp_logger.removeHandler(handler)
         with _capture_lock:
             for name, stream in streams:
                 stream.sinks.pop(thread_id, None)

@@ -7,7 +7,6 @@ import numpy as np
 
 from gpcore import BaseTask
 
-from src.task.task_icons import task_icon
 
 
 DATE = re.compile(r"(0[1-9]|1[0-2])[/／](0[1-9]|[12]\d|3[01])(?:周[一二三四五六日])?")
@@ -52,7 +51,6 @@ class GalGameTask(BaseTask):
         self.name = "3.8 GalGame"
         self.description = "从「第二索拉：未名之梦」活动页开始，推进学期并领取可用活动奖励。仅支持简体中文。"
         self.group_name = "Daily Activities"
-        self.group_icon = task_icon("category-daily")
         self.supported_languages = ["zh_CN"]
 
     def _read(self):

@@ -47,10 +47,6 @@
             <translation>ダウングレード成功 {from_version} -&gt; {to_version}</translation>
         </message>
         <message>
-            <source>ok-py Automation Tool</source>
-            <translation>ok-py 自動化ツール</translation>
-        </message>
-        <message>
             <source>Wuthering Waves</source>
             <translation>鳴潮</translation>
         </message>
@@ -3181,8 +3177,8 @@ Critical: sound even in silent mode</source>
             <translation>スクリプトファイルを選択</translation>
         </message>
         <message>
-            <source>OKScript Files (*.okscript);;All Files (*)</source>
-            <translation>OKScriptファイル (*.okscript);;すべてのファイル (*)</translation>
+            <source>GardenPilot Script Files (*.gpscript);;All Files (*)</source>
+            <translation>GardenPilotスクリプトファイル (*.gpscript);;すべてのファイル (*)</translation>
         </message>
         <message>
             <source>Import failed</source>

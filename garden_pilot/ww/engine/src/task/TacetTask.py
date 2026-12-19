@@ -3,7 +3,6 @@ from gpcore.task.exceptions import WaitFailedException
 from src.task.BaseCombatTask import BaseCombatTask, CharRevivedException
 from src.task.BaseWWTask import RECHALLENGE_TEXT
 from src.task.WWOneTimeTask import WWOneTimeTask
-from src.task.task_icons import task_icon
 
 logger = Logger.get_logger(__name__)
 
@@ -14,9 +13,7 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
         super().__init__(*args, **kwargs)
         self.description = "自动刷取凝素领域，直到结晶波片用尽。"
         self.name = "凝素领域"
-        self.icon = task_icon('tacet')
         self.group_name = 'Daily Activities'
-        self.group_icon = task_icon('category-daily')
         self.support_schedule_task = True
         default_config = {
             'Which Tacet Suppression to Farm': 1,  # starts with 1

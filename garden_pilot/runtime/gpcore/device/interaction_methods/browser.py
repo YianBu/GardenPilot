@@ -211,7 +211,7 @@ class BrowserInteraction(BaseInteraction):
         this never activates or raises it.
         """
         try:
-            from ok import og
+            from gpcore import og
             if og.executor is None or og.executor.current_task is None:
                 return
         except Exception:

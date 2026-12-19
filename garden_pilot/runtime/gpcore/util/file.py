@@ -146,7 +146,7 @@ def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
     # Get the absolute path of the current script
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    if 'site-packages' in base_dir:  # if ok is installed by pip
+    if 'site-packages' in base_dir:  # if installed as a pip package
         return relative_path
     # Move up one directory level
     base_dir = os.path.dirname(base_dir)

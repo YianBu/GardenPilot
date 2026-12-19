@@ -7,7 +7,6 @@ from gpcore import CannotFindException, TaskDisabledException, WaitFailedExcepti
 from src.task.BaseCombatTask import NotInCombatException
 from src.task.DomainTask import DomainTask
 from src.task.TacetTask import TacetTask
-from src.task.task_icons import task_icon
 
 
 def compact_text(text):
@@ -90,9 +89,7 @@ class CultivationTask(DomainTask):
         self.description = ('Farm the selected Guidebook cultivation target: Ascension and Skill Materials first, '
                             'then the echo set Tacet Suppression with the remaining Waveplates. '
                             'Simplified Chinese, 16:9.')
-        self.icon = task_icon('forgery')
         self.group_name = 'Daily Activities'
-        self.group_icon = task_icon('category-daily')
         self.supported_languages = ['zh_CN']
         self.default_config = {
             'Ascension Materials': True,
