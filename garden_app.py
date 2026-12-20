@@ -99,6 +99,7 @@ from garden_pilot.ui_common import (
     is_admin,
     repolish as _repolish,
 )
+from garden_pilot.ui_rail import RailGardenArt
 from garden_pilot.ww import save_settings as save_daily_settings
 from garden_pilot.ww.runtime import WwEngineController, launch_ww_engine
 from garden_pilot.ww.ui import WwPage
@@ -938,8 +939,13 @@ class GardenWindow(QMainWindow):
         rail = QFrame()
         rail.setObjectName("rail")
         rail.setFixedWidth(212)
-        rail_layout = QVBoxLayout(rail)
-        rail_layout.setContentsMargins(16, 20, 16, 18)
+        rail_outer = QVBoxLayout(rail)
+        rail_outer.setContentsMargins(0, 0, 0, 0)
+        rail_outer.setSpacing(0)
+        rail_top = QWidget()
+        rail_top.setObjectName("railTop")
+        rail_layout = QVBoxLayout(rail_top)
+        rail_layout.setContentsMargins(16, 20, 16, 0)
         rail_layout.setSpacing(6)
 
         brand_row = QHBoxLayout()
@@ -990,6 +996,10 @@ class GardenWindow(QMainWindow):
         self.nav_group.idClicked.connect(self.show_page)
 
         rail_layout.addStretch(1)
+        # 底部装饰铺满整个侧栏宽度并贴底，和纸色侧栏连成一体。
+        rail_outer.addWidget(rail_top, 1)
+        self.rail_art = RailGardenArt()
+        rail_outer.addWidget(self.rail_art)
         shell.addWidget(rail)
 
         content = QWidget()
@@ -1089,12 +1099,6 @@ class GardenWindow(QMainWindow):
         layout.setSpacing(12)
 
         bar = QHBoxLayout()
-        self.schedule_hint = QLabel(
-            "计划按启动时间执行；程序退出时会自动唤醒到托盘。"
-        )
-        self.schedule_hint.setObjectName("hint")
-        bar.addWidget(self.schedule_hint)
-        bar.addStretch(1)
         self.new_plan_button = QPushButton("+ 新建计划")
         self.new_plan_button.setObjectName("start")
         self.new_plan_button.clicked.connect(self.create_schedule)
@@ -1110,6 +1114,13 @@ class GardenWindow(QMainWindow):
         self.stop_all_button.setEnabled(False)
         self.stop_all_button.clicked.connect(self.stop_all)
         bar.addWidget(self.stop_all_button)
+        # 仅在读取计划失败时显示错误，正常状态不占位。
+        self.schedule_hint = QLabel("")
+        self.schedule_hint.setObjectName("hint")
+        self.schedule_hint.setWordWrap(True)
+        self.schedule_hint.hide()
+        bar.addWidget(self.schedule_hint)
+        bar.addStretch(1)
         layout.addLayout(bar)
 
         self.harvest_card = HarvestCard()
@@ -1252,7 +1263,7 @@ class GardenWindow(QMainWindow):
         elif key == "settings":
             self.page_title.setText("设置")
             self.page_subtitle.setText(
-                "配置全局快捷键、后台与启动、Server酱通知和运行环境。"
+                "按功能分为快捷键、后台与启动、通知、运行维护四个分段。"
             )
 
     def _nav_index(self, label: str) -> int:
@@ -2012,11 +2023,22 @@ class GardenWindow(QMainWindow):
         self._apply_hotkey_settings(self.hotkey_settings, notify=True)
 
     def _apply_hotkey_settings_from_ui(self, values: dict) -> None:
+        source = self.settings_page.apply_source
+        if source == "background":
+            self._apply_background_settings_from_ui(values, source)
+        elif source == "notifications":
+            self._apply_notification_settings_from_ui(values, source)
+        else:
+            self._apply_hotkeys_from_ui(values, source)
+
+    def _apply_hotkeys_from_ui(self, values: dict, source: str) -> None:
         try:
             toggle_spec = parse_hotkey(str(values.get("toggle", "")))
             stop_spec = parse_hotkey(str(values.get("stop", "")))
         except ValueError as exc:
-            self.settings_page.set_status("快捷键格式有误：" + str(exc), error=True)
+            self.settings_page.set_status(
+                "快捷键格式有误：" + str(exc), error=True, source=source
+            )
             return
         if (
             toggle_spec is not None
@@ -2024,7 +2046,9 @@ class GardenWindow(QMainWindow):
             and (toggle_spec.modifiers, toggle_spec.vk) == (stop_spec.modifiers, stop_spec.vk)
         ):
             self.settings_page.set_status(
-                "「启动 / 停止」和「仅停止」不能使用同一个快捷键。", error=True
+                "「启动 / 停止」和「仅停止」不能使用同一个快捷键。",
+                error=True,
+                source=source,
             )
             return
         settings = HotkeySettings(
@@ -2033,42 +2057,73 @@ class GardenWindow(QMainWindow):
             stop=stop_spec.text if stop_spec is not None else "",
         )
         try:
-            serverchan_settings = self._serverchan_from_values(values)
-            if serverchan_settings.enabled or serverchan_settings.api_url:
-                validate_serverchan_url(serverchan_settings.api_url)
-        except ValueError as exc:
-            self.settings_page.set_status("Server酱设置有误：" + str(exc), error=True)
-            return
-        try:
-            save_serverchan_settings(serverchan_settings)
-        except OSError as exc:
-            self.settings_page.set_status("保存 Server酱设置失败：" + str(exc), error=True)
-            return
-        self.serverchan_settings = serverchan_settings
-        try:
             save_hotkey_settings(settings)
         except OSError as exc:
-            self.settings_page.set_status("保存失败：" + str(exc), error=True)
+            self.settings_page.set_status(
+                "保存快捷键设置失败：" + str(exc), error=True, source=source
+            )
             return
         self.hotkey_settings = settings
-        app_ok, app_message = self._apply_app_settings(
+        hotkey_message, hotkey_error = self._apply_hotkey_settings(settings)
+        if hotkey_error:
+            self.settings_page.set_status(hotkey_message, error=True, source=source)
+        else:
+            self.settings_page.set_status("已保存快捷键设置。", source=source)
+
+    def _apply_background_settings_from_ui(self, values: dict, source: str) -> None:
+        # 通知开关属于「通知」分段，这里保留已保存的值，不顺手改动。
+        ok, message = self._apply_app_settings(
             AppSettings(
                 close_action=str(values.get("close_action", "ask")),
                 autostart_enabled=bool(values.get("autostart_enabled", False)),
                 background_schedule=bool(values.get("background_schedule", True)),
                 catch_up_minutes=int(values.get("catch_up_minutes", 10)),
-                notify_on_finish=bool(values.get("notify_on_finish", True)),
+                notify_on_finish=bool(self.app_settings.notify_on_finish),
                 daily_reset_hour=int(values.get("daily_reset_hour", 5)),
             )
         )
-        hotkey_message, hotkey_error = self._apply_hotkey_settings(settings)
-        if app_ok:
-            if hotkey_error:
-                self.settings_page.set_status(hotkey_message, error=True)
-            else:
-                self.settings_page.set_status("已保存：快捷键、后台设置与 Server酱通知。")
+        if ok:
+            self.settings_page.set_status("已保存后台与启动设置。", source=source)
         else:
-            self.settings_page.set_status(app_message, error=True)
+            self.settings_page.set_status(message, error=True, source=source)
+
+    def _apply_notification_settings_from_ui(self, values: dict, source: str) -> None:
+        try:
+            serverchan_settings = self._serverchan_from_values(values)
+            if serverchan_settings.enabled or serverchan_settings.api_url:
+                validate_serverchan_url(serverchan_settings.api_url)
+        except ValueError as exc:
+            self.settings_page.set_status(
+                "Server酱设置有误：" + str(exc), error=True, source=source
+            )
+            return
+        try:
+            save_serverchan_settings(serverchan_settings)
+        except OSError as exc:
+            self.settings_page.set_status(
+                "保存 Server酱设置失败：" + str(exc), error=True, source=source
+            )
+            return
+        self.serverchan_settings = serverchan_settings
+        # 托盘通知属于 AppSettings，只更新 notify_on_finish，不动后台与启动字段。
+        current = self.app_settings
+        updated = AppSettings(
+            close_action=current.close_action,
+            autostart_enabled=current.autostart_enabled,
+            background_schedule=current.background_schedule,
+            catch_up_minutes=current.catch_up_minutes,
+            notify_on_finish=bool(values.get("notify_on_finish", True)),
+            daily_reset_hour=current.daily_reset_hour,
+        )
+        try:
+            save_app_settings(updated)
+        except OSError as exc:
+            self.settings_page.set_status(
+                "保存通知设置失败：" + str(exc), error=True, source=source
+            )
+            return
+        self.app_settings = updated
+        self.settings_page.set_status("已保存通知设置。", source=source)
 
     @staticmethod
     def _serverchan_from_values(values: dict) -> ServerChanSettings:
@@ -5346,12 +5401,10 @@ class GardenWindow(QMainWindow):
         self._refresh_harvest()
         if error_text:
             self.schedule_hint.setText(error_text)
-        elif not plans:
-            self.schedule_hint.setText(
-                "暂无启动时间。点击右上角「新建计划」。"
-            )
+            self.schedule_hint.show()
         else:
-            self.schedule_hint.setText(f"共 {len(plans)} 个计划。")
+            self.schedule_hint.clear()
+            self.schedule_hint.hide()
         self._refresh_run_indicators()
 
     @staticmethod
