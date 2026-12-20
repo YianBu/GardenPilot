@@ -2489,7 +2489,102 @@ def check_gui_pages() -> None:
     widgets = []
     try:
         settings_page = SettingsPage(HotkeySettings())
+        assert [button.text() for button in settings_page.tab_buttons] == [
+            "快捷键",
+            "后台与启动",
+            "通知",
+            "运行维护",
+        ]
+        settings_page.show_tab(2)
+        assert (
+            settings_page.current_index() == 2
+            and settings_page.tab_buttons[2].isChecked()
+            and not settings_page.tab_buttons[0].isChecked()
+        )
+        settings_page.show_tab(0)
         assert settings_page.values()["toggle"] == HotkeySettings().toggle
+        apply_sources = []
+        settings_page.apply_requested.connect(
+            lambda _values: apply_sources.append(settings_page.apply_source)
+        )
+        settings_page.background_save_button.click()
+        settings_page.serverchan_save_button.click()
+        settings_page.apply_button.click()
+        assert apply_sources == ["background", "notifications", "hotkeys"]
+        settings_page.hotkey_panel.set_status("快捷键已保存")
+        settings_page.set_status("通知已保存", source="notifications")
+        settings_page.set_status("后台已保存", source="background")
+        assert settings_page.status_label.text() == "快捷键已保存"
+        assert settings_page.serverchan_status_label.text() == "通知已保存"
+        assert settings_page.background_status_label.text() == "后台已保存"
+
+        # 每个分段只保存自己的配置：后台不动通知开关，通知不动后台字段，快捷键不碰其余两类。
+        from garden_pilot.app_settings import AppSettings as _AppSettings
+        from garden_pilot.notifications import ServerChanSettings as _ServerChanSettings
+
+        save_calls = {"hotkey": [], "serverchan": [], "app": [], "apply": []}
+        saved_functions = (
+            garden_app.save_hotkey_settings,
+            garden_app.save_serverchan_settings,
+            garden_app.save_app_settings,
+        )
+        garden_app.save_hotkey_settings = lambda s: save_calls["hotkey"].append(s)
+        garden_app.save_serverchan_settings = lambda s: save_calls["serverchan"].append(s)
+        garden_app.save_app_settings = lambda s: save_calls["app"].append(s)
+        try:
+            class _SettingsOwner:
+                pass
+
+            for _name in (
+                "_apply_hotkey_settings_from_ui",
+                "_apply_hotkeys_from_ui",
+                "_apply_background_settings_from_ui",
+                "_apply_notification_settings_from_ui",
+                "_serverchan_from_values",
+            ):
+                setattr(_SettingsOwner, _name, _GardenWindow.__dict__[_name])
+            owner = _SettingsOwner()
+            owner.settings_page = settings_page
+            owner.hotkey_settings = HotkeySettings()
+            owner.app_settings = _AppSettings(close_action="tray", notify_on_finish=True)
+            owner.serverchan_settings = _ServerChanSettings()
+            owner._apply_hotkey_settings = lambda s: (
+                save_calls["apply"].append(s) or ("已启用", False)
+            )
+            owner._apply_app_settings = lambda s: (
+                save_calls["app"].append(s) or (True, "后台设置已保存。")
+            )
+            values = dict(settings_page.values())
+            values["notify_on_finish"] = False
+            values["close_action"] = "exit"
+            settings_page._apply_source = "background"
+            owner._apply_hotkey_settings_from_ui(dict(values))
+            assert save_calls["app"] and not save_calls["hotkey"]
+            assert not save_calls["serverchan"] and not save_calls["apply"]
+            assert save_calls["app"][-1].notify_on_finish is True
+            assert save_calls["app"][-1].close_action == "exit"
+            assert settings_page.background_status_label.text() == "已保存后台与启动设置。"
+            save_calls["app"].clear()
+            settings_page._apply_source = "notifications"
+            owner._apply_hotkey_settings_from_ui(dict(values))
+            assert save_calls["serverchan"] and save_calls["app"]
+            assert not save_calls["hotkey"] and not save_calls["apply"]
+            assert save_calls["app"][-1].close_action == "tray"
+            assert save_calls["app"][-1].notify_on_finish is False
+            assert settings_page.serverchan_status_label.text() == "已保存通知设置。"
+            save_calls["app"].clear()
+            save_calls["serverchan"].clear()
+            settings_page._apply_source = "hotkeys"
+            owner._apply_hotkey_settings_from_ui(dict(values))
+            assert save_calls["hotkey"] and save_calls["apply"]
+            assert not save_calls["serverchan"] and not save_calls["app"]
+            assert settings_page.status_label.text() == "已保存快捷键设置。"
+        finally:
+            (
+                garden_app.save_hotkey_settings,
+                garden_app.save_serverchan_settings,
+                garden_app.save_app_settings,
+            ) = saved_functions
         logs_page = LogsPage()
         logs_page.append("任务", "界面拆分检查")
         assert len(logs_page.entries) == 1
@@ -2512,6 +2607,10 @@ def check_gui_pages() -> None:
         edit = HotkeyEdit()
         edit.set_hotkey("F9")
         assert edit.hotkey() == "F9"
+        from garden_pilot.ui_rail import RailGardenArt
+
+        rail_art = RailGardenArt()
+        assert rail_art.height() == 236
         widgets = [
             settings_page,
             logs_page,
@@ -2521,6 +2620,7 @@ def check_gui_pages() -> None:
             chip,
             link,
             edit,
+            rail_art,
         ]
     finally:
         for widget in widgets:
