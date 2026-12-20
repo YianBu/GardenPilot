@@ -489,11 +489,11 @@ def build_daily_report(day: str | None = None, reset_hour: int = 5) -> Path:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>
-:root{{--bg:#F4F5F7;--card:#FFFFFF;--text:#18181B;--muted:#8B90A0;--line:#E4E6EB;
---good:#15803D;--good-bg:#DCFCE7;--warn:#B45309;--warn-bg:#FEF3C7;--code:#FAFAFB}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#121216;--card:#1B1B1F;--text:#EDEDF2;
---muted:#A6A6B3;--line:#2E2E35;--good:#4ADE80;--good-bg:#14301F;--warn:#FBBF24;
---warn-bg:#33260D;--code:#17171B}}}}
+:root{{--bg:#F4F2EB;--card:#FFFDF8;--text:#1F2A24;--muted:#8A8474;--line:#E3DDCD;
+--good:#1F5C40;--good-bg:#E4F0E1;--warn:#92400E;--warn-bg:#FBF0DA;--code:#FAF7F0}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#121815;--card:#1A241F;--text:#ECF3EE;
+--muted:#9AA89E;--line:#2C3A32;--good:#7FD0A0;--good-bg:#16301F;--warn:#FBBF24;
+--warn-bg:#33260D;--code:#151E19}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);
 font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif}}
 main{{max-width:1180px;margin:0 auto;padding:24px 16px 48px}}
@@ -952,12 +952,12 @@ class RunReportRecorder:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} 运行报告</title>
 <style>
-:root{{--bg:#F4F5F7;--card:#FFFFFF;--text:#18181B;--muted:#8B90A0;--line:#E4E6EB;
---good:#15803D;--good-bg:#DCFCE7;--warn:#B45309;--warn-bg:#FEF3C7;
---bad:#B91C1C;--bad-bg:#FEE2E2;--code:#FAFAFB;--accent:#4F46E5}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#121216;--card:#1B1B1F;--text:#EDEDF2;
---muted:#A6A6B3;--line:#2E2E35;--good:#4ADE80;--good-bg:#14301F;--warn:#FBBF24;
---warn-bg:#33260D;--bad:#F87171;--bad-bg:#3A1C1C;--code:#17171B;--accent:#818CF8}}}}
+:root{{--bg:#F4F2EB;--card:#FFFDF8;--text:#1F2A24;--muted:#8A8474;--line:#E3DDCD;
+--good:#1F5C40;--good-bg:#E4F0E1;--warn:#92400E;--warn-bg:#FBF0DA;
+--bad:#9F1C1C;--bad-bg:#FBEAE8;--code:#FAF7F0;--accent:#2F7D5B}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#121815;--card:#1A241F;--text:#ECF3EE;
+--muted:#9AA89E;--line:#2C3A32;--good:#7FD0A0;--good-bg:#16301F;--warn:#FBBF24;
+--warn-bg:#33260D;--bad:#F87171;--bad-bg:#3A1C1C;--code:#151E19;--accent:#6FC495}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);
 font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif}}
 main{{max-width:1180px;margin:0 auto;padding:24px 16px 48px}}

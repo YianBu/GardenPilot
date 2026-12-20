@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import win32gui
+
 from ..game_paths import find_wuthering_launcher
 from ..window import find_game_window
 from .paths import ENGINE_DIR, LOG_PATH, ROOT, RUNTIME_DIR
@@ -57,18 +59,34 @@ def ensure_window_size(on_log: Callable[[str], None]) -> bool:
 
 
 def _watch_game_window_size(on_log: Callable[[str], None], done: threading.Event) -> None:
-    """引擎冷启动游戏时，等窗口出现后立即调整为 1920x1080。"""
+    """运行期间持续把鸣潮窗口客户区保持在 1920x1080。
+
+    冷启动时游戏会先建一个 1920x1080 的隐藏窗口，切到可见后又会按自身
+    显示设置变成 2560x1440，所以不能调整成功一次就退出。
+    """
     target_width, target_height = WINDOW_SIZE
+    warned = False
     while not done.is_set():
         window = find_game_window("wuthering")
         if window is not None:
             try:
-                current = window.client_rect()
-                if current == (target_width, target_height):
-                    return
-                if window.resize_client(target_width, target_height):
-                    on_log(f"每日任务：鸣潮窗口已调整为 {target_width}x{target_height}")
-                    return
+                if win32gui.IsWindowVisible(window.hwnd):
+                    current = window.client_rect()
+                    if current != (target_width, target_height):
+                        if window.resize_client(target_width, target_height):
+                            on_log(
+                                f"每日任务：鸣潮窗口已调整为 {target_width}x{target_height}"
+                            )
+                            warned = False
+                        else:
+                            if not warned:
+                                on_log(
+                                    f"警告：鸣潮窗口未能调整到 {target_width}x{target_height}，"
+                                    "如果游戏是全屏模式，请先在游戏内改成窗口化。"
+                                )
+                                warned = True
+                            done.wait(1.0)
+                            continue
             except Exception:
                 pass
         done.wait(_WINDOW_WATCH_INTERVAL)
@@ -374,16 +392,17 @@ def run_engine(
                     launcher = None
             if launcher:
                 on_log(f"每日任务：将启动鸣潮（{launcher}）")
-                window_watch = threading.Thread(
-                    target=_watch_game_window_size, args=(on_log, window_done), daemon=True
-                )
-                window_watch.start()
             else:
                 on_log(
                     "每日任务：未找到鸣潮启动器。请确认游戏目录，"
                     "或在 config/game_paths.json 中填写 wuthering 路径。"
                 )
                 return False
+        # 启动时和运行全程都盯着窗口尺寸：游戏登录后可能自行改回 2K。
+        window_watch = threading.Thread(
+            target=_watch_game_window_size, args=(on_log, window_done), daemon=True
+        )
+        window_watch.start()
 
         on_log("每日任务引擎：初始化 OCR、模板和战斗模块…")
         sys.argv = [str(ENGINE_DIR / "garden_app.py")]

@@ -27,7 +27,7 @@ TASK_DEFS = {
     "dna_mijin": (
         "garden_pilot.dna.engine.mijin",
         "AutoMijinTask",
-        "自动迷津",
+        "二重螺旋-迷津",
     ),
 }
 
@@ -52,6 +52,8 @@ def build_config() -> dict:
         ["garden_pilot.dna.engine.daily", "DnaDailyEntryTask"],
         ["garden_pilot.dna.engine.daily", "DnaClientEntryTask"],
         ["garden_pilot.dna.engine.daily", "DnaDailyClaimTask"],
+        ["garden_pilot.dna.engine.daily", "DnaBardPoemClaimTask"],
+        ["garden_pilot.dna.engine.daily", "DnaGuildClaimTask"],
         ["garden_pilot.dna.engine.hedge", "AutoHedge"],
         ["garden_pilot.dna.engine.defence", "Auto65ArtifactTask_Fast"],
         ["garden_pilot.dna.engine.mijin", "DnaMijinWeeklyTask"],
@@ -101,6 +103,9 @@ def build_config() -> dict:
             "resolution": RESOLUTION,
             "channels": ["msedge", "chrome", "chromium"],
             "capture": "wgc",
+            # 独立进程启动 Edge 并经 CDP 接管：手动停止时只断开连接，云游戏窗口保留。
+            "detachable": True,
+            "cdp_port": 19333,
             "fake_pointer_lock": False,
             "fake_keyboard_lock": True,
             "navigation_timeout": 15,

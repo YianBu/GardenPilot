@@ -3,7 +3,8 @@
 步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的阶段名经
 `engine_runner` 的 `on_status` 送到 GardenWindow，再进到本页的 `set_status`：
 starting / running / 每日入口 … / 等待进入大世界 / 已进入大世界 / 每日战斗 … /
-每日领奖 / 周一检查迷津进度；整轮结束后的「已完成 / 运行失败 / 已停止」收尾。
+每日领奖 / 吟游诗集领奖 / 协会领奖 / 周一检查迷津进度；整轮结束后的
+「已完成 / 运行失败 / 已停止」收尾。
 """
 
 from __future__ import annotations
@@ -31,25 +32,29 @@ from ...ui_theme import page_qss
 from .options import DnaDailyOptions
 
 _TONE_COLORS = {
-    "idle": "#C4C4CC",
-    "running": "#4F46E5",
-    "done": "#16A34A",
-    "failed": "#DC2626",
-    "stopped": "#A1A1AA",
+    "idle": "#C9C2B0",
+    "running": "#D97706",
+    "done": "#2F7D5B",
+    "failed": "#9F1C1C",
+    "stopped": "#A8A293",
 }
-_STEP_ORDER = ("launch", "login", "battle", "claim", "mijin")
+_STEP_ORDER = ("launch", "login", "battle", "claim", "bard", "guild", "mijin")
 _STEP_LABELS = {
-    "launch": "启动云游戏并登录",
-    "login": "进入大世界",
-    "battle": "夜航手册 · 战斗 3 轮",
-    "claim": "今日行程领奖",
-    "mijin": "检查每周迷津",
+    "launch": "游戏启动",
+    "login": "大世界",
+    "battle": "夜航手册",
+    "claim": "今日行程",
+    "bard": "吟游诗集",
+    "guild": "协会奖励",
+    "mijin": "迷津",
 }
 _STEP_DETAILS = {
     "launch": "启动云游戏并完成登录",
     "login": "等待登录后进入大世界",
     "battle": "按所选目标（避险 / 扼守）完成 3 轮",
     "claim": "打开今日行程并领取全部奖励",
+    "bard": "返回 ESC 主菜单进入吟游诗集，点击全部领取并关闭奖励弹窗",
+    "guild": "进入协会任务逐个领取每日 / 每周考察奖励，并领取 1500 活跃礼物盒",
     "mijin": "每周一自动检查迷津进度，其余日期跳过",
 }
 
@@ -137,7 +142,7 @@ class DnaDailyRunPage(QWidget):
         flow_title = QLabel("执行流程")
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
-        flow_hint = QLabel("避险 / 扼守二选一；夜航手册 3 轮后结算并领取今日行程，迷津作为每日附加任务。")
+        flow_hint = QLabel("避险 / 扼守二选一；夜航手册 3 轮后结算并依次领取今日行程、吟游诗集与协会奖励，迷津作为每日附加任务。")
         flow_hint.setObjectName("daMuted")
         flow_hint.setWordWrap(True)
         flow_titles.addWidget(flow_hint)
@@ -151,7 +156,7 @@ class DnaDailyRunPage(QWidget):
             sep = QFrame()
             sep.setObjectName("daSep")
             sep.setFixedHeight(1)
-            row = StepRow(key)
+            row = StepRow()
             flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
             self._step_widgets[key] = (sep, row)
@@ -295,7 +300,7 @@ class DnaDailyRunPage(QWidget):
         return f"{label} · 超时 {opts.timeout.value()} 秒 · {opts.mode.currentText()}"
 
     def _plan_steps(self) -> list[str]:
-        steps = ["launch", "login", "battle", "claim"]
+        steps = ["launch", "login", "battle", "claim", "bard", "guild"]
         if self.options.mijin_check.isChecked():
             steps.append("mijin")
         return steps
@@ -447,6 +452,13 @@ class DnaDailyRunPage(QWidget):
             self._advance_to("battle")
             self._live_detail = text
             self._render_flow()
+            return
+        # 「吟游诗集领奖」「协会领奖」也含「领奖」，必须排在通用领奖分支之前
+        if "吟游诗集" in text:
+            self._advance_to("bard")
+            return
+        if "协会" in text:
+            self._advance_to("guild")
             return
         if "每日领奖" in text or "领奖" in text:
             self._advance_to("claim")

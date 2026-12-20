@@ -959,7 +959,7 @@ class NteTeamSlotCard(QFrame):
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_label.setStyleSheet(
             f"QLabel {{ background: {SURFACE_ALT}; border: 1px solid {BORDER}; border-radius: 10px;"
-            " color: #8B90A0; font-size: 11px; }"
+            " color: #8A8474; font-size: 11px; }"
         )
         self.image_label.setText("无画面")
         body.addWidget(self.image_label)

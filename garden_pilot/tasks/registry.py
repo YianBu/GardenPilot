@@ -15,15 +15,9 @@ from .spec import TaskSpec
 DAILY_ENGINE_TASKS: tuple[TaskSpec, ...] = REGISTRY.engine_specs()
 TASK_SPECS: tuple[TaskSpec, ...] = REGISTRY.task_specs()
 
-SCHEDULE_MODULES_DAILY: tuple[tuple[str, str, str], ...] = REGISTRY.schedule_modules("每天")
-SCHEDULE_MODULES_WEEKLY: tuple[tuple[str, str, str], ...] = REGISTRY.schedule_modules("每周")
-
-# Modules that can be added to a schedule sequence; daily and weekly plans
-# deliberately keep separate module lists.
-SCHEDULE_MODULES: tuple[tuple[str, str, str], ...] = (
-    *SCHEDULE_MODULES_DAILY,
-    *SCHEDULE_MODULES_WEEKLY,
-)
+# Modules that can be added to a plan; every plan runs once a day at its
+# configured start time.
+SCHEDULE_MODULES: tuple[tuple[str, str, str], ...] = REGISTRY.schedule_modules()
 
 NTE_DAILY_KEYS = {
     "nte_routine",
@@ -39,10 +33,6 @@ NTE_DAILY_KEYS = {
     "nte_volleyball",
     "nte_volleyball_energy",
 }
-
-
-def schedule_modules_for(repeat: str) -> tuple[tuple[str, str, str], ...]:
-    return REGISTRY.schedule_modules("每周" if repeat == "每周" else "每天")
 
 
 DEFAULT_TASKS: tuple[str, ...] = tuple(

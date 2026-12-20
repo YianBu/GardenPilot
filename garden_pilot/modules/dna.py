@@ -10,7 +10,6 @@ from .base import RunContext
 DNA_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
         key="dna_daily",
-        icon="routine",
         name="二重螺旋每日",
         description=(
             "自动启动云游戏，完成夜航手册 LV80 与避险或扼守 3 轮，"
@@ -24,7 +23,6 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
     ),
     TaskSpec(
         key="dna_mijin",
-        icon="maze",
         name="二重螺旋-迷津",
         description="在云游戏中自动进入迷津，按角色手法战斗、领取时之纺线并循环下一局。",
         badge="活动",
@@ -46,15 +44,9 @@ class DnaModule:
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return DNA_TASKS
 
-    def schedule_modules(self):
+    def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (
-            ("每天", "dna_daily", "二重螺旋每日", "二重螺旋每日：自动完成夜航手册 3 轮与每日领奖。"),
-            (
-                "每周",
-                "dna_mijin",
-                "二重螺旋-迷津",
-                "二重螺旋-迷津：自动进入迷津并按止流角色循环战斗，领取本周行迹奖励。",
-            ),
+            ("dna_daily", "二重螺旋每日", "二重螺旋每日：自动完成夜航手册 3 轮与每日领奖。"),
         )
 
     def build_task(self, key: str, ctx: RunContext):

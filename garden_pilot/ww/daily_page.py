@@ -47,19 +47,19 @@ _CORE_STEPS = ("launch", "login", "monthly", "farm", "reward", "mail", "pass")
 _EXTRA_STEPS = (
     ("garden", "检查每周乐园", "garden_check"),
     ("merge", "融合已弃置声骸", "merge_check"),
-    ("fourc", "传送并刷取 4C 声骸", "fourc_check"),
+    ("fourc", "刷取 4C 声骸", "fourc_check"),
 )
 _STEP_LABELS = {
-    "launch": "启动游戏",
-    "login": "登录并进入大世界",
-    "monthly": "领取月卡",
-    "farm": "刷取体力副本",
-    "reward": "领取每日奖励",
-    "mail": "领取邮件",
-    "pass": "领取先约电台",
-    "garden": "检查每周乐园",
-    "merge": "融合已弃置声骸",
-    "fourc": "传送并刷取 4C 声骸",
+    "launch": "游戏启动",
+    "login": "大世界",
+    "monthly": "月卡",
+    "farm": "体力副本",
+    "reward": "每日奖励",
+    "mail": "邮件",
+    "pass": "先约电台",
+    "garden": "周常乐园",
+    "merge": "声骸融合",
+    "fourc": "4C 声骸",
 }
 _STEP_DETAILS = {
     "launch": "正在启动游戏并等待登录…",
@@ -89,11 +89,11 @@ _LOG_TRIGGERS = (
 _LOG_DONE_MARKERS = ("每日任务已完成", "Daily Task Completed")
 _TIMESTAMP = re.compile(r"^\d{1,2}:\d{2}:\d{2}\s*")
 _TONE_COLORS = {
-    "idle": "#C4C4CC",
-    "running": "#4F46E5",
-    "done": "#16A34A",
-    "failed": "#DC2626",
-    "stopped": "#A1A1AA",
+    "idle": "#C9C2B0",
+    "running": "#D97706",
+    "done": "#2F7D5B",
+    "failed": "#9F1C1C",
+    "stopped": "#A8A293",
 }
 _TARGET_LABELS = {
     FARM_CULTIVATION: "培养目标",
@@ -201,7 +201,7 @@ class WwDailyPage(QWidget):
             sep = QFrame()
             sep.setObjectName("daSep")
             sep.setFixedHeight(1)
-            row = StepRow(key)
+            row = StepRow()
             flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
             self._step_widgets[key] = (sep, row)

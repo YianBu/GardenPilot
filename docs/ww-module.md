@@ -26,7 +26,8 @@
 - `WwDailyPage` 采用方向 A「运行台」布局：左列是执行流程（启动游戏 → 登录并进入大世界 → 领取月卡 → 刷取体力副本 → 领取每日奖励 → 领取邮件 → 领取先约电台，以及勾选的附加任务）与「本次配置」摘要（点「编辑」展开原有设置控件）；右列是状态与流程日志；底部操作条保留 `run_button`（运行任务）与 `stop_button`（停止）。
 - 步骤流水线由 `log_view` 新追加的日志行（`RunLogView.line_added`，匹配 `bridge.py` 的「步骤：…」等文案）和 `status_label` 的最终文本驱动；`GardenWindow._set_ww_engine_running()` 调用 `WwDailyPage.set_running()`。对外的控件名（`run_button`、`stop_button`、`status_label`、`log_view`、`target_buttons` 等）与 `settings()` 返回结构不变。
 - 每日设置仍保存在 `config/daily_settings.json`，引擎任务配置仍写入 `garden_pilot/ww/engine/configs/`；设置键、默认值和“每周乐园仅周一检查”的规则不变。
-- 鸣潮窗口在运行前统一调整为 `1920x1080` 客户区：每日引擎在 `bridge.run_engine()` 中调整（冷启动时由后台线程等窗口出现后立即调整），周常任务在 `GardenWindow.start()` 与 `GardenRunner.run()` 中调整；引擎的 `resize_to` 也以 `(1920, 1080)` 为首选。引擎读取的界面固定等待改为轮询或缩短，以减少每步之间的空等。
+- 鸣潮窗口在运行前统一调整为 `1920x1080` 客户区：每日引擎在 `bridge.run_engine()` 中调整，后台线程在整个引擎运行期间持续把可见窗口保持在 `1920x1080`（冷启动时游戏会先把隐藏窗口设成 1920x1080，切到可见后又按自身显示设置变成 2560x1440，所以不能调整成功一次就停止）；周常任务在 `GardenWindow.start()`、`GardenRunner.run()` 与 `garden_app.py` 的启动/并行轨道/Worker 中调整；窗口处于最大化时先还原再调整。引擎的 `resize_to` 也以 `(1920, 1080)` 为首选。引擎读取的界面固定等待改为轮询或缩短，以减少每步之间的空等。
+- 异环窗口同样在任务开始前统一调整为 `1920x1080` 客户区（`garden_pilot/window.py` 的 `ensure_game_window_size`，单任务、并行轨道 Worker 与异环原版引擎启动前都会调用），因为异环原版引擎只判断 16:9 且不小于 1920x1080，不会把 2560x1440 缩回 1920x1080。
 - 每日引擎仍在后台线程中通过 `run_engine()` 执行；启动检查、进度监控、日志转发、停止事件、报告和自动计划衔接沿用原逻辑。
 - 周常任务的运行/停止/截图测试仍连接到 `GardenWindow.start()`、`stop()`、`snapshot()`；每日任务的运行/停止仍连接到 `start_ww_daily()` 与 `stop_ww_engine()`。
 - `garden_pilot/ww/engine` 保持原引擎内部的 `src.*`、`gpcore`、`config` 导入方式；`garden_pilot/runtime` 提供共享 `gpcore` 与 `pyappify`，异环和二重螺旋引擎也从这里加载同一份 `gpcore`。

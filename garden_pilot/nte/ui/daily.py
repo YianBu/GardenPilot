@@ -46,11 +46,11 @@ from ..settings import (
 from .catalog import NTE_DAILY_STEPS
 
 _TONE_COLORS = {
-    "idle": "#C4C4CC",
-    "running": "#4F46E5",
-    "done": "#16A34A",
-    "failed": "#DC2626",
-    "stopped": "#A1A1AA",
+    "idle": "#C9C2B0",
+    "running": "#D97706",
+    "done": "#2F7D5B",
+    "failed": "#9F1C1C",
+    "stopped": "#A8A293",
 }
 _TARGET_STEP_KEYS = {
     "nte_pilgrimage": "pilgrimage",
@@ -83,10 +83,10 @@ _STEP_LABELS = {
     "domain": "异象界域",
     "hunter": "异象追猎",
     "coffee": "一咖舍",
-    "claim": "每日领取",
+    "claim": "每日奖励",
     "gift": "羁遇赠礼",
     "cinema": "影院约会",
-    "store": "商店购买",
+    "store": "活动商店",
     "city_delivery": "运通全城",
     "volleyball": "排球之星",
     "volleyball_energy": "排球清活力",
@@ -95,8 +95,8 @@ _STEP_DETAILS = {
     "pilgrimage": "优先完成本周固定巡礼副本",
     "domain": "按所选类型刷取异象界域",
     "hunter": "挑战所选追猎目标",
-    "coffee": "一咖舍经营与领取",
-    "claim": "领取每日奖励",
+    "coffee": "领取一咖舍累计收益",
+    "claim": "领取邮件、活跃度与环期任务奖励",
     "gift": "按角色优先级赠送礼物",
     "cinema": "影院约会互动",
     "store": "按配置购买商店物品",
@@ -405,7 +405,7 @@ class NteDailyPage(NteConfigPageMixin, QWidget):
             sep = QFrame()
             sep.setObjectName("daSep")
             sep.setFixedHeight(1)
-            row = StepRow(key)
+            row = StepRow()
             flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
             self._step_widgets[key] = (sep, row)

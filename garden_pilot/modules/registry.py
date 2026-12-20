@@ -56,12 +56,10 @@ class ModuleRegistry:
         except KeyError as exc:
             raise KeyError(f"unknown task: {key}") from exc
 
-    def schedule_modules(self, repeat: str) -> tuple[tuple[str, str, str], ...]:
+    def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         modules: list[tuple[str, str, str]] = []
         for module in self.modules:
-            for item_repeat, key, label, description in module.schedule_modules():
-                if item_repeat == repeat:
-                    modules.append((key, label, description))
+            modules.extend(module.schedule_modules())
         return tuple(modules)
 
     def build_task(

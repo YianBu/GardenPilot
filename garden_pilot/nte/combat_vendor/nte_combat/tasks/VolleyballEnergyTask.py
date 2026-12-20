@@ -186,11 +186,18 @@ class VolleyballEnergyTask(VolleyballTask):
             return
 
         if self._start_stamina is None:
+            # 流程一开始（还在大世界/球场）就先按 M 打开地图查看活力：
+            # 已经是 0/上限时直接视为完成，不再进入都市大亨、排球之星等界面。
+            if scene in ("world", "court", "weekly"):
+                self._prepare_batch(initial=True)
+                if self._done:
+                    return
             if not self._ensure_court():
                 raise _NeedRecovery("未能到达排球场")
-            self._prepare_batch()
-            if self._done:
-                return
+            if self._start_stamina is None:
+                self._prepare_batch()
+                if self._done:
+                    return
 
         if self._target and self._wins >= self._target:
             self._safe_finish_batch(_BatchFinished())
@@ -538,14 +545,18 @@ class VolleyballEnergyTask(VolleyballTask):
         return False
 
     # --------------------------------------------------------------- stamina
-    def _prepare_batch(self) -> None:
+    def _prepare_batch(self, initial: bool = False) -> None:
         value = None
         for attempt in range(1, 6):
             value = self._read_stamina_map()
             if value is not None:
                 break
-            self.log_warning(f"排球清活力：开始活力读取 {attempt}/5 失败")
-            self._ensure_court()
+            if initial:
+                self.log_warning(f"排球清活力：开局活力读取 {attempt}/5 失败")
+                self.sleep(1.0)
+            else:
+                self.log_warning(f"排球清活力：开始活力读取 {attempt}/5 失败")
+                self._ensure_court()
         if value is None:
             self.log_warning("排球清活力：开始活力连续 5 次读取失败，按 700/700 处理")
             value = (DEFAULT_STAMINA_CAP, DEFAULT_STAMINA_CAP)

@@ -91,20 +91,8 @@ class CityDeliveryMixin:
         self.sleep(0.8)
 
         self.info_set("当前阶段", "进入都市闲趣")
-        icon = self.find_one(
-            Labels.map_city_tycoon_activities,
-            box=self.box_of_screen(*POS.map_pastime_area),
-            threshold=0.7,
-        )
-        if icon:
-            self.operate_click(icon, after_sleep=1.8)
-        else:
-            # 模板认不到就退回文字定位, 点文字上方的圆形图标。
-            texts = self.ocr(box=self.box_of_screen(*POS.map_pastime_area), match=TXT_PASTIME)
-            if not texts:
-                return self._cd_fail("cd_no_pastime_entry", "地图上找不到「都市闲趣」入口")
-            center_x, center_y = texts[0].center()
-            self.operate_click(center_x, center_y - int(self.height * 0.05), after_sleep=1.8)
+        if not self._cd_open_pastime_panel():
+            return self._cd_fail("cd_no_pastime_entry", "地图上找不到「都市闲趣」入口")
 
         if not self.wait_click_ocr(match=TXT_DELIVERY, time_out=12, after_sleep=2):
             self.screenshot("cd_no_delivery_card")
@@ -114,6 +102,46 @@ class CityDeliveryMixin:
         self._cd_log("进入同城派送")
         self.scroll_to_top()
         return True
+
+    def _cd_pastime_panel_open(self) -> bool:
+        """都市闲趣活动列表是否已打开: 标题模板或第一张卡片「同城派送」。"""
+        if self.find_one(Labels.volleyball_city_fun_title, threshold=0.7) is not None:
+            return True
+        return bool(self.ocr(match=TXT_DELIVERY))
+
+    def _cd_click_pastime_entry(self) -> bool:
+        icon = self.find_one(
+            Labels.map_city_tycoon_activities,
+            box=self.box_of_screen(*POS.map_pastime_area),
+            threshold=0.7,
+        )
+        if icon:
+            self.operate_click(icon, after_sleep=1.8)
+            return True
+        # 模板认不到就退回文字定位, 点文字上方的圆形图标。
+        texts = self.ocr(box=self.box_of_screen(*POS.map_pastime_area), match=TXT_PASTIME)
+        if not texts:
+            return False
+        center_x, center_y = texts[0].center()
+        self.operate_click(center_x, center_y - int(self.height * 0.05), after_sleep=1.8)
+        return True
+
+    def _cd_open_pastime_panel(self) -> bool:
+        """点地图上的「都市闲趣」入口并确认活动列表出现。
+
+        地图刚打开时第一次点击可能被吞(2026-12-20 就是这样失败的),
+        所以点击后必须验证界面, 失败后重新识别入口再点, 最多 5 次。
+        """
+        for attempt in range(1, 6):
+            if self._cd_pastime_panel_open():
+                return True
+            if not self._cd_click_pastime_entry():
+                self._cd_debug("地图上找不到「都市闲趣」入口")
+            elif self.wait_until(self._cd_pastime_panel_open, time_out=6.0):
+                return True
+            self._cd_log(f"点「都市闲趣」入口第 {attempt}/5 次未进入活动列表")
+            self.sleep(0.8)
+        return self._cd_pastime_panel_open()
 
     def scroll_to_top(self):
         """列表能滚, 先复位到顶部, 免得顶部几行被切掉读不到。"""

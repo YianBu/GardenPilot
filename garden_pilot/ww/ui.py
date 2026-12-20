@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..ui_common import WeeklyTasksPage
-from ..ui_icons import badge_icon
 from ..ui_theme import page_qss
 from .daily_page import WwDailyPage
 
@@ -108,13 +107,9 @@ class WwPage(QWidget):
         self.tabs = QButtonGroup(self)
         self.tabs.setExclusive(True)
         self.tab_buttons: list[QPushButton] = []
-        for index, (label, glyph, tone) in enumerate(
-            (("每日任务", "routine", "indigo"), ("周常任务", "arch", "teal"))
-        ):
+        for index, label in enumerate(("每日任务", "周常任务")):
             button = QPushButton(label)
             button.setObjectName("segment")
-            button.setIcon(badge_icon(glyph, tone))
-            button.setIconSize(QSize(18, 18))
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.tabs.addButton(button, index)
@@ -122,10 +117,6 @@ class WwPage(QWidget):
             bar.addWidget(button)
         self.tab_buttons[0].setChecked(True)
         self.tabs.idClicked.connect(self.show_tab)
-        bar.addSpacing(8)
-        hint = QLabel("每日任务按完整流程执行；周常任务点选后在右侧调整设置。")
-        hint.setObjectName("hint")
-        bar.addWidget(hint)
         bar.addStretch(1)
         layout.addWidget(tab_frame)
 

@@ -221,3 +221,20 @@ Server酱消息在微信的服务号/服务通知里。消息收到但没有横�
 OCNFarmer 的方案证明“配置 URL + 表单 POST + 测试按钮 + 异步发送”这条链路是可行的。
 GardenPilot 本轮只实现 Server酱，并把发送逻辑独立到 `garden_pilot/notifications.py`；
 以后要加其他渠道，再加适配器即可，不需要改队列和报告代码。
+
+## Windows 系统通知的身份与图标
+
+桌面程序通过 `QSystemTrayIcon.showMessage` 弹 Windows 通知，各引擎通过 `gpcore` 的
+`WindowsSystemNotifier` 弹通知。不设置 AppUserModelID 时，`pythonw.exe` 会被 Windows 归到
+自动生成的 `NotifyIconGeneratedAumid_*`（显示名 "Python"）条目下，Shell 会把当时的托盘图标
+缓存成 `%TEMP%` 里的 PNG；之后即使替换 `assets/icon.png` / `icon.ico`，通知栏里仍显示旧图标。
+
+因此：
+
+- `garden_app.py` 启动时（创建 `QApplication` 之前）调用
+  `SetCurrentProcessExplicitAppUserModelID("GardenPilot.GardenPilot")`，并把
+  `HKCU\Software\Classes\AppUserModelId\GardenPilot.GardenPilot` 的 `DisplayName` 写成
+  `GardenPilot`、`IconUri` 指向当前 `assets/icon.ico`；
+- 引擎侧 `WindowsSystemNotifier` 启动时也把同样的 `DisplayName` / `IconUri` 写入对应
+  AppUserModelId，`IconUri` 优先用 `gui_icon` 同目录下的 `.ico`，否则用原图。
+- 图标文件更新后重新启动 GardenPilot 即可生效；通知中心里此前已经留下的旧通知不会追溯更新。

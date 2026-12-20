@@ -6,6 +6,7 @@ import ctypes
 import os
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 import win32con
 import win32gui
@@ -53,30 +54,43 @@ class GameWindow:
 
     def resize_client(self, width: int, height: int, settle: float = 0.6) -> bool:
         """Resize the outer window so the client area becomes *width* x *height*."""
-        if self.client_rect() == (int(width), int(height)):
+        width, height = int(width), int(height)
+        if self.client_rect() == (width, height):
             return True
         try:
-            left, top, window_width, window_height = self.window_rect()
-            client_width, client_height = self.client_rect()
-            border_x = max(0, window_width - client_width)
-            border_y = max(0, window_height - client_height)
-            win32gui.SetWindowPos(
-                self.hwnd,
-                0,
-                int(left),
-                int(top),
-                int(width) + border_x,
-                int(height) + border_y,
-                win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
-            )
+            # Maximized windows ignore SetWindowPos until they are restored;
+            # borderless fullscreen games usually start maximized on a 2K desktop.
+            if win32gui.IsIconic(self.hwnd) or win32gui.IsZoomed(self.hwnd):
+                win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+                time.sleep(0.2)
+            for _ in range(2):
+                if self.client_rect() == (width, height):
+                    return True
+                left, top, window_width, window_height = self.window_rect()
+                client_width, client_height = self.client_rect()
+                border_x = max(0, window_width - client_width)
+                border_y = max(0, window_height - client_height)
+                win32gui.SetWindowPos(
+                    self.hwnd,
+                    0,
+                    int(left),
+                    int(top),
+                    width + border_x,
+                    height + border_y,
+                    win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+                )
+                deadline = time.time() + max(0.2, settle)
+                while time.time() < deadline:
+                    if self.client_rect() == (width, height):
+                        return True
+                    time.sleep(0.1)
+                if not win32gui.IsZoomed(self.hwnd):
+                    break
+                win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+                time.sleep(0.2)
         except Exception:
             return False
-        deadline = time.time() + max(0.2, settle)
-        while time.time() < deadline:
-            if self.client_rect() == (int(width), int(height)):
-                return True
-            time.sleep(0.1)
-        return self.client_rect() == (int(width), int(height))
+        return self.client_rect() == (width, height)
 
 
 def _process_path(pid: int) -> str:
@@ -192,6 +206,46 @@ def find_game_window(profile: GameProfile | str | None = None) -> GameWindow | N
     if not candidates:
         return None
     return max(candidates, key=lambda item: item[0])[1]
+
+
+def ensure_game_window_size(
+    profile: GameProfile | str,
+    on_log: Callable[[str], None] | None = None,
+    settle: float = 0.6,
+) -> bool:
+    """把已存在的游戏窗口客户区调整到 ``GameProfile.screen``。
+
+    窗口不存在时返回 False（由调用方决定是否等待游戏启动）。
+    """
+    if isinstance(profile, str):
+        profile = get_game(profile)
+    window = find_game_window(profile)
+    if window is None:
+        return False
+
+    def log(message: str) -> None:
+        if on_log is not None:
+            on_log(message)
+
+    target_width, target_height = int(profile.screen[0]), int(profile.screen[1])
+    try:
+        current = window.client_rect()
+        if current == (target_width, target_height):
+            return True
+        log(
+            f"{profile.name}窗口当前 {current[0]}x{current[1]}，"
+            f"正在调整为 {target_width}x{target_height}…"
+        )
+        if window.resize_client(target_width, target_height, settle=settle):
+            log(f"{profile.name}窗口已固定为 {target_width}x{target_height}。")
+            return True
+    except Exception:
+        return False
+    log(
+        f"警告：{profile.name}窗口未能调整到 {target_width}x{target_height}，"
+        "如果游戏是无边框全屏，请先在游戏内改成窗口化。"
+    )
+    return False
 
 
 def find_window_by_exe(

@@ -11,11 +11,11 @@
   - 异环：引擎与任务在 `garden_pilot/nte/`；模板在 `assets/templates/nte/`，可调参数在 `config/nte.json`。
   - 二重螺旋：引擎、任务、设置与运行控制在 `garden_pilot/dna/`。
 - **计划与调度**：
-  - 计划定义保存在 `garden_pilot/plans.py`（`config/schedule_plans.json`），统一由 GardenPilot 按启动时间触发。隐藏的「计划唤醒」Windows 任务只负责把后台程序拉起到托盘，不保存任务列表；旧 Windows 触发器在唤醒任务创建成功后停用，界面不再提供 Windows 触发时间。
-  - 每日计划放「鸣潮每日」「异环每日」「二重螺旋每日」；每周计划放「鸣潮-周常乐园」「异环-排球之星」「异环-排球清活力」「异环-钓鱼」「二重螺旋-迷津」。
+  - 计划定义保存在 `garden_pilot/plans.py`（`config/schedule_plans.json`），统一由 GardenPilot 按启动时间触发。一次性计划同样在 `plans.py`（`config/one_off_plans.json`，`OneOffPlan`：游戏 + 日期 + 时间，固定执行该游戏的每日模块），到期时由程序内调度单独执行；当天若有针对某游戏的一次性计划，主计划运行（后台触发、立即运行、`--auto`）会跳过该游戏的任务继续执行其余游戏。隐藏的「计划唤醒」Windows 任务只负责把后台程序拉起到托盘，不保存任务列表（今天及未来的一次性计划时间也加入唤醒时间）；旧 Windows 触发器在唤醒任务创建成功后停用，界面不再提供 Windows 触发时间。
+  - 计划任务不再区分每日 / 每周：每个计划按启动时间每天触发，可挂「鸣潮每日」「异环每日」「二重螺旋每日」三个模块；周常内容随对应每日任务执行（鸣潮每日周一检查周常乐园，异环每日按配置在周一 / 周日附带排球之星 / 排球清活力，二重螺旋每日周一检查迷津），周常任务仍可在各游戏页面单独运行。
   - 计划固定分为「客户端行」和「云游戏行」：鸣潮 / 异环卡片在客户端行，二重螺旋卡片在云游戏行。添加时按游戏自动入行；同一行内同一游戏的卡片必须相邻，添加或拖动后自动归组，行内卡片顺序就是执行顺序。
   - 两行都有任务时在启动时间同时开始、各自行内串行，只有一行时只运行该行。每行各自管理游戏会话、报告和关闭逻辑；行内切换不同客户端游戏仍须等待前一款游戏完全退出；停止全部必须同时停止两行。客户端行与云游戏行并行只在同一计划内生效，独立计划仍共用运行锁排队。
-  - 同一游戏的卡片共用一次游戏会话，行内前一张任务线程结束后继续下一张，不关闭游戏。每周计划的游戏组开始前按每日任务的方式拉起游戏并进入大世界，切换游戏或每周计划结束时关闭该游戏进程及启动器。
+  - 同一游戏的卡片共用一次游戏会话，行内前一张任务线程结束后继续下一张，不关闭游戏；切换到不同客户端游戏前等待前一款完全退出。
   - 修改计划卡片必须立刻写入计划文件，下一次调度以最新卡片为准。
 - **快捷键**：统一在 `garden_pilot/hotkeys.py` 注册和持久化（`config/hotkeys.json`）；设置页只负责编辑，启动 / 停止仍走各页面原有入口。
 - **诊断、日志与备份**：运行环境自检在 `garden_pilot/diagnostics.py`；中央日志在 `garden_app.py` 的 `LogsPage`；配置备份在 `garden_pilot/config_backup.py`。新增日志写入点必须同时进入中央日志页。
@@ -44,15 +44,16 @@
 
 ## 任务约定
 
-- 新增或移植的任务必须出现在对应游戏板块的任务列表（或每日任务配置）中，能被「计划任务」调度，并在 `TaskSpec` 中写清名称、说明、分组、所需能力（OCR、前台输入等）与图标（`icon` 字段，见「界面约定」）。
+- 新增或移植的任务必须出现在对应游戏板块的任务列表（或每日任务配置）中，能被「计划任务」调度，并在 `TaskSpec` 中写清名称、说明、分组、所需能力（OCR、前台输入等）。
 - **梦魇巢穴**：该任务已从每日任务和培养目标中移除，不要恢复；4C 声骸的 Boss 传送属于独立功能。
 
 ## 界面约定
 
-- **主题**：中性浅色 + 靛蓝强调色，以 `garden_pilot/ui_theme.py` 为准。页面底 `#F4F5F7`，侧栏与卡片 `#FFFFFF`，文字 `#18181B` / `#52525B`，边框 `#E4E6EB`；强调色靛蓝 `#4F46E5`，悬停 `#4338CA`，浅底 `#EEF0FF`，描边 `#C7D2FE`。旧的海盐薄荷配色（`#3a97ad` 等）已废弃，不要恢复。状态色：运行中 `#4F46E5`、成功 `#16A34A`、失败 `#DC2626`、停止 `#A1A1AA`；结果徽章的语义色见 `ui_theme.py` 的 SUCCESS / FAILED / STOPPED。
-- **图标**：使用方向 B 的色块徽章——`garden_pilot/ui_icons.py` 定义 24 网格描边字形、9 组色调与映射。流程步骤经 `STEP_BADGES`（由 `ui_flow.py` 的 `StepBadge` 渲染，含待执行 / 进行中 / 完成 / 失败 / 停止状态），任务卡片读 `TaskSpec.icon`，左侧导航用 `NAV_BADGES`，分段页签用 `badge_icon()`。新增字形或步骤先在 `ui_icons.py` 注册；品牌图标源文件是 `assets/icon.svg`，修改后重新导出 `assets/icon.png`（1024px）与 `assets/icon.ico`（16–256 多尺寸）。
+- **主题**：纸上游园（暖纸底 + 墨绿品牌色 + 苔绿交互色 + 琥珀进行中），以 `garden_pilot/ui_theme.py` 为准。页面底 `#F4F2EB`，侧栏 `#FBF9F3`，卡片 `#FFFDF8`，文字 `#1F2A24` / `#57534E`，边框 `#E3DDCD`；品牌墨绿 `#1B4332`（主按钮、标题），交互苔绿 `#2F7D5B`，悬停 `#276A4D`，浅底 `#E7EFE3`，描边 `#B7CFAF`；进行中含苞琥珀 `#D97706` / 文字 `#B45309`。标题类文字用 `Noto Serif SC` 衬线体，正文用微软雅黑，时间与耗时用 Cascadia Mono。旧的中性浅色靛蓝版与海盐薄荷配色已废弃，不要恢复。状态色与结果徽章的语义色见 `ui_theme.py` 的 SUCCESS / FAILED / STOPPED / RUNNING；三个游戏的信号色见 `GAME_SIGNAL`（鸣潮深蓝 `#1D4ED8`、异环青绿 `#17B0BE`、二重螺旋金色 `#D99A2B`，取自各自游戏图标主题色），统一经 `game_signal()` 取用。
+- **图标**：模块内不放色块徽章——左侧导航、分段页签、任务卡片保持文字为主的克制样式；唯一例外是左侧导航三个游戏项前的信号色圆点（`GAME_SIGNAL`）。每日任务「执行流程」沿用状态小图标（`ui_flow.py` 的 `StepGlyph` / `StepRow`）：待执行空心灵芝色圆环、进行中琥珀圆环加圆点、完成苔绿实心打勾、失败红色实心叉、已停止米灰方块。品牌图标源文件是 `assets/icon.svg`（墨绿圆角块 + 白色描边叶 + 暖金芒），侧栏徽记是 `assets/emblem.svg`，修改 icon.svg 后重新导出 `assets/icon.png`（1024px）与 `assets/icon.ico`（16–256 多尺寸）。
 - **文案**：用户可见文案保持简体中文。模块提示使用完整中文短句，并列项用「；」，句末统一「。」；模块页副标题按「每日任务……；周常任务……」的句式描述，任务说明只写自动执行的动作和结果。
-- **布局**：左侧导航为 计划任务 / 鸣潮 / 异环 / 二重螺旋 / 运行报告 / 日志 / 设置。「计划任务」页管理启动时间和任务卡片；鸣潮、二重螺旋用「每日任务 / 周常任务」分段；异环用「每日任务 / 周常任务 / 羁遇赠礼 / 角色中心」分段。每日任务分段是流程卡片（步骤徽章流水线）+ 状态与流程日志；周常任务分段是左侧任务列表 + 右侧设置与日志；角色循环作为战斗能力内置，不提供单独配置页。「运行报告」页查看历史报告，「日志」页集中筛选和导出日志，「设置」页配置快捷键、后台、环境自检和配置备份。
+- **流程步骤名**：鸣潮、异环、二重螺旋每日页「执行流程」的步骤名统一为简短名词短语（如「游戏启动」「大世界」「每日奖励」「体力副本」「异象巡礼」「夜航手册」），同类步骤跨模块同名，不用动词开头、不用「·」分隔或「领奖」等异体写法。
+- **布局**：左侧导航为 计划任务 / 鸣潮 / 异环 / 二重螺旋 / 运行报告 / 日志 / 设置（三个游戏项前带信号色圆点）。「计划任务」页顶部是「今日收获」卡（`ui_common.py` 的 `HarvestCard` / `HarvestStamp`：三枚游戏印章显示今日每日任务已领 / 未成 / 已停 / 执行中 / 待园），下方是计划卡片列表和「一次性计划 / 运行进度」底栏（一次性计划面板列出 `OneOffPlan`，支持新建 / 编辑 / 删除，弹窗 `OneOffDialog` 选择游戏、执行日期、执行时间与是否等待上一项任务完成；未勾选等待时到点若有任务在运行则本次跳过，勾选则排队等其结束后执行）；鸣潮、二重螺旋用「每日任务 / 周常任务」分段；异环用「每日任务 / 周常任务 / 羁遇赠礼 / 角色中心」分段。每日任务分段是流程卡片（步骤流水线）+ 状态与流程日志；周常任务分段是左侧任务列表 + 右侧设置与日志；角色循环作为战斗能力内置，不提供单独配置页。「运行报告」页查看历史报告，「日志」页集中筛选和导出日志，「设置」页配置快捷键、后台、环境自检和配置备份。
 - **快捷键与自动模式**：全局快捷键默认 F9 切换启动 / 停止、F10 仅停止。切换键按当前页面决定启动哪个任务，运行中则停止全部脚本；在「设置」或「计划任务」页触发时，使用最近打开的鸣潮 / 异环 / 二重螺旋页面。新增页面或任务入口时必须接入 `GardenWindow._hotkey_toggle`。自动模式（`--auto`）下不要弹出阻塞式对话框，失败写入日志并退出。
 
 ## 游戏模块
@@ -60,7 +61,7 @@
 - `garden_pilot/games.py` 定义 `GameProfile`：进程名、窗口标题提示、窗口类、基准分辨率、默认输入方式。新增游戏先加档案。
 - 游戏专属代码统一使用短前缀：鸣潮 `WW`、异环 `NTE`、二重螺旋 `DNA`。模块类、页面类和专属线程使用同名前缀，例如 `WwModule`、`NteWeeklyPage`、`DnaDailyPage`、`WwEngineWorker`；共享基类与通用组件不加游戏前缀。模块和任务文件的首行说明统一写成「游戏中文名（前缀）· 职责」。
 - `TaskSpec.game` 决定任务归属；每个游戏板块只显示本模块的任务卡片，运行队列会按模块自动找窗口。
-- 共享界面组件：`garden_pilot/ui_common.py`（`TaskCard`、`TaskBoard`、`WeeklyTaskRow`、`WeeklyTasksPage`，以及 `setting_row`、`option_row`、`status_color`、`frame_to_pixmap`）、`garden_pilot/ui_theme.py`（配色与 `page_qss`）、`garden_pilot/ui_flow.py`（`StepRow`、`StepBadge`、`StatusDot`、`status_tone`）、`garden_pilot/ui_icons.py`（徽章图标）。共享设置行、选项行、状态配色与帧转换统一复用 `ui_common.py`，不要在页面里重复实现。
+- 共享界面组件：`garden_pilot/ui_common.py`（`TaskCard`、`TaskBoard`、`WeeklyTaskRow`、`WeeklyTasksPage`、`HarvestCard`、`HarvestStamp`，以及 `setting_row`、`option_row`、`status_color`、`frame_to_pixmap`）、`garden_pilot/ui_theme.py`（配色与 `page_qss`）、`garden_pilot/ui_flow.py`（`StepRow`、`StepGlyph`、`StatusDot`、`status_tone`）。共享设置行、选项行、状态配色与帧转换统一复用 `ui_common.py`，不要在页面里重复实现。
 - **鸣潮**：页面、设置、运行控制与桥接在 `garden_pilot/ww/`，引擎在 `garden_pilot/ww/engine/`；细节见 `docs/ww-module.md`。
 - **异环**：界面在 `garden_pilot/nte/ui/`（`NtePage`、每日 / 周常 / 赠礼 / 角色中心页面与 `NteConfigPageMixin`），启动器后台线程与运行辅助在 `garden_pilot/nte/runtime.py`；`garden_pilot/nte/character_center_ui.py` 保留为角色中心兼容入口。异环-钓鱼、异环-排球之星和异环-排球清活力直接调度 `garden_pilot/nte/combat_vendor/nte_combat/tasks/` 下的完整原版任务，模板在 `garden_pilot/nte/combat_assets/templates/`；不要用简化循环替代，引擎不可用时明确报错。细节见 `docs/nte-module.md`。
 - **二重螺旋**：界面在 `garden_pilot/dna/ui/`（`DnaPage`、`DnaDailyRunPage`、每日选项与设置页）；选项行、状态配色与帧转换复用 `ui_common.py` 的 `option_row`、`status_color`、`frame_to_pixmap`。细节见 `docs/dna-module.md`、`docs/dna-daily-requirements.md`、`docs/nte-volleyball-energy.md`。
