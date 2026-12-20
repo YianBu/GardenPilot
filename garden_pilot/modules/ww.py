@@ -9,8 +9,7 @@ from .base import RunContext
 
 DAILY_TASK = TaskSpec(
     key="daily",
-    icon="routine",
-    name="每日任务（完整流程）",
+    name="鸣潮每日",
     description="自动完成登录、月卡、体力副本、日常奖励与邮件领取。",
     badge="日常",
     kind="engine",
@@ -20,10 +19,10 @@ DAILY_TASK = TaskSpec(
 
 GARDEN_TASK = TaskSpec(
     key="garden",
-    icon="arch",
     name="鸣潮-周常乐园",
     description="自动完成周常乐园并领取每周积分奖励。",
     badge="周常",
+    group="周常任务",
     requires_ocr=False,
     requires_foreground=False,
     game="wuthering",
@@ -37,10 +36,9 @@ class WwModule:
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return (DAILY_TASK, GARDEN_TASK)
 
-    def schedule_modules(self) -> tuple[tuple[str, str, str, str], ...]:
+    def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (
-            ("每天", "daily", "鸣潮每日", "鸣潮每日：自动完成登录、月卡、体力副本与日常领奖。"),
-            ("每周", "garden", "鸣潮-周常乐园", "鸣潮-周常乐园：自动完成周常乐园并领取每周积分奖励。"),
+            ("daily", "鸣潮每日", "鸣潮每日：自动完成登录、月卡、体力副本与日常领奖。"),
         )
 
     def build_task(self, key: str, ctx: RunContext):

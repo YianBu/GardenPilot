@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
-import time
+from datetime import datetime
 
-from PySide6.QtCore import QMimeData, Qt, QTime, QTimer, Signal
+from PySide6.QtCore import QDate, QMimeData, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDialog,
     QFrame,
     QGridLayout,
@@ -29,8 +31,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .plans import Plan, normalize_plan_keys, split_plan_lanes, task_lane
-from .ui_icons import IconBadge, spec_icon
+from .plans import (
+    GAME_DAILY_MODULES,
+    GAME_LABELS,
+    OneOffPlan,
+    Plan,
+    normalize_plan_keys,
+    split_plan_lanes,
+    task_lane,
+)
 from .ui_theme import (
     ACCENT,
     NEUTRAL,
@@ -39,12 +48,10 @@ from .ui_theme import (
     badge_style,
     outcome_colors,
 )
-from .scheduler import WEEKDAY_NAMES
 from .tasks import (
     SCHEDULE_MODULES,
     get_spec,
     group_task_keys,
-    schedule_modules_for,
     schedule_plan_name,
 )
 from .ui_common import repolish as _repolish
@@ -53,18 +60,10 @@ from .ui_common import repolish as _repolish
 class ScheduleDialog(QDialog):
     """Create or edit one local one-stop plan."""
 
-    def __init__(self, parent=None, plan=None, repeat: str | None = None) -> None:
+    def __init__(self, parent=None, plan=None) -> None:
         super().__init__(parent)
         self.plan = plan
-        self.initial_repeat = (
-            "每周" if plan is not None and plan.weekly else (repeat or "每天")
-        )
-        if plan is not None:
-            window_title = "编辑启动时间"
-        else:
-            window_title = (
-                "新建每周计划" if self.initial_repeat == "每周" else "新建每日计划"
-            )
+        window_title = "编辑启动时间" if plan is not None else "新建计划"
         self.setWindowTitle(window_title)
         self.setModal(True)
         self.setMinimumWidth(560)
@@ -108,7 +107,11 @@ class ScheduleDialog(QDialog):
         self._module_descriptions: dict[str, str] = {
             key: description for key, _label, description in SCHEDULE_MODULES
         }
-        self._refresh_module_options(self.initial_repeat)
+        for key, label, description in SCHEDULE_MODULES:
+            self.module_combo.addItem(label, key)
+            self.module_combo.setItemData(
+                self.module_combo.count() - 1, description, Qt.ToolTipRole
+            )
         add_row.addWidget(self.module_combo, 1)
         self.add_module_button = QPushButton("添加任务")
         self.add_module_button.clicked.connect(self._add_module)
@@ -196,12 +199,6 @@ class ScheduleDialog(QDialog):
         form.addWidget(sequence_hint, row, 0, 1, 2)
         row += 1
 
-        self.trigger_combo = QComboBox()
-        self.trigger_combo.addItems(["每天", "每周"])
-        form.addWidget(QLabel("重复方式"), row, 0)
-        form.addWidget(self.trigger_combo, row, 1)
-        row += 1
-
         self.time_edit = QTimeEdit(QTime(9, 0))
         self.time_edit.setDisplayFormat("HH:mm")
         form.addWidget(QLabel("执行时间（开始运行）"), row, 0)
@@ -213,28 +210,10 @@ class ScheduleDialog(QDialog):
         self.timeout_spin.setRange(0, 24)
         self.timeout_spin.setValue(0)
         timeout_row.addWidget(self.timeout_spin)
-        timeout_row.addWidget(QLabel("小时（0 = 无限制，每日任务建议 0）"))
+        timeout_row.addWidget(QLabel("小时（0 = 无限制）"))
         timeout_row.addStretch(1)
         form.addWidget(QLabel("超时时间"), row, 0)
         form.addLayout(timeout_row, row, 1)
-        row += 1
-
-        self.weekday_label = QLabel("星期")
-        self.weekday_widget = QWidget()
-        weekday_row = QHBoxLayout(self.weekday_widget)
-        weekday_row.setContentsMargins(0, 0, 0, 0)
-        weekday_row.setSpacing(4)
-        self.weekday_checks: list[QCheckBox] = []
-        for index, name in enumerate(WEEKDAY_NAMES):
-            check = QCheckBox(name)
-            check.setChecked(index == time.localtime().tm_wday)
-            weekday_row.addWidget(check)
-            self.weekday_checks.append(check)
-        weekday_row.addStretch(1)
-        self.weekday_label.setVisible(False)
-        self.weekday_widget.setVisible(False)
-        form.addWidget(self.weekday_label, row, 0)
-        form.addWidget(self.weekday_widget, row, 1)
         row += 1
 
         self.exit_check = QCheckBox("任务完成后自动退出 (-e)")
@@ -274,29 +253,18 @@ class ScheduleDialog(QDialog):
         buttons.addWidget(create)
         layout.addLayout(buttons)
 
-        self.trigger_combo.currentIndexChanged.connect(self._sync_repeat)
         if plan is not None:
             self.name_edit.setText(plan.name)
             self._set_time(self.time_edit, plan.time_text)
-            self.trigger_combo.setCurrentIndex(1 if plan.weekly else 0)
-            self._sync_repeat(self.trigger_combo.currentIndex())
             for key in plan.client_task_keys:
                 self._add_module(key)
             for key in plan.cloud_task_keys:
                 self._add_module(key)
-            if plan.weekly and plan.days:
-                for index, check in enumerate(self.weekday_checks):
-                    check.setChecked(index in set(plan.days))
             self.timeout_spin.setValue(int(plan.timeout_hours))
             self.exit_check.setChecked(bool(plan.exit_after))
             self.wait_check.setChecked(bool(plan.wait_previous))
         else:
-            if self.initial_repeat == "每周":
-                self.trigger_combo.setCurrentIndex(1)
-                self._sync_repeat(1)
-                self._add_module(schedule_modules_for("每周")[0][0])
-            else:
-                self._add_module("daily")
+            self._add_module("daily")
 
     def _add_module(self, key: str | None = None) -> None:
         module_key = key or self.module_combo.currentData()
@@ -308,7 +276,11 @@ class ScheduleDialog(QDialog):
                 widget.setCurrentRow(index)
                 self._set_active_sequence_list(widget)
                 return
-        label = self._module_labels.get(module_key, module_key)
+        label = (
+            self._module_labels.get(module_key)
+            or schedule_plan_name([module_key])
+            or module_key
+        )
         item = QListWidgetItem(label)
         item.setData(Qt.UserRole, module_key)
         widget.insertItem(self._insert_row_for_game(widget, module_key), item)
@@ -371,7 +343,12 @@ class ScheduleDialog(QDialog):
         try:
             target.clear()
             for key in ordered:
-                item = QListWidgetItem(labels.get(key, self._module_labels.get(key, key)))
+                item = QListWidgetItem(
+                    labels.get(key)
+                    or self._module_labels.get(key)
+                    or schedule_plan_name([key])
+                    or key
+                )
                 item.setData(Qt.UserRole, key)
                 target.addItem(item)
         finally:
@@ -425,49 +402,7 @@ class ScheduleDialog(QDialog):
         if not self._all_sequence_keys():
             QMessageBox.warning(self, "计划任务", "请至少添加一个模块。")
             return
-        repeat = "每周" if self.trigger_combo.currentIndex() == 1 else "每天"
-        allowed = {key for key, _label, _desc in schedule_modules_for(repeat)}
-        invalid: list[str] = []
-        for widget in (self.client_list, self.cloud_list):
-            for index in range(widget.count()):
-                item = widget.item(index)
-                if item.data(Qt.UserRole) not in allowed:
-                    invalid.append(item.text())
-        if invalid:
-            QMessageBox.warning(
-                self,
-                "计划任务",
-                "以下任务不属于当前计划类型，请先移除：" + "、".join(invalid),
-            )
-            return
-        if self.trigger_combo.currentIndex() == 1 and not any(
-            check.isChecked() for check in self.weekday_checks
-        ):
-            QMessageBox.warning(self, "计划任务", "每周计划至少选择一个星期。")
-            return
         super().accept()
-
-    def _sync_weekday(self, index: int) -> None:
-        weekly = index == 1
-        self.weekday_label.setVisible(weekly)
-        self.weekday_widget.setVisible(weekly)
-
-    def _sync_repeat(self, index: int) -> None:
-        self._sync_weekday(index)
-        self._refresh_module_options("每周" if index == 1 else "每天")
-
-    def _refresh_module_options(self, repeat: str) -> None:
-        current = self.module_combo.currentData()
-        self.module_combo.clear()
-        for key, label, description in schedule_modules_for(repeat):
-            self.module_combo.addItem(label, key)
-            self.module_combo.setItemData(
-                self.module_combo.count() - 1, description, Qt.ToolTipRole
-            )
-        if current:
-            index = self.module_combo.findData(current)
-            if index >= 0:
-                self.module_combo.setCurrentIndex(index)
 
     @staticmethod
     def _set_time(editor: QTimeEdit, text: str) -> None:
@@ -476,13 +411,8 @@ class ScheduleDialog(QDialog):
             editor.setTime(value)
 
     def values(self) -> dict:
-        weekly = self.trigger_combo.currentIndex() == 1
-        days = (
-            [index for index, check in enumerate(self.weekday_checks) if check.isChecked()]
-            if weekly
-            else []
-        )
         time_text = self.time_edit.time().toString("HH:mm")
+
         def lane_values(widget: QListWidget) -> tuple[list[str], list[str]]:
             keys: list[str] = []
             labels: list[str] = []
@@ -503,19 +433,12 @@ class ScheduleDialog(QDialog):
         if cloud_labels:
             lane_texts.append("云游戏：" + " → ".join(cloud_labels))
         label = " ｜ ".join(lane_texts) if lane_texts else "未选择模块"
-        suffix = (
-            " " + "、".join(WEEKDAY_NAMES[day] for day in days)
-            if weekly and days
-            else ""
-        )
         name_time = time_text.replace(":", "")
-        name = self.name_edit.text().strip() or f"{label} {name_time}{suffix}"
+        name = self.name_edit.text().strip() or f"{label} {name_time}"
         return {
             "id": self.plan.id if self.plan is not None else "",
             "name": name,
             "time": time_text,
-            "repeat": "每周" if weekly else "每天",
-            "days": days,
             "tasks": tasks,
             "client_tasks": client_keys,
             "cloud_tasks": cloud_keys,
@@ -584,13 +507,10 @@ class ModuleChip(QFrame):
         number = QLabel(f"{index + 1:02d}")
         number.setObjectName("moduleIndex")
         number.setProperty("taskEnabled", self.task_enabled)
-        badge = IconBadge(spec_icon(key), 22)
-        badge.setEnabled(self.task_enabled)
         name = QLabel(label)
         name.setObjectName("moduleName")
         name.setProperty("taskEnabled", self.task_enabled)
         layout.addWidget(number)
-        layout.addWidget(badge)
         layout.addWidget(name, 1)
         self.state_label = QLabel("已停用")
         self.state_label.setObjectName("moduleState")
@@ -765,9 +685,6 @@ class ScheduleCard(QFrame):
         time_label = QLabel(row.time_text)
         time_label.setObjectName("scheduleTime")
         header.addWidget(time_label)
-        repeat = QLabel(row.repeat_text)
-        repeat.setObjectName("badge")
-        header.addWidget(repeat)
 
         self.status_badge = QLabel()
         self.status_badge.setObjectName("badge")
@@ -829,7 +746,7 @@ class ScheduleCard(QFrame):
                 chip = ModuleChip(
                     index,
                     key,
-                    module_labels.get(key, schedule_plan_name([key]) or key),
+                    self._chip_label(key, module_labels),
                     module_descriptions.get(key, ""),
                     plan_id=self.row.id,
                     enabled=key not in set(self.row.disabled_task_keys or []),
@@ -895,13 +812,11 @@ class ScheduleCard(QFrame):
             footer.addWidget(timeout)
         footer.addStretch(1)
         if today_entry and today_entry.get("report_path"):
-            report_text = "每日报告" if self.row.repeat == "每天" else "查看报告"
-            report = QPushButton(report_text)
+            report = QPushButton("每日报告")
             report.setObjectName("ghost")
             report.setFixedHeight(26)
             report.setStyleSheet("QPushButton { padding: 2px 10px; font-size: 12px; }")
-            if self.row.repeat == "每天":
-                report.setToolTip("按游戏查看今天最后一次领取完成后的截图")
+            report.setToolTip("按游戏查看今天最后一次领取完成后的截图")
             report.clicked.connect(lambda: self.report_requested.emit(self.row))
             footer.addWidget(report)
         edit = QPushButton("编辑")
@@ -963,12 +878,26 @@ class ScheduleCard(QFrame):
         style.polish(self)
         self.update()
 
+    @staticmethod
+    def _chip_label(key: str, module_labels: dict[str, str] | None = None) -> str:
+        """计划卡片上的任务只显示游戏名，完整模块名放在提示里。"""
+        try:
+            game_label = GAME_LABELS.get(get_spec(key).game)
+        except KeyError:
+            game_label = ""
+        if game_label:
+            return game_label
+        if module_labels:
+            return module_labels.get(key, schedule_plan_name([key]) or key)
+        return schedule_plan_name([key]) or key
+
     def _show_add_menu(self, anchor: QPushButton, lane: str | None = None) -> None:
         menu = QMenu(self)
         existing = set(self.row.task_keys)
+        labels = {key: label for key, label, _desc in SCHEDULE_MODULES}
         options = [
-            (key, label, description)
-            for key, label, description in schedule_modules_for(self.row.repeat)
+            (key, self._chip_label(key, labels), description)
+            for key, _label, description in SCHEDULE_MODULES
             if key not in existing and (lane is None or task_lane(key) == lane)
         ]
         if not options:
@@ -991,3 +920,145 @@ class ScheduleCard(QFrame):
         super().mousePressEvent(event)
         if event.button() == Qt.LeftButton:
             self.selected.emit(self.row)
+
+
+class OneOffDialog(QDialog):
+    """Create or edit a one-off plan that runs one game's daily task on a date."""
+
+    def __init__(self, parent=None, one_off: OneOffPlan | None = None, existing=()) -> None:
+        super().__init__(parent)
+        self.one_off = one_off
+        self._existing = list(existing or ())
+        self._result = {"game": "", "date": "", "time": "", "wait_previous": False}
+        editing = one_off is not None
+        self.setWindowTitle("编辑一次性计划" if editing else "新建一次性计划")
+        self.setModal(True)
+        self.setMinimumWidth(440)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(14)
+
+        title = QLabel("编辑一次性计划" if editing else "新建一次性计划")
+        title.setObjectName("pageTitle")
+        layout.addWidget(title)
+        subtitle = QLabel(
+            "为某个游戏单独指定执行日期和时间。当天该游戏以一次性计划为主，"
+            "主计划运行时会跳过它，直接执行下一个游戏。"
+        )
+        subtitle.setObjectName("hint")
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        form = QGridLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(12)
+        form.setColumnStretch(1, 1)
+
+        self.game_combo = QComboBox()
+        for module_key, _label, description in SCHEDULE_MODULES:
+            try:
+                game = get_spec(module_key).game
+            except KeyError:
+                continue
+            if game not in GAME_DAILY_MODULES:
+                continue
+            self.game_combo.addItem(GAME_LABELS.get(game, game), game)
+            self.game_combo.setItemData(
+                self.game_combo.count() - 1,
+                description or f"执行{GAME_LABELS.get(game, game)}每日任务。",
+                Qt.ToolTipRole,
+            )
+        form.addWidget(QLabel("游戏"), 0, 0)
+        form.addWidget(self.game_combo, 0, 1)
+
+        today = QDate.currentDate()
+        minimum = today
+        self.date_edit = QDateEdit()
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.date_edit.setDisplayFormat("yyyy-MM-dd")
+        self.date_edit.setMinimumDate(minimum)
+        self.date_edit.setDate(today)
+        form.addWidget(QLabel("执行日期"), 1, 0)
+        form.addWidget(self.date_edit, 1, 1)
+
+        self.time_edit = QTimeEdit(QTime(12, 0))
+        self.time_edit.setDisplayFormat("HH:mm")
+        form.addWidget(QLabel("执行时间"), 2, 0)
+        form.addWidget(self.time_edit, 2, 1)
+
+        self.wait_check = QCheckBox("等待上一项 GardenPilot 任务完成后再执行")
+        self.wait_check.setToolTip(
+            "到点时若另一个 GardenPilot 任务仍在运行，会等它结束后再执行本一次性计划；"
+            "不勾选则本次跳过。"
+        )
+        form.addWidget(QLabel("排队执行"), 3, 0)
+        form.addWidget(self.wait_check, 3, 1)
+        layout.addLayout(form)
+
+        if editing:
+            index = self.game_combo.findData(one_off.game)
+            if index >= 0:
+                self.game_combo.setCurrentIndex(index)
+            old_date = QDate.fromString(one_off.date_text, "yyyy-MM-dd")
+            if old_date.isValid():
+                self.date_edit.setMinimumDate(old_date if old_date < minimum else minimum)
+                self.date_edit.setDate(old_date)
+            old_time = QTime.fromString(one_off.time_text, "HH:mm")
+            if old_time.isValid():
+                self.time_edit.setTime(old_time)
+            self.wait_check.setChecked(bool(one_off.wait_previous))
+
+        hint = QLabel("到点后由 GardenPilot 在后台按当前每日配置执行该游戏，完成后写入今日收获。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setMinimumHeight(38)
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("保存" if editing else "创建")
+        save.setObjectName("start")
+        save.setMinimumHeight(38)
+        save.clicked.connect(self.accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+
+    def accept(self) -> None:  # noqa: N802 - Qt API
+        game = str(self.game_combo.currentData() or "")
+        date_text = self.date_edit.date().toString("yyyy-MM-dd")
+        time_text = self.time_edit.time().toString("HH:mm")
+        try:
+            scheduled = datetime.strptime(f"{date_text} {time_text}", "%Y-%m-%d %H:%M")
+        except ValueError:
+            QMessageBox.warning(self, "一次性计划", "日期或时间格式有误，请重新选择。")
+            return
+        editing = self.one_off is not None
+        if not editing and scheduled <= datetime.now():
+            QMessageBox.warning(self, "一次性计划", "执行时间已经过去，请选择之后的时间。")
+            return
+        label = GAME_LABELS.get(game, game)
+        for other in self._existing:
+            if self.one_off is not None and other.id == self.one_off.id:
+                continue
+            if other.game == game and other.date_text == date_text:
+                QMessageBox.warning(
+                    self,
+                    "一次性计划",
+                    f"{date_text} 已有一份{label}一次性计划，请先修改或删除原有计划。",
+                )
+                return
+        self._result = {
+            "game": game,
+            "date": date_text,
+            "time": time_text,
+            "wait_previous": self.wait_check.isChecked(),
+        }
+        super().accept()
+
+    def values(self) -> dict:
+        return dict(self._result)

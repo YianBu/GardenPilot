@@ -156,7 +156,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                 return
             self.log_info("当前不是周常排球场，返回菜单重新进入周常联赛")
 
-        self.log_info("赛前导航：ESC → 都市大亨 → 都市闲趣 → 排球之星 → 周常联赛 → 传送")
+        self.log_info("赛前导航：F5 → 都市大亨 → 都市闲趣 → 排球之星 → 周常联赛 → 传送")
         self._goto_city_tycoon()
         self._goto_city_fun()
         self._goto_volleyball_tile()
@@ -236,7 +236,35 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                 return True
         return False
 
+    def _in_city_tycoon(self) -> bool:
+        """都市大亨界面特征：左上角 F5 面板图标或界面里的「都市闲趣」入口。"""
+        if self.find_one(Labels.f5_panel, threshold=0.70) is not None:
+            return True
+        return (
+            self.find_one(
+                Labels.volleyball_menu_city_fun,
+                threshold=0.68,
+                horizontal_variance=0.01,
+                vertical_variance=0.01,
+            )
+            is not None
+        )
+
+    def _open_city_tycoon_f5(self) -> bool:
+        """在大世界按 F5 直接打开都市大亨界面。"""
+        for _ in range(3):
+            if self._in_city_tycoon():
+                return True
+            self.send_key("f5", after_sleep=1.5)
+            if self.wait_until(self._in_city_tycoon, time_out=6.0):
+                return True
+        return self._in_city_tycoon()
+
     def _goto_city_tycoon(self) -> None:
+        # 大世界按 F5 直接进入都市大亨；F5 未生效时再退回 ESC 菜单入口。
+        if self._open_city_tycoon_f5():
+            return
+        self.log_warning("排球：F5 未打开都市大亨，改用 ESC 菜单入口")
         # The phone menu sits on top of the live scene, so the icon template
         # can pick up the character.  A fixed relative click is the fallback.
         for _ in range(3):

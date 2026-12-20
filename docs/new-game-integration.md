@@ -240,9 +240,9 @@ class ExampleModule:
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return TASKS
 
-    def schedule_modules(self) -> tuple[tuple[str, str, str, str], ...]:
-        # (重复方式, task key, 显示名, 说明)
-        return (("每天", "example_daily", "示例每日", "示例每日：登录、领取与战斗。"),)
+    def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
+        # (task key, 显示名, 说明)
+        return (("example_daily", "示例每日", "示例每日：登录、领取与战斗。"),)
 
     def build_task(self, key: str, ctx: RunContext):
         if key != "example_daily":
@@ -317,17 +317,17 @@ elif key == "example":
 
 ## 9. 第六步：计划
 
-`schedule_modules()` 返回四元组：
+`schedule_modules()` 返回三元组：
 
 ```python
-(重复方式, task key, 显示名, 说明)
+(task key, 显示名, 说明)
 ```
 
-- 重复方式只能是 `"每天"` 或 `"每周"`；
+- 每个计划按启动时间每天触发，周常内容应集成到对应的每日任务里，不单独注册计划模块；
 - 显示名会出现在计划卡片和通知里；
 - 说明只用于计划编辑界面；
 - 计划文件里保存的是 task key，改显示名不会破坏旧计划；
-- 新增每日模块不会自动改变已有计划，用户需要自己把模块加到计划卡片。
+- 新增模块不会自动改变已有计划，用户需要自己把模块加到计划卡片。
 
 计划执行时按卡片顺序分组；同一游戏的多个 key 会在同一个 Worker 组里按顺序执行。
 

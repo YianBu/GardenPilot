@@ -228,7 +228,7 @@ class SettingsPage(QWidget):
         background_layout.addWidget(QLabel("关闭窗口时"), 0, 0)
         self.close_action_combo = QComboBox()
         for label, value in (
-            ("每次询问（退出或缩小到托盘）", "ask"),
+            ("每次询问（退出、重启或缩小到托盘）", "ask"),
             ("缩小到托盘继续运行", "tray"),
             ("直接退出 GardenPilot", "exit"),
         ):

@@ -1,10 +1,13 @@
 """二重螺旋每日任务的入口导航与领奖阶段。
 
-每日流程拆成三段，同一个引擎进程里依次执行：
+每日流程拆成五段，同一个引擎进程里依次执行：
 
 1. DnaDailyEntryTask：启动页 -> 大世界 -> 夜航手册 LV80 -> 模式页 -> 确认选择；
 2. 现有 AutoHedge / Auto65ArtifactTask_Fast：打 3 局避险或 3 波扼守；
-3. DnaDailyClaimTask：结算页退出委托 -> 今日行程 -> 全部领取 -> 200 档。
+3. DnaDailyClaimTask：结算页退出委托 -> 今日行程 -> 全部领取 -> 200 档；
+4. DnaBardPoemClaimTask：ESC 主菜单 -> 吟游诗集 -> 关自动补领提示 -> 全部领取；
+5. DnaGuildClaimTask：主菜单 -> 协会 -> 活跃徽章图标 -> 每日/每周考察逐个领取
+   -> 1500 活跃礼物盒（发光才领，灰勾跳过）。
 
 这样战斗逻辑完全复用原任务，每日层只负责菜单和领奖。
 """
@@ -17,6 +20,7 @@ import time
 from .auto_rounds import AutoRoundsMixin
 from .base_task import BaseDNATask
 from .menu_nav import DnaMenuNavigationMixin
+from .ui_defs import COORD
 
 
 MODE_HEDGE = "hedge"
@@ -56,6 +60,43 @@ COORD_REWARD_200 = (295, 552)
 # 活动/公告弹窗右上角 ×（1600x900 实拍：糖果梦工厂横幅）
 COORD_POPUP_CLOSE_X = (0.844, 0.24)
 
+# 吟游诗集 / 协会领奖
+BARD_TILE = "吟游诗集"
+GUILD_TILE = "协会"
+BARD_PAGE_MARKERS = ("见闻报酬", "转述见闻", "装饰报酬", "购买等级", "等级进度")
+BARD_POPUP_MARKERS = ("未领取的见闻任务奖励", "已自动补领")
+BARD_NO_POPUP_WAIT = 6.0
+GUILD_DETAIL_MARKERS = ("协会公告", "协会动态", "协会商店", "协会驻地", "协会详情")
+GUILD_TAB_DAILY = "每日考察"
+GUILD_TAB_WEEKLY = "每周考察"
+GUILD_CLAIM_BUTTON = "领取"
+GUILD_TAB_MAX_SCROLLS = 6
+GUILD_GIFT_MAX_TRIES = 3
+GUILD_GIFT_POPUP_WAIT = 4.0
+# 1500 礼物盒发光判据（采样区 SCREEN_BOX.GUILD_GIFT_1500_AREA，BGR 帧）：
+# 红点、金色发光圈或整体高亮任一命中即视为可领；已领取的灰勾三者都不命中。
+GUILD_GIFT_RED_RATIO = 0.002
+GUILD_GIFT_GOLD_RATIO = 0.02
+GUILD_GIFT_BRIGHT_RATIO = 0.05
+
+
+def _gift_region_glowing(region):
+    """判断 1500 礼物盒采样区（BGR）是否发光可领（图9 对图10）。"""
+    if region is None or getattr(region, "size", 0) == 0:
+        return False
+    rgb = region.astype("int16")
+    blue = rgb[..., 0]
+    green = rgb[..., 1]
+    red = rgb[..., 2]
+    red_dot = (red > 150) & (green < 95) & (blue < 95)
+    if float(red_dot.mean()) >= GUILD_GIFT_RED_RATIO:
+        return True
+    gold = (red > 170) & (green > 130) & (blue < 150) & ((red - blue) > 50)
+    if float(gold.mean()) >= GUILD_GIFT_GOLD_RATIO:
+        return True
+    bright = rgb.mean(axis=2) > 170
+    return float(bright.mean()) >= GUILD_GIFT_BRIGHT_RATIO
+
 LEVEL_80_RE = re.compile(r"LV\.?\s*80", re.IGNORECASE)
 LV_RE = re.compile(r"LV\.?\s*\d+", re.IGNORECASE)
 # 每日入口/领奖循环每次迭代都整屏 OCR；同一帧或预算窗口内直接复用上次结果。
@@ -91,6 +132,55 @@ class _DailyOcrMixin:
             if any(hint in item.name for hint in BLANK_HINTS):
                 self.click_box_random(item, after_sleep=0.6)
                 return True
+        return False
+
+    def _handle_reward_popup(self, texts):
+        """按老方法关闭空白提示/获得物品弹窗；返回 'blank' / 'reward' / ''。"""
+        if self._handle_blank(texts):
+            return "blank"
+        for item in texts:
+            if "获得物品" in item.name:
+                # 点屏幕下方空白处关闭，避免点到中间的奖励图标
+                self.click_relative(0.5, 0.88, after_sleep=1.0)
+                return "reward"
+        return ""
+
+    def _find_text_box(self, texts, needle, exact=False, min_x=0.0, max_x=1.0,
+                       min_y=0.0, max_y=1.0):
+        width = self.width or 1600
+        height = self.height or 900
+        for item in texts:
+            name = item.name.strip()
+            matched = (name == needle) if exact else (needle in name)
+            if not matched:
+                continue
+            cx = (item.x + item.width / 2.0) / width
+            cy = (item.y + item.height / 2.0) / height
+            if min_x <= cx <= max_x and min_y <= cy <= max_y:
+                return item
+        return None
+
+    def _ensure_main_menu(self, deadline=None):
+        """ESC 回到大世界 ESC 主菜单（图1），顺手关掉空白/获得物品弹窗。"""
+        if deadline is None:
+            deadline = time.time() + 20
+        next_esc = 0.0
+        while time.time() < deadline:
+            texts = self._refresh_texts()
+            handled = self._handle_reward_popup(texts)
+            if handled:
+                self.log_info("关闭弹窗：" + ("空白提示" if handled == "blank" else "获得物品"))
+                self.sleep(0.4)
+                continue
+            is_menu, _ = self.scan_main_menu_items()
+            if is_menu:
+                return True
+            now = time.time()
+            if now >= next_esc:
+                self._open_menu()
+                next_esc = time.time() + 1.2
+            else:
+                self.sleep(0.4)
         return False
 
     def _mode_of_title(self, texts):
@@ -601,3 +691,363 @@ class DnaClientEntryTask(DnaDailyEntryTask):
     """只负责从云游戏启动页进入大世界，后续交给迷津任务。"""
 
     stop_at_world = True
+
+
+class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
+    """在大世界 ESC 主菜单进入吟游诗集，关闭自动补领提示并点全部领取。"""
+
+    def run(self):
+        deadline = time.time() + 90
+        stage = "menu"        # menu -> claim -> popup
+        completed = False
+        tile_clicked_at = 0.0
+        next_esc = 0.0
+        clicked_at = 0.0
+        popup_closed = False
+        while time.time() < deadline:
+            texts = self._refresh_texts()
+            if stage in ("menu", "claim", "popup"):
+                handled = self._handle_reward_popup(texts)
+                if handled:
+                    self.log_info(
+                        "吟游诗集：关闭"
+                        + ("空白提示弹窗" if handled == "blank" else "获得物品弹窗")
+                    )
+                    if stage == "popup":
+                        popup_closed = True
+                    continue
+            is_menu, menu_items = self.scan_main_menu_items()
+
+            if stage == "menu":
+                if is_menu:
+                    now = time.time()
+                    if now - tile_clicked_at < 2.2:
+                        self.sleep(0.4)
+                        continue
+                    tile = next(
+                        (item for item in menu_items if item.name.strip() == BARD_TILE),
+                        None,
+                    )
+                    if tile is not None:
+                        self.log_info("吟游诗集：点击主菜单瓦片")
+                        self.click_box_random(tile, after_sleep=1.5)
+                    else:
+                        self.log_info("吟游诗集：主菜单没读到瓦片文字，按固定坐标点击")
+                        self.click_ui_coord(COORD.BARD_TILE, name="bard_menu_tile",
+                                            after_sleep=1.5)
+                    tile_clicked_at = time.time()
+                    continue
+                if self._is_bard_page(texts):
+                    stage = "claim"
+                    continue
+                now = time.time()
+                # 刚点完瓦片给页面留加载时间，别立刻 ESC 把它退掉
+                if now - tile_clicked_at < 4.0:
+                    self.sleep(0.4)
+                    continue
+                if now >= next_esc:
+                    self._open_menu()
+                    next_esc = time.time() + 1.2
+                else:
+                    self.sleep(0.4)
+                continue
+
+            if stage == "claim":
+                if is_menu:
+                    stage = "menu"
+                    continue
+                claim_box = self._find_bard_claim_button(texts)
+                if claim_box is not None:
+                    self.log_info("吟游诗集：点击全部领取")
+                    self.click_box_random(claim_box, after_sleep=1.2)
+                    clicked_at = time.time()
+                    popup_closed = False
+                    stage = "popup"
+                    continue
+                if self._is_bard_page(texts):
+                    self.log_info("吟游诗集：页面已打开但未读到全部领取文字，按固定坐标点击")
+                    self.click_ui_coord(COORD.BARD_CLAIM_ALL, name="bard_claim_all",
+                                        after_sleep=1.2)
+                    clicked_at = time.time()
+                    popup_closed = False
+                    stage = "popup"
+                    continue
+                self.sleep(0.5)
+                continue
+
+            if stage == "popup":
+                if popup_closed:
+                    self.log_info("吟游诗集：已关闭领取弹窗，领奖完成")
+                    completed = True
+                    break
+                if time.time() - clicked_at >= BARD_NO_POPUP_WAIT:
+                    self.log_info("吟游诗集：点击全部领取后未出现弹窗，按已领完处理")
+                    completed = True
+                    break
+                if is_menu:
+                    # 误回到菜单：重新走一次，别把没领的当成已领
+                    stage = "menu"
+                    continue
+                self.sleep(0.4)
+                continue
+
+        if not completed:
+            self.log_info("吟游诗集：超时未完成领奖")
+            raise RuntimeError("吟游诗集领奖超时")
+        self.info_set("bard_claimed", True)
+        self.log_info("吟游诗集：ESC 返回主菜单")
+        if not self._ensure_main_menu(time.time() + 20):
+            self.log_info("吟游诗集：未能回到主菜单，交给协会领奖继续")
+
+    def _is_bard_page(self, texts):
+        if self._find_bard_claim_button(texts) is not None:
+            return True
+        return any(
+            marker in item.name for item in texts for marker in BARD_PAGE_MARKERS
+        )
+
+    def _find_bard_claim_button(self, texts):
+        # 右下角按键提示「Space 全部领取」也含这四个字，只认下方中间的金色按钮
+        return self._find_text_box(texts, CLAIM_ALL, exact=True,
+                                   min_x=0.30, max_x=0.70,
+                                   min_y=0.60, max_y=0.92)
+
+
+class DnaGuildClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
+    """从大世界 ESC 主菜单进入协会任务，逐个领取考察奖励和 1500 活跃礼物盒。"""
+
+    def run(self):
+        deadline = time.time() + 180
+        stage = "enter"       # enter -> badge -> tabs -> gift -> leave
+        done = False
+        current_tab = "daily"
+        tab_synced = False
+        tab_scrolls = 0
+        tile_clicked_at = 0.0
+        next_action_at = 0.0
+        badge_clicked_at = 0.0
+        gift_tries = 0
+        gift_clicked_at = 0.0
+        gift_awaiting_popup = False
+        gift_cooldown_until = 0.0
+        unknown_since = 0.0
+        while time.time() < deadline:
+            texts = self._refresh_texts()
+            names = self._names(texts)
+            handled = self._handle_reward_popup(texts)
+            if handled:
+                self.log_info(
+                    "协会领奖：关闭"
+                    + ("空白提示弹窗" if handled == "blank" else "获得物品弹窗")
+                )
+                if gift_awaiting_popup:
+                    gift_awaiting_popup = False
+                    gift_cooldown_until = time.time() + 0.8
+                unknown_since = 0.0
+                continue
+
+            if stage == "leave":
+                done = True
+                break
+
+            is_menu, menu_items = self.scan_main_menu_items()
+            if is_menu:
+                unknown_since = 0.0
+                now = time.time()
+                if now - tile_clicked_at < 2.2:
+                    self.sleep(0.4)
+                    continue
+                tile = next(
+                    (item for item in menu_items if item.name.strip() == GUILD_TILE),
+                    None,
+                )
+                if tile is not None:
+                    self.log_info("协会领奖：点击主菜单「协会」瓦片")
+                    self.click_box_random(tile, after_sleep=1.5)
+                else:
+                    self.log_info("协会领奖：主菜单没读到协会瓦片文字，按固定坐标点击")
+                    self.click_ui_coord(COORD.GUILD_TILE, name="guild_menu_tile",
+                                        after_sleep=1.5)
+                tile_clicked_at = time.time()
+                if stage == "enter":
+                    stage = "badge"
+                elif stage in ("tabs", "gift"):
+                    stage = "badge"
+                continue
+
+            if self._is_guild_detail_page(names):
+                unknown_since = 0.0
+                now = time.time()
+                if now - badge_clicked_at < 2.0:
+                    self.sleep(0.4)
+                    continue
+                point = self._guild_badge_point(texts)
+                self.log_info("协会领奖：点击「本周个人活跃」左侧金色徽章图标")
+                self.click_ui_coord(point, name="guild_activity_badge", after_sleep=1.5)
+                badge_clicked_at = now
+                stage = "badge"
+                continue
+
+            if self._is_guild_tasks_page(names):
+                unknown_since = 0.0
+                if stage in ("enter", "badge"):
+                    stage = "tabs"
+                    current_tab = "daily"
+                    tab_synced = False
+                    tab_scrolls = 0
+                    gift_tries = 0
+                    gift_awaiting_popup = False
+                now = time.time()
+                if stage == "tabs":
+                    if not tab_synced:
+                        tab_name = (GUILD_TAB_DAILY if current_tab == "daily"
+                                    else GUILD_TAB_WEEKLY)
+                        tab_box = self._find_text_box(texts, tab_name, exact=True,
+                                                      min_x=0.0, max_x=0.45,
+                                                      min_y=0.0, max_y=0.6)
+                        self.log_info("协会领奖：切换到" + tab_name)
+                        if tab_box is not None:
+                            self.click_box_random(tab_box, after_sleep=1.0)
+                        else:
+                            tab_coord = (COORD.GUILD_DAILY_TAB
+                                         if current_tab == "daily"
+                                         else COORD.GUILD_WEEKLY_TAB)
+                            self.click_ui_coord(tab_coord,
+                                                name=f"guild_tab_{current_tab}",
+                                                after_sleep=1.0)
+                        tab_synced = True
+                        tab_scrolls = 0
+                        continue
+                    claim_box = self._find_guild_claim_button(texts)
+                    if claim_box is not None:
+                        self.log_info(
+                            "协会领奖：领取"
+                            + ("每日考察" if current_tab == "daily" else "每周考察")
+                            + "任务奖励"
+                        )
+                        self.click_box_random(claim_box, after_sleep=1.2)
+                        continue
+                    if tab_scrolls < GUILD_TAB_MAX_SCROLLS:
+                        tab_scrolls += 1
+                        self.scroll(int((self.width or 1600) * 0.62),
+                                    int((self.height or 900) * 0.45), -5)
+                        self.sleep(0.8)
+                        continue
+                    if current_tab == "daily":
+                        current_tab = "weekly"
+                        tab_synced = False
+                        tab_scrolls = 0
+                        continue
+                    self.log_info("协会领奖：每日考察与每周考察已无可领取奖励，检查 1500 活跃礼物盒")
+                    stage = "gift"
+                    gift_tries = 0
+                    gift_awaiting_popup = False
+                    continue
+
+                if stage == "gift":
+                    if (gift_awaiting_popup
+                            and now - gift_clicked_at < GUILD_GIFT_POPUP_WAIT):
+                        self.sleep(0.3)
+                        continue
+                    gift_awaiting_popup = False
+                    if now < gift_cooldown_until:
+                        self.sleep(0.3)
+                        continue
+                    if not self._guild_gift_glowing():
+                        self.log_info("协会领奖：1500 活跃礼物盒无发光（灰勾已完成），跳过")
+                        stage = "leave"
+                        continue
+                    if gift_tries >= GUILD_GIFT_MAX_TRIES:
+                        self.log_info(
+                            f"协会领奖：1500 礼物盒点击 {gift_tries} 次后仍发光，按已处理结束"
+                        )
+                        stage = "leave"
+                        continue
+                    gift_tries += 1
+                    self.log_info(f"协会领奖：点击 1500 活跃礼物盒（第 {gift_tries} 次）")
+                    gift_clicked_at = time.time()
+                    self.click_ui_coord(COORD.GUILD_GIFT_1500, name="guild_gift_1500",
+                                        after_sleep=1.5)
+                    gift_awaiting_popup = True
+                    gift_cooldown_until = time.time() + 0.8
+                    continue
+                continue
+
+            # 未知页面（加载过场、没读到文字的弹窗等）：先等，持续认不出再处理
+            now = time.time()
+            if not unknown_since:
+                unknown_since = now
+            if now - unknown_since >= 3.0 and now >= next_action_at:
+                if stage in ("enter", "badge"):
+                    self.log_info("协会领奖：页面未识别，ESC 退回上层重走")
+                    self._open_menu()
+                    next_action_at = now + 2.0
+                else:
+                    self.log_info("协会领奖：页面未识别，点左侧空白尝试关闭弹窗")
+                    self.click_relative(0.04, 0.5, after_sleep=0.8)
+                    next_action_at = now + 2.5
+                unknown_since = 0.0
+                continue
+            self.sleep(0.4)
+
+        if not done:
+            self.log_info("协会领奖：超时未完成领奖")
+            raise RuntimeError("协会领奖超时")
+        self.info_set("guild_claimed", True)
+        self.log_info("协会领奖：ESC 退回主菜单")
+        if not self._ensure_main_menu(time.time() + 20):
+            self.log_info("协会领奖：未能回到主菜单，保留当前画面")
+
+    def _is_guild_detail_page(self, names):
+        return any(marker in name for name in names for marker in GUILD_DETAIL_MARKERS)
+
+    def _is_guild_tasks_page(self, names):
+        return (
+            any(name.strip() in (GUILD_TAB_DAILY, GUILD_TAB_WEEKLY) for name in names)
+            or any("协会任务" in name for name in names)
+        )
+
+    def _guild_badge_point(self, texts):
+        box = self._find_text_box(texts, "本周个人活跃")
+        if box is None:
+            return COORD.GUILD_ACTIVITY_BADGE
+        # 文字左侧约 50px、下方约 42px 是金色徽章图标中心（1600x900 基准）；
+        # 用户强调不能点「本周个人活跃」文字本身。
+        width = self.width or 1600
+        height = self.height or 900
+        x = box.x * 1600.0 / width - 50
+        y = box.y * 900.0 / height + 42
+        return (max(8, int(round(x))), max(8, int(round(y))))
+
+    def _find_guild_claim_button(self, texts):
+        width = self.width or 1600
+        height = self.height or 900
+        candidates = []
+        for item in texts:
+            if item.name.strip() != GUILD_CLAIM_BUTTON:
+                continue
+            cx = (item.x + item.width / 2.0) / width
+            cy = (item.y + item.height / 2.0) / height
+            # 排除右下角「Space 全部领取」提示，只认任务行右侧的「领取」按钮
+            if cx >= 0.45 and cy <= 0.80:
+                candidates.append(item)
+        if not candidates:
+            return None
+        return min(candidates, key=lambda item: (item.y, item.x))
+
+    def _guild_gift_glowing(self):
+        try:
+            frame = self.next_frame()
+        except Exception:
+            frame = self.frame
+        if frame is None:
+            return False
+        box = self.screen_box("GUILD_GIFT_1500_AREA")
+        height, width = frame.shape[:2]
+        x0 = max(0, int(box.x))
+        y0 = max(0, int(box.y))
+        x1 = min(width, int(box.x + box.width))
+        y1 = min(height, int(box.y + box.height))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return False
+        return _gift_region_glowing(frame[y0:y1, x0:x1])

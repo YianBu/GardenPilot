@@ -20,7 +20,7 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 
 `DnaPage` 集中承载每日/周常两个分段，`garden_app.py` 只保留页面构建和任务信号接线。`DnaTaskPage` 沿用 `WeeklyTasksPage` 的共享设置行；`DnaDailyOptions` 与 `DnaWeeklyPage` 统一经 `dna/settings.py` 读写任务配置；页面截图/帧转换统一使用 `ui_common.frame_to_pixmap`。
 
-`DnaDailyRunPage` 的步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的 `starting / running / 每日入口 … / 每日战斗 … / 每日领奖 / 周一检查迷津进度` 经 `engine_runner` 的 `on_status` 进入 `set_status`，结束由 `已完成 / 运行失败 / 已停止` 收尾；运行中的「每日入口 避险 1/5」「每日战斗 避险 1/5」等实时阶段显示为当前步骤的说明。步骤为 启动云游戏并登录 → 进入大世界 → 夜航手册 · 战斗 3 轮 → 今日行程领奖（勾选附加任务时再加 检查每周迷津）。「本次配置」默认折叠为摘要，点「编辑」展开 `DnaDailyOptions`。对外控件名与 `selected_keys()` 不变。
+`DnaDailyRunPage` 的步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的 `starting / running / 每日入口 … / 每日战斗 … / 每日领奖 / 吟游诗集领奖 / 协会领奖 / 周一检查迷津进度` 经 `engine_runner` 的 `on_status` 进入 `set_status`，结束由 `已完成 / 运行失败 / 已停止` 收尾；运行中的「每日入口 避险 1/5」「每日战斗 避险 1/5」等实时阶段显示为当前步骤的说明。步骤为 启动云游戏并登录 → 进入大世界 → 夜航手册 · 战斗 3 轮 → 今日行程领奖 → 吟游诗集领奖 → 协会领奖（勾选附加任务时再加 检查每周迷津）。「本次配置」默认折叠为摘要，点「编辑」展开 `DnaDailyOptions`。对外控件名与 `selected_keys()` 不变。
 
 ## 任务
 
@@ -29,7 +29,7 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 
 | key | 名称 | 说明 |
 | --- | --- | --- |
-| dna_daily | 二重螺旋每日 | 启动云游戏、夜航手册 LV80、避险或扼守 3 轮、全部领取与 200 档，完成后关闭云游戏。 |
+| dna_daily | 二重螺旋每日 | 启动云游戏、夜航手册 LV80、避险或扼守 3 轮、全部领取与 200 档，再从 ESC 主菜单领取吟游诗集与协会每日/每周考察和 1500 活跃礼物盒，完成后关闭云游戏。 |
 | dna_mijin | 二重螺旋-迷津 | 从大世界走进迷津入口，只用止流手法战斗；默认打满 5 局后进本周行迹点全部领取。 |
 
 两个任务都是 GardenPilot 的普通任务卡片，但模块声明了 owns_game_session：
@@ -41,7 +41,7 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 云游戏窗口策略：手动停止、任务报错都保留 Edge 云游戏；只有计划任务成功跑完
 （每日领完 200、每周迷津领完本周行迹）才关闭云游戏。
 
-每日任务（启动页 -> 夜航手册 -> 3 轮 -> 领奖）的需求和实现约定见
+每日任务（启动页 -> 夜航手册 -> 3 轮 -> 领奖 -> 吟游诗集领奖 -> 协会领奖）的需求和实现约定见
 docs/dna-daily-requirements.md。
 
 ## 引擎位置
@@ -68,6 +68,9 @@ GardenPilot 的主进程用自己的 Python；二重螺旋引擎使用带 Playwr
 ## 云游戏
 
 - 页面地址：https://dna.yingxiong.com/cloudgame/
+- Edge 由引擎以独立进程启动（`detachable` + CDP 端口 19333），不由 Playwright 驱动托管：
+  手动停止只断开 CDP 连接并结束引擎进程，云游戏窗口保留；下次运行会复用仍然开着的窗口，
+  用户关掉窗口后则重新启动。
 - 窗口内容区固定 1600x900，模块内有定时锁定，手动缩放会被拉回。
 - 关闭假 pointer lock，保留真实 pointer lock；同时关闭 navigator.keyboard.lock，
   避免 Alt+Tab / Win 被页面吞掉。
@@ -86,6 +89,6 @@ config/dna/ 下的 Game Hotkey Config、挂机设置、Monthly Card Config 与�
 
 ## 计划
 
-二重螺旋模块向计划列表注册两条：每日计划里的「二重螺旋每日」和每周计划里的
-「二重螺旋-迷津」。两条仍可从二重螺旋页面的「每日任务 / 周常任务」分段单独运行；
-计划执行顺序按任务卡片排列，前一项结束并退出云游戏后再执行下一项。
+二重螺旋模块向计划列表注册一项：「二重螺旋每日」。周一的迷津检查已集成到每日流程的
+附加任务里，「二重螺旋每日」与「二重螺旋-迷津」仍可从二重螺旋页面的「每日任务 /
+周常任务」分段单独运行；计划执行顺序按任务卡片排列，前一项结束并退出云游戏后再执行下一项。

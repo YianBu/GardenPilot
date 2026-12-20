@@ -18,6 +18,7 @@ import numpy as np
 from PySide6.QtCore import (
     QMimeData,
     QObject,
+    QProcess,
     QRect,
     QSignalBlocker,
     QSize,
@@ -89,8 +90,9 @@ sys.path.insert(0, str(GARDEN_DIR))
 import cv2
 
 from garden_pilot.capture import WindowCapture, create_capture
-from garden_pilot.run_hud import HudRow, RunHud
+from garden_pilot.run_hud import HudRow, RunHud, hud_group_rows
 from garden_pilot.ui_common import (
+    HarvestCard,
     TaskBoard,
     WeeklyTasksPage,
     append_log_line,
@@ -117,7 +119,7 @@ from garden_pilot.app_settings import (
     load_settings as load_app_settings,
     save_settings as save_app_settings,
 )
-from garden_pilot.games import get_game
+from garden_pilot.games import WW, get_game
 from garden_pilot.hotkeys import (
     ACTION_LABELS,
     ACTION_STOP,
@@ -140,20 +142,26 @@ from garden_pilot.notifications import (
     validate_api_url as validate_serverchan_url,
 )
 from garden_pilot.paths import ASSETS_DIR, CONFIG_DIR, ICON_PATH, LOG_DIR, TEMPLATE_DIR
-from garden_pilot.ui_theme import app_qss
-from garden_pilot.ui_icons import badge_icon, nav_badge
+from garden_pilot.ui_theme import BRAND, GAME_SIGNAL, game_signal, app_qss
 from garden_pilot.plans import (
     PLANS_PATH,
+    OneOffPlan,
     Plan,
+    delete_one_off_plan,
     delete_plan,
+    load_one_off_plans,
     load_plans,
+    new_one_off_id,
     new_plan_id,
     normalize_plan_keys,
+    one_off_games_on,
     plan_from_windows_task,
     save_plans,
     split_plan_lanes,
+    strip_one_off_games,
     task_lane,
     unique_plan_name,
+    upsert_one_off_plan,
     upsert_plan,
 )
 from garden_pilot.scheduler import (
@@ -161,7 +169,6 @@ from garden_pilot.scheduler import (
     SchedulerError,
     TaskScheduler,
     WAKE_TASK_NAME,
-    WEEKDAY_NAMES,
 )
 from garden_pilot.tasks import (
     DEFAULT_TASKS,
@@ -174,7 +181,6 @@ from garden_pilot.tasks import (
     notification_task_label,
     report_task_label,
     schedule_plan_name,
-    schedule_modules_for,
     task_names,
 )
 from garden_pilot.nte import gifts as gift_profiles
@@ -210,6 +216,7 @@ from garden_pilot.run_reports import (
     latest_plan_result,
     latest_task_result,
     load_history,
+    logical_day,
     open_daily_report,
     open_report,
     open_report_folder,
@@ -224,12 +231,22 @@ from garden_pilot.nte.settings import (
     pilgrimage_target_options,
     save_settings as save_nte_settings,
 )
-from garden_pilot.window import enable_dpi_awareness, find_game_window
+from garden_pilot.window import (
+    enable_dpi_awareness,
+    ensure_game_window_size,
+    find_game_window,
+)
 
 from run_garden import HCENTER_FEATURES, VCENTER_FEATURES
 from garden_pilot.ui_logs import LOG_SOURCES, LogsPage
 from garden_pilot.ui_reports import ReportsPage
-from garden_pilot.ui_schedule import ModuleChip, ModuleLink, ScheduleCard, ScheduleDialog
+from garden_pilot.ui_schedule import (
+    ModuleChip,
+    ModuleLink,
+    OneOffDialog,
+    ScheduleCard,
+    ScheduleDialog,
+)
 from garden_pilot.ui_settings import HotkeyEdit, SettingsPage
 
 _RUNTIME_LOG_LOCK = threading.Lock()
@@ -353,6 +370,7 @@ class Worker(QObject):
         self.use_ocr = use_ocr
         self.foreground = foreground
         self.runner = None
+        self.current_key = ""
         self.stop_requested = False
 
     def stop(self) -> None:
@@ -395,6 +413,7 @@ class Worker(QObject):
                             on_frame=self.preview.emit,
                         )
                         self.runner = runner
+                        self.current_key = key
                         self.log.emit(f"开始任务：{spec.name}")
                         try:
                             runner.run()
@@ -414,6 +433,9 @@ class Worker(QObject):
                 window = find_game_window(game)
                 if window is None:
                     raise RuntimeError(f"没有找到{game.name}窗口，请先启动游戏")
+                if game_key in ("nte", "wuthering"):
+                    ensure_game_window_size(game, self.log.emit)
+                    window = find_game_window(game) or window
                 templates = load_templates(game)
                 capture, backend = create_capture(window, screen=game.screen)
                 captures.append(capture)
@@ -460,6 +482,7 @@ class Worker(QObject):
                         on_frame=self.preview.emit,
                     )
                     self.runner = runner
+                    self.current_key = key
                     self.log.emit(f"开始任务：{spec.name}")
                     try:
                         runner.run()
@@ -486,6 +509,7 @@ class Worker(QObject):
             for capture in captures:
                 capture.close()
             self.runner = None
+            self.current_key = ""
             if failures and not self.stop_requested and not fatal_error:
                 self.failed.emit("；".join(failures))
             self.finished.emit()
@@ -625,13 +649,11 @@ class AutoLaneState:
         label: str,
         task_keys: list[str],
         groups: list[tuple[str, list[str]]],
-        close_game_after: bool = False,
     ) -> None:
         self.lane_id = lane_id
         self.label = label
         self.task_keys = list(task_keys)
         self.groups = list(groups)
-        self.close_game_after = bool(close_game_after)
         self.current_kind = ""
         self.current_keys: list[str] = []
         self.active_label = ""
@@ -706,6 +728,70 @@ def _notification_failure_flows(error: str, fallback: str = "") -> str:
     return "、".join(flows) or fallback
 
 
+def _task_result_entry(item: dict) -> dict | None:
+    """Per-plan-step result used by notification task lines."""
+    tasks = item.get("tasks")
+    name = ""
+    if isinstance(tasks, (list, tuple)):
+        name = "、".join(str(part) for part in tasks if part)
+    elif tasks:
+        name = str(tasks)
+    if not name.strip():
+        name = str(item.get("module") or item.get("label") or "").strip()
+    name = name.strip()
+    if not name:
+        return None
+    return {
+        "name": name,
+        "outcome": str(item.get("outcome") or "").strip(),
+        "flow": str(item.get("flow") or "").strip(),
+        "error": str(item.get("error") or "").strip(),
+    }
+
+
+def _signal_dot_icon(color: str, diameter: int = 8) -> QIcon:
+    """Antialiased round game signal dot for the rail navigation."""
+    scale = 2
+    pixmap = QPixmap(diameter * scale, diameter * scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(scale)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawEllipse(0.0, 0.0, float(diameter), float(diameter))
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _emblem_pixmap(size: int = 30) -> QPixmap:
+    """Garden sprout emblem shown at the top of the rail."""
+    scale = 2
+    pixmap = QPixmap(size * scale, size * scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(scale)
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(str(ASSETS_DIR / "emblem.svg"))
+        if renderer.isValid():
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            renderer.render(painter, QRect(0, 0, size, size))
+            painter.end()
+            return pixmap
+    except Exception:
+        pass
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(BRAND))
+    painter.drawRoundedRect(QRect(0, 0, size, size), 9, 9)
+    painter.end()
+    return pixmap
+
+
 class GardenWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -735,6 +821,8 @@ class GardenWindow(QMainWindow):
         self._serverchan_pending = 0
         self._quit_after_notifications = False
         self._force_quit = False
+        self._restart_pending = False
+        self._restart_requested = False
         self.tray: QSystemTrayIcon | None = None
         self._background_notice_shown = False
         self._background_run_active = False
@@ -780,7 +868,7 @@ class GardenWindow(QMainWindow):
         self._auto_wait_logged = 0.0
         self._auto_lock = AutoRunLock()
         self._auto_plans: list[tuple[str, list[str]]] = []
-        self._auto_close_game_after = False
+        self._active_auto_step: tuple[str, list[str]] | None = None
         self._auto_sequence_active = False
         self._active_auto_game = ""
         self._auto_advance_pending = False
@@ -851,16 +939,27 @@ class GardenWindow(QMainWindow):
         rail.setObjectName("rail")
         rail.setFixedWidth(212)
         rail_layout = QVBoxLayout(rail)
-        rail_layout.setContentsMargins(18, 22, 18, 18)
+        rail_layout.setContentsMargins(16, 20, 16, 18)
         rail_layout.setSpacing(6)
 
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(9)
+        emblem = QLabel()
+        emblem.setObjectName("brandEmblem")
+        emblem.setFixedSize(30, 30)
+        emblem.setPixmap(_emblem_pixmap(30))
+        brand_row.addWidget(emblem)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
         brand = QLabel("GardenPilot")
         brand.setObjectName("brand")
-        rail_layout.addWidget(brand)
+        brand_text.addWidget(brand)
         brand_sub = QLabel("二游自动化小助手")
         brand_sub.setObjectName("brandSub")
-        rail_layout.addWidget(brand_sub)
-        rail_layout.addSpacing(24)
+        brand_text.addWidget(brand_sub)
+        brand_row.addLayout(brand_text, 1)
+        rail_layout.addLayout(brand_row)
+        rail_layout.addSpacing(22)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -877,23 +976,20 @@ class GardenWindow(QMainWindow):
         self._page_index = {
             key: index for index, (key, _label) in enumerate(self.page_entries)
         }
-        for index, (_key, text) in enumerate(self.page_entries):
+        for index, (key, text) in enumerate(self.page_entries):
             button = QPushButton(text)
             button.setObjectName("nav")
-            glyph, tone = nav_badge(_key)
-            button.setIcon(badge_icon(glyph, tone))
-            button.setIconSize(QSize(20, 20))
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
+            if key in GAME_SIGNAL:
+                button.setIcon(_signal_dot_icon(game_signal(key)))
+                button.setIconSize(QSize(8, 8))
             self.nav_group.addButton(button, index)
             rail_layout.addWidget(button)
             self.nav_buttons.append(button)
         self.nav_group.idClicked.connect(self.show_page)
 
         rail_layout.addStretch(1)
-        foot = QLabel("本地运行 · 无遥测\n计划由 GardenPilot 触发")
-        foot.setObjectName("railFoot")
-        rail_layout.addWidget(foot)
         shell.addWidget(rail)
 
         content = QWidget()
@@ -906,7 +1002,7 @@ class GardenWindow(QMainWindow):
         titles.setSpacing(2)
         self.page_title = QLabel("鸣潮")
         self.page_title.setObjectName("pageTitle")
-        self.page_subtitle = QLabel("每日任务按完整流程执行；周常任务为周常乐园。")
+        self.page_subtitle = QLabel(WW.subtitle)
         self.page_subtitle.setObjectName("pageSub")
         titles.addWidget(self.page_title)
         titles.addWidget(self.page_subtitle)
@@ -999,14 +1095,10 @@ class GardenWindow(QMainWindow):
         self.schedule_hint.setObjectName("hint")
         bar.addWidget(self.schedule_hint)
         bar.addStretch(1)
-        self.new_daily_button = QPushButton("+ 新建每日计划")
-        self.new_daily_button.setObjectName("start")
-        self.new_daily_button.clicked.connect(lambda: self.create_schedule("每天"))
-        bar.addWidget(self.new_daily_button)
-        self.new_weekly_button = QPushButton("+ 新建每周计划")
-        self.new_weekly_button.setObjectName("ghost")
-        self.new_weekly_button.clicked.connect(lambda: self.create_schedule("每周"))
-        bar.addWidget(self.new_weekly_button)
+        self.new_plan_button = QPushButton("+ 新建计划")
+        self.new_plan_button.setObjectName("start")
+        self.new_plan_button.clicked.connect(self.create_schedule)
+        bar.addWidget(self.new_plan_button)
         refresh = QPushButton("刷新")
         refresh.setObjectName("ghost")
         refresh.clicked.connect(self.refresh_schedules)
@@ -1020,6 +1112,9 @@ class GardenWindow(QMainWindow):
         bar.addWidget(self.stop_all_button)
         layout.addLayout(bar)
 
+        self.harvest_card = HarvestCard()
+        layout.addWidget(self.harvest_card)
+
         self.schedule_scroll = QScrollArea()
         self.schedule_scroll.setWidgetResizable(True)
         self.schedule_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1032,30 +1127,43 @@ class GardenWindow(QMainWindow):
         self._selected_schedule_id = ""
         layout.addWidget(self.schedule_scroll, 1)
 
-        time_group = QGroupBox("执行时间")
-        time_layout = QVBoxLayout(time_group)
-        time_layout.setContentsMargins(12, 14, 12, 10)
-        time_layout.setSpacing(6)
-        self.schedule_time_hint = QLabel(
-            "按计划任务里设置的触发时间排序，显示计划名称和重复方式。"
+        one_off_group = QGroupBox("一次性计划")
+        one_off_box = QVBoxLayout(one_off_group)
+        one_off_box.setContentsMargins(14, 6, 14, 10)
+        one_off_box.setSpacing(6)
+        one_off_head = QHBoxLayout()
+        one_off_head.setSpacing(8)
+        self.one_off_hint = QLabel(
+            "到点执行该游戏每日任务；当天主计划会跳过它。"
         )
-        self.schedule_time_hint.setObjectName("hint")
-        time_layout.addWidget(self.schedule_time_hint)
-        self.schedule_time_scroll = QScrollArea()
-        self.schedule_time_scroll.setWidgetResizable(True)
-        self.schedule_time_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.schedule_time_scroll.setMaximumHeight(120)
-        self.schedule_time_host = QWidget()
-        self.schedule_time_layout = QVBoxLayout(self.schedule_time_host)
-        self.schedule_time_layout.setContentsMargins(0, 0, 6, 0)
-        self.schedule_time_layout.setSpacing(5)
-        self.schedule_time_scroll.setWidget(self.schedule_time_host)
-        time_layout.addWidget(self.schedule_time_scroll)
-        time_group.setMaximumHeight(210)
+        self.one_off_hint.setObjectName("hint")
+        self.one_off_hint.setWordWrap(True)
+        one_off_head.addWidget(self.one_off_hint, 1)
+        self.new_one_off_button = QPushButton("+ 新建")
+        self.new_one_off_button.setObjectName("ghost")
+        self.new_one_off_button.setFixedHeight(26)
+        self.new_one_off_button.setStyleSheet(
+            "QPushButton { padding: 2px 10px; font-size: 12px; }"
+        )
+        self.new_one_off_button.clicked.connect(self.create_one_off)
+        one_off_head.addWidget(self.new_one_off_button, 0, Qt.AlignTop)
+        one_off_box.addLayout(one_off_head)
+        self.one_off_scroll = QScrollArea()
+        self.one_off_scroll.setWidgetResizable(True)
+        self.one_off_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.one_off_scroll.setMaximumHeight(110)
+        self.one_off_host = QWidget()
+        self.one_off_rows_layout = QVBoxLayout(self.one_off_host)
+        self.one_off_rows_layout.setContentsMargins(0, 0, 6, 0)
+        self.one_off_rows_layout.setSpacing(5)
+        self.one_off_scroll.setWidget(self.one_off_host)
+        one_off_box.addWidget(self.one_off_scroll)
+        one_off_group.setMaximumHeight(220)
+        self._one_off_rows: list[QWidget] = []
 
         progress = QGroupBox("运行进度")
         progress_layout = QVBoxLayout(progress)
-        progress_layout.setContentsMargins(12, 14, 12, 10)
+        progress_layout.setContentsMargins(14, 6, 14, 10)
         progress_layout.setSpacing(6)
         status_row = QHBoxLayout()
         self.schedule_status = QLabel("当前步骤：空闲")
@@ -1064,6 +1172,8 @@ class GardenWindow(QMainWindow):
         status_row.addStretch(1)
         clear_log = QPushButton("清空日志")
         clear_log.setObjectName("ghost")
+        clear_log.setFixedHeight(26)
+        clear_log.setStyleSheet("QPushButton { padding: 2px 10px; font-size: 12px; }")
         status_row.addWidget(clear_log)
         progress_layout.addLayout(status_row)
         self.schedule_log = QPlainTextEdit()
@@ -1079,11 +1189,11 @@ class GardenWindow(QMainWindow):
         )
         clear_log.clicked.connect(self._clear_schedule_log)
         progress_layout.addWidget(self.schedule_log)
-        progress.setMaximumHeight(210)
+        progress.setMaximumHeight(220)
 
         bottom = QHBoxLayout()
         bottom.setSpacing(12)
-        bottom.addWidget(time_group, 2)
+        bottom.addWidget(one_off_group, 2)
         bottom.addWidget(progress, 3)
         layout.addLayout(bottom, 0)
         try:
@@ -1124,23 +1234,12 @@ class GardenWindow(QMainWindow):
             module = self.game_modules[key]
             self._last_game_key = key
             self.page_title.setText(module.profile.name)
-            if key == "wuthering":
-                self.page_subtitle.setText("每日任务按完整流程执行；周常任务为周常乐园。")
-            elif key == "nte":
-                self.page_subtitle.setText(
-                    "每日任务按勾选执行；周常任务含排球与钓鱼；羁遇赠礼使用独立档案。"
-                )
-            elif key == "dna":
-                self.page_subtitle.setText(
-                    "每日任务自动启动云游戏并领取每日奖励；周常任务自动完成迷津。"
-                )
-            else:
-                self.page_subtitle.setText(module.profile.subtitle or "自动化任务。")
+            self.page_subtitle.setText(module.profile.subtitle or "自动化任务。")
             return
         if key == "schedule":
             self.page_title.setText("计划任务")
             self.page_subtitle.setText(
-                "把每日或每周任务挂到启动时间下面，按卡片顺序执行。"
+                "把任务挂到启动时间下面，按卡片顺序执行。"
             )
             self.refresh_schedules()
         elif key == "reports":
@@ -1261,6 +1360,14 @@ class GardenWindow(QMainWindow):
         summary["module"] = module_label
         if outcome == "failed":
             summary["flow"] = _notification_failure_flows(summary["error"], module_label)
+        summary["task_results"] = [
+            {
+                "name": module_label,
+                "outcome": outcome,
+                "flow": str(summary.get("flow") or ""),
+                "error": str(summary.get("error") or "").strip(),
+            }
+        ]
         reset_hour = int(getattr(self.app_settings, "daily_reset_hour", 5))
         is_daily = outcome == "success" and bool(
             set(str(key) for key in recorder.task_keys) & DAILY_TASK_KEYS
@@ -1460,6 +1567,9 @@ class GardenWindow(QMainWindow):
         stop_action.triggered.connect(self._tray_stop)
         menu.addAction(stop_action)
         menu.addSeparator()
+        restart_action = QAction("重新启动 GardenPilot", menu)
+        restart_action.triggered.connect(self._request_restart)
+        menu.addAction(restart_action)
         exit_action = QAction("退出 GardenPilot", menu)
         exit_action.triggered.connect(self._request_quit)
         menu.addAction(exit_action)
@@ -1542,14 +1652,23 @@ class GardenWindow(QMainWindow):
             BackgroundTask(self).start(check_logon, on_error=logon_failed)
 
     @staticmethod
-    def _wake_entries(plans: list[Plan]) -> list[tuple[str, str, tuple[int, ...]]]:
-        entries: list[tuple[str, str, tuple[int, ...]]] = []
-        for plan in plans:
-            if not plan.enabled or not plan.active_task_keys:
-                continue
-            entries.append(
-                (plan.time_text, plan.repeat, tuple(int(day) for day in plan.days))
-            )
+    def _wake_entries(
+        plans: list[Plan],
+        one_offs: list[OneOffPlan] | None = None,
+        today_text: str | None = None,
+    ) -> list[str]:
+        entries = [
+            plan.time_text
+            for plan in plans
+            if plan.enabled and plan.active_task_keys
+        ]
+        today = today_text or datetime.now().date().isoformat()
+        # 当天及之后的一次性计划也要唤起托盘实例，过期后随签名变化自动清理。
+        entries.extend(
+            item.time_text
+            for item in (one_offs or [])
+            if str(item.date_text) >= today
+        )
         return entries
 
     def _sync_schedule_bootstrap(self, debounce_ms: int = 150) -> None:
@@ -1580,17 +1699,25 @@ class GardenWindow(QMainWindow):
             plans = load_plans()
         except Exception:
             return
-        entries = self._wake_entries(plans)
+        try:
+            one_offs = load_one_off_plans()
+        except Exception:
+            one_offs = []
+        today_text = datetime.now().date().isoformat()
+        entries = self._wake_entries(plans, one_offs, today_text)
         enabled = bool(self.app_settings.background_schedule)
         signature = (enabled, tuple(entries))
         if signature == self._wake_signature:
             return
         need_legacy = not self._legacy_tasks_checked
         synced_times = [
-            self._wake_time_label(plan)
-            for plan in plans
-            if plan.enabled and plan.task_keys
+            plan.time_text for plan in plans if plan.enabled and plan.task_keys
         ]
+        synced_times.extend(
+            item.time_text
+            for item in one_offs
+            if str(item.date_text) >= today_text
+        )
 
         def work(_log):
             synced = self.scheduler.sync_wake_task(entries, enabled=enabled)
@@ -1650,17 +1777,6 @@ class GardenWindow(QMainWindow):
             work,
             on_error=lambda message: self.append_log(f"{fail_label}：{message}"),
         )
-
-    @staticmethod
-    def _wake_time_label(plan: Plan) -> str:
-        if not plan.weekly:
-            return plan.time_text
-        days = "".join(
-            WEEKDAY_NAMES[day]
-            for day in sorted(set(plan.days))
-            if 0 <= day < len(WEEKDAY_NAMES)
-        )
-        return f"{days or '每周'} {plan.time_text}"
 
     def _plan_marker_path(self, keys) -> Path:
         if isinstance(keys, (list, tuple, set)):
@@ -1731,24 +1847,12 @@ class GardenWindow(QMainWindow):
             return
         self.plans = plans
         catch_up = max(1, int(self.app_settings.catch_up_minutes))
-        # Weekly jobs are not time sensitive like the daily reset; keep
-        # retrying them for a couple of hours so a long or stuck previous
-        # run cannot make them silently miss the whole week.
-        weekly_catch_up = max(catch_up, 120)
         queued_ids = {plan.id for plan in self._schedule_queue}
-        daily_plans, weekly_plans = self._plan_groups(plans)
-        for plan in daily_plans + weekly_plans:
+        for plan in self._sorted_plans(plans):
             if not plan.enabled or not plan.active_task_keys:
                 continue
-            window = weekly_catch_up if plan.weekly else catch_up
-            if not plan.due(now, window):
+            if not plan.due(now, catch_up):
                 continue
-            scheduled = plan.scheduled_today(now)
-            late = bool(
-                plan.weekly
-                and scheduled is not None
-                and (now - scheduled).total_seconds() > catch_up * 60
-            )
             key = f"{now.date()}|{plan.id}|{plan.time_text}"
             if key in self._schedule_seen:
                 continue
@@ -1763,20 +1867,86 @@ class GardenWindow(QMainWindow):
                 continue
             self._schedule_queue.append(plan)
             queued_ids.add(plan.id)
-            if late:
-                self._append_schedule_log(
-                    f"补跑每周计划「{plan.name}」：计划时间 {plan.time_text} 已过。"
-                )
+        try:
+            one_offs = load_one_off_plans()
+        except Exception:
+            one_offs = []
+        for item in one_offs:
+            if not item.due(now, catch_up):
+                continue
+            key = f"{now.date()}|oneoff|{item.id}|{item.time_text}"
+            if key in self._schedule_seen:
+                continue
+            if self._plan_done_today(item.id):
+                self._schedule_seen.add(key)
+                continue
+            if self._background_run_active and self._background_marker == item.id:
+                self._schedule_seen.add(key)
+                continue
+            if self.is_busy():
+                if not item.wait_previous:
+                    self._schedule_seen.add(key)
+                    message = (
+                        f"一次性计划「{item.name}」到点时另一个 GardenPilot 任务正在运行，本次跳过。"
+                    )
+                    self.append_log(message)
+                    self._append_schedule_log(message)
+                    continue
+                if key not in self._schedule_seen:
+                    self._schedule_seen.add(key)
+                    message = f"一次性计划「{item.name}」等待当前任务完成后执行。"
+                    self.append_log(message)
+                    self._append_schedule_log(message)
+                if item.id in queued_ids:
+                    continue
+                self._schedule_queue.append(self._one_off_as_plan(item))
+                queued_ids.add(item.id)
+                continue
+            self._schedule_seen.add(key)
+            if item.id in queued_ids:
+                continue
+            self._schedule_queue.append(self._one_off_as_plan(item))
+            queued_ids.add(item.id)
         self._pump_schedule_queue()
         if self._wake_signature is None and time.time() - self._wake_sync_failed_at >= 300.0:
             self._sync_schedule_bootstrap()
         else:
             signature = (
                 bool(self.app_settings.background_schedule),
-                tuple(self._wake_entries(plans)),
+                tuple(
+                    self._wake_entries(plans, one_offs, now.date().isoformat())
+                ),
             )
             if signature != self._wake_signature:
                 self._sync_schedule_bootstrap()
+
+    @staticmethod
+    def _one_off_as_plan(item: OneOffPlan) -> Plan:
+        """Wrap a one-off plan so the background queue can execute it."""
+        return Plan(
+            id=item.id,
+            name=item.name,
+            time_text=item.time_text,
+            task_keys=[item.module_key],
+            enabled=True,
+            wait_previous=bool(item.wait_previous),
+        )
+
+    def _apply_one_off_skips(self, task_keys, plan_name: str = "") -> list[str]:
+        """Drop tasks of games taken over by a one-off plan today."""
+        today_text = datetime.now().date().isoformat()
+        try:
+            games = one_off_games_on(today_text, load_one_off_plans())
+        except Exception:
+            return list(task_keys)
+        kept, skipped = strip_one_off_games(task_keys, games)
+        if skipped:
+            label = schedule_plan_name(skipped) or task_names(skipped)
+            prefix = f"主计划「{plan_name}」" if plan_name else "主计划"
+            message = f"一次性计划接管：{prefix}今日跳过{label}，直接执行下一个游戏。"
+            self.append_log(message)
+            self._append_schedule_log(message)
+        return kept
 
     def _pump_schedule_queue(self) -> None:
         """Start queued due plans one at a time after the current run ends."""
@@ -1795,18 +1965,36 @@ class GardenWindow(QMainWindow):
             current = {plan.id: plan for plan in load_plans()}
         except Exception:
             current = {}
+        try:
+            one_off_ids = {item.id for item in load_one_off_plans()}
+        except Exception:
+            one_off_ids = set()
         while self._schedule_queue:
             plan = self._schedule_queue.pop(0)
             plan = current.get(plan.id, plan)
             if not plan.enabled or not plan.active_task_keys:
                 continue
-            if self._plan_done_today(plan.id) or self._plan_done_today(plan.task_keys):
+            is_one_off = plan.id in one_off_ids or str(plan.id).startswith("oneoff-")
+            if self._plan_done_today(plan.id):
                 continue
+            if is_one_off:
+                run_keys = plan.active_task_keys
+            else:
+                if self._plan_done_today(plan.task_keys):
+                    continue
+                run_keys = self._apply_one_off_skips(plan.active_task_keys, plan.name)
+                if not run_keys:
+                    self._mark_plan_done(plan.id)
+                    message = (
+                        f"一次性计划接管：主计划「{plan.name}」今日由一次性计划执行，跳过本次运行。"
+                    )
+                    self.append_log(message)
+                    self._append_schedule_log(message)
+                    continue
             if self._start_background_plan(
-                plan.active_task_keys,
+                run_keys,
                 plan.name,
                 marker=plan.id,
-                close_game_after=plan.weekly,
             ):
                 return
             # Another process still owns the run lock.  Put the plan back and
@@ -2265,11 +2453,13 @@ class GardenWindow(QMainWindow):
             game = module.profile
             window = find_game_window(game)
             if window is None:
-                parts.append(f"{game.name} 未运行")
                 continue
             width, height = window.client_rect()
             parts.append(f"{game.name} {width}x{height}")
-        self.window_label.setText("游戏窗口：" + " · ".join(parts))
+        if parts:
+            self.window_label.setText("游戏窗口：" + " · ".join(parts))
+        else:
+            self.window_label.setText("游戏窗口：未运行")
 
     def _write_auto_log(self, message: str) -> None:
         if not self.auto_mode:
@@ -2432,23 +2622,7 @@ class GardenWindow(QMainWindow):
                 missing_keys.append(game_key)
                 continue
             if game_key in ("nte", "wuthering"):
-                target_width, target_height = game.screen
-                current_size = window.client_rect()
-                if current_size != (target_width, target_height):
-                    self.append_log(
-                        f"{game.name}窗口当前 {current_size[0]}x{current_size[1]}，"
-                        f"正在调整为 {target_width}x{target_height}…"
-                    )
-                    if window.resize_client(target_width, target_height):
-                        self.append_log(
-                            f"{game.name}窗口已固定为 {target_width}x{target_height}。"
-                        )
-                    else:
-                        self.append_log(
-                            f"警告：{game.name}窗口未能调整到 "
-                            f"{target_width}x{target_height}，如果游戏是无边框全屏，"
-                            "请先在游戏内改成窗口化。"
-                        )
+                ensure_game_window_size(game, lambda message, t=target: self.append_log(message, t))
         if missing:
             if allow_launch and "nte" in missing_keys and self.nte_launch_worker is None:
                 self._start_nte_launch(target, keys)
@@ -2469,6 +2643,7 @@ class GardenWindow(QMainWindow):
             return
         exit_check = getattr(target, "exit_after_check", None)
         self._run_exit_game = bool(exit_check is not None and exit_check.isChecked())
+        self._last_schedule_status = ""
         self.run_board = target
         use_ocr = bool(target.ocr_check.isChecked()) if target is not None else True
         foreground = bool(target.foreground_check.isChecked()) if target is not None else False
@@ -2663,84 +2838,155 @@ class GardenWindow(QMainWindow):
     def _on_hud_dismissed(self) -> None:
         self._run_hud_snoozed = True
 
-    def _hud_game_name(self, game_key: str) -> str:
-        module = getattr(self, "game_modules", {}).get(game_key)
-        profile = getattr(module, "profile", None)
-        name = str(getattr(profile, "name", "") or "")
-        return name or {
-            "wuthering": "鸣潮",
-            "nte": "异环",
-            "dna": "二重螺旋",
-        }.get(game_key, game_key)
-
     @staticmethod
     def _hud_short(text: str, limit: int = 64) -> str:
         text = " ".join(str(text or "").split())
         return text if len(text) <= limit else text[: limit - 1] + "…"
 
+    @staticmethod
+    def _hud_worker_keys(keys) -> list[str]:
+        """Worker execution order, matching the game grouping inside Worker.run()."""
+        ordered: list[str] = []
+        for _game_key, group in group_by_game(list(keys or [])):
+            ordered.extend(group)
+        return ordered
+
+    def _hud_queued_rows(self) -> list[HudRow]:
+        rows: list[HudRow] = []
+        for plan in list(getattr(self, "_schedule_queue", []) or []):
+            label = str(getattr(plan, "name", "") or "").strip()
+            if not label:
+                label = (
+                    schedule_plan_name(getattr(plan, "active_task_keys", []) or [])
+                    or "计划任务"
+                )
+            rows.append(HudRow(label, "", "pending", ""))
+        return rows
+
+    def _hud_parallel_snapshot(self, run) -> dict:
+        title = str(run.plan_name or self._background_plan_name or "")
+        rows: list[HudRow] = []
+        order = {key: index for index, key in enumerate(run.auto_keys)}
+
+        def lane_rank(lane) -> int:
+            positions = [order[key] for key in lane.task_keys if key in order]
+            return min(positions) if positions else len(order)
+
+        release_pending = getattr(self, "_lane_release_pending", set())
+        for lane in sorted(run.lanes.values(), key=lane_rank):
+            if lane.done:
+                continue
+            detail = str(lane.last_status or "")
+            if lane.stopping:
+                detail = "正在停止…"
+            elif lane.active_kind == "nte_launch":
+                detail = "正在启动游戏…"
+            elif lane.lane_id in release_pending:
+                detail = "等待游戏退出…"
+            if lane.active_kind or lane.current_kind or lane.current_keys:
+                kind = lane.current_kind or "worker"
+                current_key = str(getattr(lane.worker, "current_key", "") or "")
+                rows.extend(
+                    hud_group_rows(
+                        kind,
+                        list(lane.current_keys),
+                        state="running",
+                        current_key=current_key,
+                        detail=detail,
+                    )
+                )
+            if lane.stopping:
+                continue
+            for group_kind, group_keys in lane.groups:
+                rows.extend(hud_group_rows(group_kind, group_keys, state="pending"))
+        rows.extend(self._hud_queued_rows())
+        final_title = title or schedule_plan_name(run.auto_keys) or "计划任务"
+        return {
+            "caption": "running",
+            "title": title,
+            "final_title": final_title,
+            "rows": rows,
+            "failed": any(lane.failed for lane in run.lanes.values()),
+        }
+
     def _hud_running_snapshot(self) -> dict:
         run = self._parallel_run
         if run is not None:
-            title = run.plan_name or self._background_plan_name or "计划任务"
-            rows = []
-            for lane in run.lanes.values():
-                detail = self._parallel_statuses.get(lane.lane_id) or lane.last_status or ""
-                prefix = f"{lane.label}："
-                if detail.startswith(prefix):
-                    detail = detail[len(prefix):]
-                if lane.failed:
-                    state = "failed"
-                elif lane.done:
-                    state = "done"
-                else:
-                    state = "running"
-                row_title = lane.label
-                if lane.active_label and state == "running":
-                    row_title = f"{lane.label} · {lane.active_label}"
-                action = "stop" if state == "running" and not lane.stopping else ""
-                if state == "running" and not detail:
-                    detail = "正在停止…" if lane.stopping else "运行中…"
-                elif state == "done" and not detail:
-                    detail = "已完成"
-                rows.append(HudRow(row_title, self._hud_short(detail), state, action))
-            return {"caption": "running", "title": title, "rows": rows}
+            return self._hud_parallel_snapshot(run)
+        title = str(self._background_plan_name or "")
+        rows: list[HudRow] = []
+        run_label = ""
         if self.ww_engine_worker is not None:
             label = self._active_ww_engine_label or "鸣潮每日"
+            run_label = label
             status_label = self.active_ww_engine_status_label
             detail = status_label.text() if status_label is not None else ""
-            rows = [HudRow("鸣潮", self._hud_short(detail or "运行中…"), "running", "stop")]
-            return {"caption": "running", "title": label, "rows": rows}
-        if self.nte_launch_worker is not None:
-            detail = self._last_schedule_status or "正在启动游戏…"
-            rows = [HudRow("启动游戏", self._hud_short(detail), "running", "stop")]
-            return {"caption": "running", "title": "异环", "rows": rows}
-        target = self._active_worker_target or self.run_board
-        game_key = str(getattr(target, "game_key", "") or "")
-        game_name = self._hud_game_name(game_key) if game_key else ""
-        label = self._active_run_label or game_name or "任务"
-        title = label
-        row_title = game_name or label
-        if self._background_run_active and self._background_plan_name:
-            title = self._background_plan_name
-            row_title = label
-        if row_title == title:
-            row_title = f"{game_name}任务" if game_name else "当前任务"
-        detail = self._last_schedule_status or "运行中…"
-        rows = [HudRow(row_title, self._hud_short(detail), "running", "stop")]
-        return {"caption": "running", "title": title, "rows": rows}
+            if label == "鸣潮每日":
+                rows.extend(
+                    hud_group_rows("engine", ["daily"], state="running", detail=detail)
+                )
+            else:
+                rows.append(HudRow(label, "", "running", "stop"))
+        elif self.nte_launch_worker is not None:
+            keys = self._hud_worker_keys(self._nte_launch_keys)
+            run_label = schedule_plan_name(keys) or task_names(keys)
+            rows.extend(
+                hud_group_rows(
+                    "worker", keys, state="running", detail="正在启动游戏…"
+                )
+            )
+        elif self.worker is not None:
+            keys = self._hud_worker_keys(self.worker.task_keys)
+            run_label = str(getattr(self, "_active_run_label", "") or "") or (
+                schedule_plan_name(keys) or task_names(keys)
+            )
+            rows.extend(
+                hud_group_rows(
+                    "worker",
+                    keys,
+                    state="running",
+                    current_key=str(getattr(self.worker, "current_key", "") or ""),
+                    detail=str(getattr(self, "_last_schedule_status", "") or ""),
+                )
+            )
+        elif self._auto_sequence_active and self._active_auto_step is not None:
+            kind, keys = self._active_auto_step
+            run_label = schedule_plan_name(keys) or task_names(keys)
+            detail = "等待游戏退出…" if self._auto_release_pending else ""
+            rows.extend(hud_group_rows(kind, keys, state="running", detail=detail))
+        if self._auto_sequence_active:
+            for kind, keys in self._auto_plans:
+                rows.extend(hud_group_rows(kind, keys, state="pending"))
+        rows.extend(self._hud_queued_rows())
+        final_title = title or run_label or "任务"
+        failed = bool(getattr(self, "_run_failed", False)) or (
+            bool(self._auto_sequence_active) and bool(getattr(self, "_auto_run_failed", False))
+        )
+        return {
+            "caption": "running",
+            "title": title,
+            "final_title": final_title,
+            "rows": rows,
+            "failed": failed,
+        }
 
     def _hud_final_snapshot(self, snapshot: dict) -> dict:
-        title = str(snapshot.get("title") or "任务")
+        title = str(
+            snapshot.get("final_title") or snapshot.get("title") or "任务"
+        )
         rows = snapshot.get("rows") or []
         status = str(self._last_schedule_status or "")
+        snapshot_failed = bool(snapshot.get("failed"))
         lanes_failed = any(getattr(row, "state", "") == "failed" for row in rows)
         if self._run_hud_stop_requested or "停止" in status:
             caption, detail = "stopped", "已停止"
-        elif lanes_failed or "失败" in status:
-            caption, detail = "failed", status if "失败" in status else "运行失败"
+        elif snapshot_failed or lanes_failed or "失败" in status:
+            caption, detail = "failed", self._hud_short(
+                status if "失败" in status else "运行失败", 32
+            )
         else:
             caption, detail = "done", "已完成"
-        rows = [HudRow("本次运行", self._hud_short(detail, 48), caption, "run")]
+        rows = [HudRow("本次运行", detail, caption, "run")]
         return {"caption": caption, "title": title, "rows": rows}
 
     def _hud_overlaps_game(self, hud: RunHud) -> bool:
@@ -2766,7 +3012,7 @@ class GardenWindow(QMainWindow):
     @staticmethod
     def _hud_hint(passthrough: bool, running: bool) -> str:
         if passthrough:
-            return "鼠标穿透中 · 按 F10 停止，不遮挡脚本点击"
+            return "鼠标穿透中 · F10 停止"
         if running:
             return "F9 / F10 停止"
         return "F9 重新运行 · 按 × 隐藏"
@@ -2917,6 +3163,7 @@ class GardenWindow(QMainWindow):
             return
         report_label = "鸣潮每日" if mode == "daily" else "角色循环"
         report_keys = ["daily"] if mode == "daily" else ["character"]
+        self._last_schedule_status = ""
         self._active_ww_engine_label = report_label
         self._begin_report(report_label, report_keys, ["wuthering"])
         self.active_ww_engine_log = log_view
@@ -3047,6 +3294,8 @@ class GardenWindow(QMainWindow):
         self.append_log(message, self._active_worker_target)
         if self.report_recorder is not None:
             self.report_recorder.log(message)
+        if str(message).startswith("开始任务："):
+            self._sync_run_hud(update_passthrough=False)
 
     @Slot(str)
     def _on_worker_status(self, message: str) -> None:
@@ -3313,6 +3562,7 @@ class GardenWindow(QMainWindow):
         kind, keys = self._auto_plans.pop(0)
         label = schedule_plan_name(keys)
         self._active_auto_label = label
+        self._active_auto_step = (kind, list(keys))
         target_game = self._plan_target_game(kind, keys)
         if target_game and not self._release_auto_game_for_next(
             target_game,
@@ -3329,6 +3579,7 @@ class GardenWindow(QMainWindow):
         if not ok:
             self._auto_plans.insert(0, (kind, list(keys)))
             self._active_auto_label = None
+            self._active_auto_step = None
             QTimer.singleShot(3000, self._run_next_auto_plan)
             return
         self._launch_auto_plan(kind, list(keys), label)
@@ -3410,51 +3661,12 @@ class GardenWindow(QMainWindow):
             return
         self.start_ww_daily()
 
-    def _close_finished_auto_game(self) -> None:
-        """Close the game used by weekly plan cards after the plan completes."""
-        game_key = self._active_auto_game
-        if not self._auto_close_game_after or not game_key:
-            return
-        try:
-            game_name = get_game(game_key).name
-        except KeyError:
-            self._active_auto_game = ""
-            return
-        module = REGISTRY.get(game_key)
-        if module is None:
-            self._active_auto_game = ""
-            return
-        self.append_log(f"计划结束，正在关闭{game_name}游戏…")
-        self._append_schedule_log(f"关闭{game_name}游戏…")
-
-        def log(message: str) -> None:
-            self.append_log(message)
-            self._append_schedule_log(message)
-
-        def done(closed: bool) -> None:
-            if closed:
-                if self._active_auto_game == game_key:
-                    self._active_auto_game = ""
-                self._append_schedule_log(f"{game_name}已关闭。")
-            else:
-                self._append_schedule_log(f"{game_name}未能完全退出。")
-
-        def fail(message: str) -> None:
-            self.append_log(f"关闭{game_name}游戏失败：{message}")
-            done(False)
-
-        self._close_session_async(
-            lambda log_cb: bool(module.close_session(log_cb)),
-            log,
-            done,
-            on_error=fail,
-        )
-
     def _auto_plan_step_finished(self) -> None:
         if not self._auto_sequence_active:
             return
         label = getattr(self, "_active_auto_label", "当前模块")
         self._active_auto_label = None
+        self._active_auto_step = None
         if self._auto_plans:
             self.append_log("自动模式：本项完成，等待上一模块完全退出后继续。")
             self._append_schedule_log(f"完成模块：{label}，准备下一项。")
@@ -3512,9 +3724,8 @@ class GardenWindow(QMainWindow):
         self._auto_sequence_active = False
         self._auto_plans = []
         self._active_auto_label = None
-        self._close_finished_auto_game()
+        self._active_auto_step = None
         self._active_auto_game = ""
-        self._auto_close_game_after = False
         self._auto_advance_pending = False
         self._auto_advance_attempts = 0
         self._release_auto_lock()
@@ -3567,8 +3778,8 @@ class GardenWindow(QMainWindow):
         self._auto_sequence_active = False
         self._auto_plans = []
         self._active_auto_label = None
+        self._active_auto_step = None
         self._active_auto_game = ""
-        self._auto_close_game_after = False
         self._auto_advance_pending = False
         self._auto_advance_attempts = 0
         self._schedule_queue.clear()
@@ -3645,6 +3856,7 @@ class GardenWindow(QMainWindow):
         seconds: int,
         errors: list[str],
         failures: list[dict],
+        task_results: list[dict] | None = None,
     ) -> dict:
         return {
             "label": label,
@@ -3652,6 +3864,7 @@ class GardenWindow(QMainWindow):
             "issues": sum(int(item.get("issues") or 0) for item in summaries),
             "seconds": seconds,
             "tasks": tasks,
+            "task_results": list(task_results or []),
             "started_at": started_at,
             "error": "；".join(errors),
             "failures": failures,
@@ -3688,6 +3901,31 @@ class GardenWindow(QMainWindow):
                     "error": str(self._auto_error).strip(),
                 }
             )
+        task_results = [
+            entry
+            for entry in (_task_result_entry(item) for item in summaries)
+            if entry is not None
+        ]
+        if not task_results:
+            task_results.append(
+                {
+                    "name": label,
+                    "outcome": outcome,
+                    "flow": "",
+                    "error": str(self._auto_error).strip(),
+                }
+            )
+        elif outcome == "failed" and not any(
+            row["outcome"] == "failed" for row in task_results
+        ):
+            task_results.append(
+                {
+                    "name": self._active_auto_label or label,
+                    "outcome": "failed",
+                    "flow": label,
+                    "error": str(self._auto_error).strip(),
+                }
+            )
         return self._build_run_summary(
             label=label,
             outcome=outcome,
@@ -3697,19 +3935,20 @@ class GardenWindow(QMainWindow):
             seconds=sum(int(item.get("seconds") or 0) for item in summaries),
             errors=errors,
             failures=failures,
+            task_results=task_results,
         )
 
     def _begin_auto_sequence(
         self,
         keys: list[str],
         exit_after: bool,
-        close_game_after: bool = False,
     ) -> None:
         self.auto_keys = list(keys)
         self.auto_exit = bool(exit_after)
-        self._auto_close_game_after = bool(close_game_after)
         self.auto_mode = True
         self._active_auto_game = ""
+        self._active_auto_step = None
+        self._last_schedule_status = ""
         self._auto_advance_pending = False
         self._auto_advance_attempts = 0
         self._auto_advance_logged = False
@@ -3734,6 +3973,16 @@ class GardenWindow(QMainWindow):
     def start_auto(self) -> None:
         if self._auto_started:
             return
+        if self.auto_keys:
+            filtered = self._apply_one_off_skips(self.auto_keys)
+            if not filtered:
+                message = "一次性计划接管：今天的任务由一次性计划执行，主计划跳过。"
+                self.append_log(message)
+                self._append_schedule_log(message)
+                if self.auto_exit:
+                    QTimer.singleShot(600, self._request_quit)
+                return
+            self.auto_keys = filtered
         if self.auto_keys and self._plan_done_recently(self.auto_keys):
             self.append_log("该计划刚执行过，跳过重复启动。")
             self._append_schedule_log("该计划刚执行过，跳过重复启动。")
@@ -3752,7 +4001,6 @@ class GardenWindow(QMainWindow):
         keys: list[str],
         name: str,
         marker: str | None = None,
-        close_game_after: bool = False,
     ) -> bool:
         cloud_keys, client_keys = split_plan_lanes(keys)
         if cloud_keys and client_keys:
@@ -3762,7 +4010,6 @@ class GardenWindow(QMainWindow):
                 cloud_keys=cloud_keys,
                 client_keys=client_keys,
                 marker=marker,
-                close_game_after=close_game_after,
             )
         if (
             self._background_run_active
@@ -3791,7 +4038,6 @@ class GardenWindow(QMainWindow):
             self._begin_auto_sequence(
                 keys,
                 exit_after=False,
-                close_game_after=close_game_after,
             )
         except Exception as exc:  # noqa: BLE001 - never leave the background run stuck
             self.append_log(f"后台计划启动失败：{exc}")
@@ -3807,7 +4053,6 @@ class GardenWindow(QMainWindow):
         cloud_keys: list[str],
         client_keys: list[str],
         marker: str | None = None,
-        close_game_after: bool = False,
     ) -> bool:
         if (
             self._background_run_active
@@ -3838,7 +4083,6 @@ class GardenWindow(QMainWindow):
                     label,
                     lane_keys,
                     groups,
-                    close_game_after=close_game_after,
                 )
             )
         if not lanes:
@@ -3858,6 +4102,7 @@ class GardenWindow(QMainWindow):
         self._auto_summaries = []
         self._auto_started_at = time.strftime("%Y-%m-%d %H:%M:%S")
         self._parallel_statuses = {}
+        self._last_schedule_status = ""
         run = ParallelAutoRun(name, self._background_marker, list(keys), lanes)
         self._parallel_run = run
         self.append_log(f"后台计划触发：{name}（{task_names(keys)}）")
@@ -3923,6 +4168,7 @@ class GardenWindow(QMainWindow):
             if tray is not None:
                 tray.setToolTip("GardenPilot · " + combined)
         self._append_schedule_log(f"{lane.label}：{text_value}")
+        self._sync_run_hud(update_passthrough=False)
 
     def _begin_lane_report(
         self, lane: AutoLaneState, label: str, task_keys, game_keys
@@ -4201,6 +4447,11 @@ class GardenWindow(QMainWindow):
                 self._schedule_parallel_lane_advance(lane_id, 0)
                 return
         target = self._lane_board_for_keys(keys)
+        if first_game in ("nte", "wuthering"):
+            ensure_game_window_size(
+                get_game(first_game),
+                lambda message, t=target: self.append_log(message, t),
+            )
         if not getattr(lane, "active_game", ""):
             lane.active_game = first_game
         game_keys = list(dict.fromkeys(get_spec(key).game for key in keys))
@@ -4379,6 +4630,8 @@ class GardenWindow(QMainWindow):
         self.append_log(message, lane.target)
         if lane.recorder is not None:
             lane.recorder.log(message)
+        if str(message).startswith("开始任务："):
+            self._sync_run_hud(update_passthrough=False)
 
     def _on_lane_worker_status(self, lane_id: str, message: str) -> None:
         run = self._parallel_run
@@ -4580,48 +4833,6 @@ class GardenWindow(QMainWindow):
         )
         return False
 
-    def _close_lane_game(self, lane: AutoLaneState, on_done=None) -> None:
-        game_key = lane.active_game
-        if not game_key:
-            if on_done is not None:
-                on_done(False)
-            return
-        try:
-            game_name = get_game(game_key).name
-        except KeyError:
-            lane.active_game = ""
-            if on_done is not None:
-                on_done(False)
-            return
-        module = REGISTRY.get(game_key)
-        self.append_log(f"{lane.label}结束，正在关闭{game_name}游戏…")
-        self._append_schedule_log(f"关闭{game_name}游戏…")
-
-        def log(message: str) -> None:
-            self.append_log(message)
-            self._append_schedule_log(message)
-
-        def done(closed: bool) -> None:
-            if closed:
-                if lane.active_game == game_key:
-                    lane.active_game = ""
-                self._append_schedule_log(f"{game_name}已关闭。")
-            else:
-                self._append_schedule_log(f"{game_name}未能完全退出。")
-            if on_done is not None:
-                on_done(bool(closed))
-
-        def fail(message: str) -> None:
-            self.append_log(f"关闭{game_name}游戏失败：{message}")
-            done(False)
-
-        self._close_session_async(
-            lambda log_cb: bool(module.close_session(log_cb)) if module is not None else True,
-            log,
-            done,
-            on_error=fail,
-        )
-
     def _close_lane_target_game(self, lane: AutoLaneState, target, on_done=None) -> None:
         if target is None:
             if on_done is not None:
@@ -4684,9 +4895,6 @@ class GardenWindow(QMainWindow):
             self._append_schedule_log(f"{lane.label}完成（{state_text}）。")
             self._maybe_finish_parallel_run()
 
-        if lane.close_game_after and lane.active_game:
-            self._close_lane_game(lane, on_done=lambda _closed: complete())
-            return
         complete()
 
     def _aggregate_parallel_summary(
@@ -4733,6 +4941,34 @@ class GardenWindow(QMainWindow):
             )
             failed_games.add(game_name)
         label = run.plan_name or schedule_plan_name(run.auto_keys) or "计划任务"
+        task_results: list[dict] = []
+        for lane in run.lanes.values():
+            lane_entries = [
+                entry
+                for entry in (_task_result_entry(item) for item in lane.summaries)
+                if entry is not None
+            ]
+            if lane.failed and not any(
+                row["outcome"] == "failed" for row in lane_entries
+            ):
+                lane_entries.append(
+                    {
+                        "name": schedule_plan_name(lane.task_keys) or lane.label,
+                        "outcome": "failed",
+                        "flow": lane.label,
+                        "error": str(lane.error or "").strip(),
+                    }
+                )
+            task_results.extend(lane_entries)
+        if not task_results:
+            task_results.append(
+                {
+                    "name": label,
+                    "outcome": outcome,
+                    "flow": "",
+                    "error": "",
+                }
+            )
         return self._build_run_summary(
             label=label,
             outcome=outcome,
@@ -4742,6 +4978,7 @@ class GardenWindow(QMainWindow):
             seconds=max(0, int((datetime.now() - run.started_dt).total_seconds())),
             errors=errors,
             failures=failures,
+            task_results=task_results,
         )
 
     def _maybe_finish_parallel_run(self) -> None:
@@ -4857,7 +5094,6 @@ class GardenWindow(QMainWindow):
         self._auto_started = False
         self.auto_mode = False
         self.auto_exit = False
-        self._auto_close_game_after = False
         self._release_auto_lock()
         self._schedule_queue.clear()
         self._refresh_run_indicators()
@@ -4951,22 +5187,35 @@ class GardenWindow(QMainWindow):
         self._force_quit = True
         self.close()
 
+    def _request_restart(self) -> None:
+        """Shut down cleanly, then let main() start a fresh instance."""
+        _append_runtime_log("restart requested")
+        self._restart_pending = True
+        try:
+            self._request_quit()
+        finally:
+            self._restart_pending = False
+
     def _ask_close_action(self) -> str:
         box = QMessageBox(self)
         box.setWindowTitle("关闭 GardenPilot")
         box.setIcon(QMessageBox.Question)
-        box.setText("要关闭 GardenPilot，还是缩小到系统托盘？")
+        box.setText("要关闭 GardenPilot、重新启动，还是缩小到系统托盘？")
         box.setInformativeText(
             "缩小到托盘后，正在运行的任务和计划任务会继续；"
+            "重新启动会先安全退出，再自动打开新的窗口；"
             "右键托盘图标可以再次退出。"
         )
         tray_button = box.addButton("缩小到托盘", QMessageBox.AcceptRole)
+        restart_button = box.addButton("重新启动", QMessageBox.ActionRole)
         exit_button = box.addButton("退出 GardenPilot", QMessageBox.DestructiveRole)
         box.setDefaultButton(tray_button)
         box.exec()
         clicked = box.clickedButton()
         if clicked is tray_button:
             return "tray"
+        if clicked is restart_button:
+            return "restart"
         if clicked is exit_button:
             return "exit"
         return "cancel"
@@ -4989,6 +5238,7 @@ class GardenWindow(QMainWindow):
         if action == "cancel":
             event.ignore()
             return
+        restart_after_exit = action == "restart" or self._restart_pending
         if action == "tray":
             event.ignore()
             self.hide()
@@ -5037,6 +5287,7 @@ class GardenWindow(QMainWindow):
         if self.tray is not None:
             self.tray.hide()
         event.accept()
+        self._restart_requested = bool(restart_after_exit)
         app_instance = QApplication.instance()
         if app_instance is not None:
             app_instance.quit()
@@ -5086,33 +5337,26 @@ class GardenWindow(QMainWindow):
         self.plans = plans
         self.schedule_rows = plans
         self._rebuild_schedule_cards(plans)
-        self._rebuild_schedule_times(plans)
-        daily = sum(1 for plan in plans if not plan.weekly)
-        weekly = sum(1 for plan in plans if plan.weekly)
+        try:
+            one_offs = load_one_off_plans()
+        except Exception:
+            one_offs = []
+        self.one_off_plans = one_offs
+        self._rebuild_one_off_list(one_offs)
+        self._refresh_harvest()
         if error_text:
             self.schedule_hint.setText(error_text)
         elif not plans:
             self.schedule_hint.setText(
-                "暂无启动时间。点击右上角「新建每日计划」或「新建每周计划」。"
+                "暂无启动时间。点击右上角「新建计划」。"
             )
         else:
-            self.schedule_hint.setText(
-                f"每日 {daily} 个 · 每周 {weekly} 个计划。"
-            )
+            self.schedule_hint.setText(f"共 {len(plans)} 个计划。")
         self._refresh_run_indicators()
 
     @staticmethod
-    def _plan_groups(plans: list[Plan]):
-        return (
-            sorted(
-                [plan for plan in plans if not plan.weekly],
-                key=lambda plan: (plan.time_text, plan.name),
-            ),
-            sorted(
-                [plan for plan in plans if plan.weekly],
-                key=lambda plan: (plan.time_text, plan.name),
-            ),
-        )
+    def _sorted_plans(plans: list[Plan]) -> list[Plan]:
+        return sorted(plans, key=lambda plan: (plan.time_text, plan.name))
 
     def _rebuild_schedule_cards(self, plans: list[Plan]) -> None:
         self._clear_layout(self.schedule_cards_layout)
@@ -5127,98 +5371,241 @@ class GardenWindow(QMainWindow):
             title = QLabel("还没有计划")
             title.setObjectName("sectionTitle")
             empty_layout.addWidget(title)
-            hint = QLabel("点击右上角「新建每日计划」或「新建每周计划」，再把任务卡片挂到下面。")
+            hint = QLabel("点击右上角「新建计划」，再把任务卡片挂到下面。")
             hint.setObjectName("hint")
             hint.setWordWrap(True)
             empty_layout.addWidget(hint)
             self.schedule_cards_layout.addWidget(empty)
         else:
-            for label, group in zip(("每日计划", "每周计划"), self._plan_groups(plans)):
-                header = QLabel(f"{label} · {len(group)}")
-                header.setObjectName("scheduleSection")
-                self.schedule_cards_layout.addWidget(header)
-                if not group:
-                    empty = QLabel("暂无")
-                    empty.setObjectName("hint")
-                    empty.setContentsMargins(4, 0, 0, 2)
-                    self.schedule_cards_layout.addWidget(empty)
-                    continue
-                for plan in group:
-                    running = bool(
-                        self._background_run_active
-                        and getattr(self, "_background_marker", "") == plan.id
-                    )
-                    done_today = self._plan_done_today(
-                        plan.id
-                    ) or self._plan_done_today(plan.task_keys)
-                    card = ScheduleCard(
-                        plan,
-                        latest_plan_result(
-                            plan.task_keys,
-                            reset_hour=int(getattr(self.app_settings, "daily_reset_hour", 5)),
-                        ),
-                        running=running,
-                        done_today=done_today,
-                    )
-                    card.run_requested.connect(self.run_schedule)
-                    card.edit_requested.connect(self.edit_schedule)
-                    card.toggle_requested.connect(self.toggle_schedule)
-                    card.delete_requested.connect(self.delete_schedule)
-                    card.report_requested.connect(self._open_schedule_report)
-                    card.module_add_requested.connect(self._add_schedule_module)
-                    card.module_remove_requested.connect(self._remove_schedule_module)
-                    card.module_reorder_requested.connect(
-                        self._reorder_schedule_modules
-                    )
-                    card.module_toggle_requested.connect(
-                        self._toggle_schedule_module
-                    )
-                    card.selected.connect(self._select_schedule_card)
-                    card.set_selected(plan.id == selected)
-                    self.schedule_cards_layout.addWidget(card)
-                    self._schedule_cards.append(card)
+            ordered = self._sorted_plans(plans)
+            header = QLabel(f"计划 · {len(ordered)}")
+            header.setObjectName("scheduleSection")
+            self.schedule_cards_layout.addWidget(header)
+            for plan in ordered:
+                running = bool(
+                    self._background_run_active
+                    and getattr(self, "_background_marker", "") == plan.id
+                )
+                done_today = self._plan_done_today(
+                    plan.id
+                ) or self._plan_done_today(plan.task_keys)
+                card = ScheduleCard(
+                    plan,
+                    latest_plan_result(
+                        plan.task_keys,
+                        reset_hour=int(getattr(self.app_settings, "daily_reset_hour", 5)),
+                    ),
+                    running=running,
+                    done_today=done_today,
+                )
+                card.run_requested.connect(self.run_schedule)
+                card.edit_requested.connect(self.edit_schedule)
+                card.toggle_requested.connect(self.toggle_schedule)
+                card.delete_requested.connect(self.delete_schedule)
+                card.report_requested.connect(self._open_schedule_report)
+                card.module_add_requested.connect(self._add_schedule_module)
+                card.module_remove_requested.connect(self._remove_schedule_module)
+                card.module_reorder_requested.connect(
+                    self._reorder_schedule_modules
+                )
+                card.module_toggle_requested.connect(
+                    self._toggle_schedule_module
+                )
+                card.selected.connect(self._select_schedule_card)
+                card.set_selected(plan.id == selected)
+                self.schedule_cards_layout.addWidget(card)
+                self._schedule_cards.append(card)
         self.schedule_cards_layout.addStretch(1)
 
-    def _rebuild_schedule_times(self, plans: list[Plan]) -> None:
-        self._clear_layout(self.schedule_time_layout)
-        if not plans:
-            empty = QLabel("暂无计划执行时间。")
+    def _rebuild_one_off_list(self, one_offs: list[OneOffPlan]) -> None:
+        self._clear_layout(self.one_off_rows_layout)
+        self._one_off_rows = []
+        if not one_offs:
+            empty = QLabel("暂无一次性计划。")
             empty.setObjectName("hint")
-            self.schedule_time_layout.addWidget(empty)
-            self.schedule_time_layout.addStretch(1)
+            self.one_off_rows_layout.addWidget(empty)
+            self.one_off_rows_layout.addStretch(1)
             return
-        for label, group in zip(("每日", "每周"), self._plan_groups(plans)):
-            header = QLabel(label)
-            header.setObjectName("scheduleSection")
-            self.schedule_time_layout.addWidget(header)
-            if not group:
-                empty = QLabel("暂无")
-                empty.setObjectName("hint")
-                self.schedule_time_layout.addWidget(empty)
+        today_text = datetime.now().date().isoformat()
+        for item in one_offs:
+            row = QFrame()
+            row.setObjectName("oneOffRow")
+            row.setToolTip(
+                f"{schedule_plan_name([item.module_key]) or item.game_label}"
+                f" · {item.date_text} {item.time_text}"
+                + (" · 等待上一项完成后执行" if item.wait_previous else "")
+            )
+            line = QHBoxLayout(row)
+            line.setContentsMargins(9, 5, 6, 5)
+            line.setSpacing(7)
+            dot = QLabel("●")
+            dot.setObjectName("oneOffDot")
+            dot.setStyleSheet(f"color: {game_signal(item.game)};")
+            line.addWidget(dot)
+            game_label = QLabel(item.game_label)
+            game_label.setObjectName("oneOffGame")
+            line.addWidget(game_label)
+            date_label = QLabel(f"{item.date_text[5:]} {item.weekday_text}".strip())
+            date_label.setObjectName("oneOffDate")
+            line.addWidget(date_label)
+            time_label = QLabel(item.time_text)
+            time_label.setObjectName("oneOffTime")
+            line.addWidget(time_label)
+            if item.wait_previous:
+                wait = QLabel("等待上一项")
+                wait.setObjectName("hint")
+                wait.setToolTip("到点时有任务在运行会等它完成后执行")
+                line.addWidget(wait)
+            if item.date_text < today_text:
+                expired = QLabel("已过期")
+                expired.setObjectName("hint")
+                line.addWidget(expired)
+            line.addStretch(1)
+            edit = QPushButton("编辑")
+            edit.setObjectName("ghost")
+            edit.setFixedHeight(24)
+            edit.setStyleSheet("QPushButton { padding: 1px 9px; font-size: 12px; }")
+            edit.clicked.connect(
+                lambda _checked=False, target=item: self.edit_one_off(target)
+            )
+            line.addWidget(edit)
+            remove = QPushButton("删除")
+            remove.setObjectName("danger")
+            remove.setFixedHeight(24)
+            remove.setStyleSheet("QPushButton { padding: 1px 9px; font-size: 12px; }")
+            remove.clicked.connect(
+                lambda _checked=False, target=item: self.delete_one_off(target)
+            )
+            line.addWidget(remove)
+            self.one_off_rows_layout.addWidget(row)
+            self._one_off_rows.append(row)
+        self.one_off_rows_layout.addStretch(1)
+
+    def create_one_off(self) -> None:
+        try:
+            existing = load_one_off_plans()
+        except Exception:
+            existing = []
+        dialog = OneOffDialog(self, existing=existing)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        values = dialog.values()
+        try:
+            item = OneOffPlan(
+                id=new_one_off_id(),
+                game=values["game"],
+                date_text=values["date"],
+                time_text=values["time"],
+                wait_previous=bool(values.get("wait_previous", False)),
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "一次性计划", str(exc))
+            return
+        upsert_one_off_plan(item)
+        self.append_log(f"已创建一次性计划「{item.name}」")
+        self.refresh_schedules()
+        self._sync_schedule_bootstrap()
+
+    def edit_one_off(self, item: OneOffPlan) -> None:
+        try:
+            existing = load_one_off_plans()
+        except Exception:
+            existing = []
+        dialog = OneOffDialog(self, one_off=item, existing=existing)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        values = dialog.values()
+        try:
+            updated = OneOffPlan(
+                id=item.id,
+                game=values["game"],
+                date_text=values["date"],
+                time_text=values["time"],
+                wait_previous=bool(values.get("wait_previous", False)),
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "一次性计划", str(exc))
+            return
+        upsert_one_off_plan(updated)
+        self.append_log(f"已更新一次性计划「{updated.name}」")
+        self.refresh_schedules()
+        self._sync_schedule_bootstrap()
+
+    def delete_one_off(self, item: OneOffPlan) -> None:
+        confirm = QMessageBox.question(
+            self,
+            "删除一次性计划",
+            f"确定删除「{item.name}」？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        delete_one_off_plan(item.id)
+        self.append_log(f"已删除一次性计划「{item.name}」")
+        self.refresh_schedules()
+        self._sync_schedule_bootstrap()
+
+    def _refresh_harvest(self) -> None:
+        """按逻辑日汇总今日每日任务的完成状态与其他已完成任务。"""
+        card = getattr(self, "harvest_card", None)
+        if card is None:
+            return
+        reset_hour = int(getattr(self.app_settings, "daily_reset_hour", 5))
+        today = logical_day(reset_hour)
+        today_entries: list[dict] = []
+        for entry in load_history():
+            try:
+                started = datetime.fromisoformat(str(entry.get("started_at") or ""))
+            except (TypeError, ValueError):
                 continue
-            for plan in group:
-                line = QWidget()
-                line_layout = QHBoxLayout(line)
-                line_layout.setContentsMargins(0, 2, 0, 2)
-                line_layout.setSpacing(10)
-                time_label = QLabel(plan.time_text)
-                time_label.setObjectName("scheduleTimeSmall")
-                time_label.setFixedWidth(58)
-                line_layout.addWidget(time_label)
-                repeat = QLabel(plan.repeat_text)
-                repeat.setObjectName("scheduleMeta")
-                repeat.setMinimumWidth(112)
-                line_layout.addWidget(repeat)
-                name = QLabel(plan.name)
-                name.setObjectName("scheduleMeta")
-                name.setToolTip(plan.sequence_text)
-                line_layout.addWidget(name, 1)
-                if not plan.enabled:
-                    state = QLabel("已停用")
-                    state.setObjectName("hint")
-                    line_layout.addWidget(state)
-                self.schedule_time_layout.addWidget(line)
-        self.schedule_time_layout.addStretch(1)
+            if logical_day(reset_hour, started) == today:
+                today_entries.append(entry)
+
+        def stamp_time(entry: dict, suffix: str) -> str:
+            ended = str(entry.get("ended_at") or entry.get("started_at") or "")
+            clock = ended[11:16] if len(ended) >= 16 else ""
+            return f"{clock} {suffix}".strip()
+
+        states: dict[str, tuple[str, str]] = {}
+        for task_key in ("daily", "nte_routine", "dna_daily"):
+            matches = [
+                entry
+                for entry in today_entries
+                if task_key in (entry.get("task_keys") or [])
+            ]
+            success = next(
+                (
+                    entry
+                    for entry in reversed(matches)
+                    if str(entry.get("outcome") or "") == "success"
+                ),
+                None,
+            )
+            if success is not None:
+                states[task_key] = ("done", stamp_time(success, "完成"))
+                continue
+            if not matches:
+                states[task_key] = ("pending", "")
+                continue
+            entry = matches[-1]
+            outcome = str(entry.get("outcome") or "")
+            if outcome == "failed":
+                states[task_key] = ("failed", stamp_time(entry, "运行失败"))
+            elif outcome == "stopped":
+                states[task_key] = ("stopped", stamp_time(entry, "已停止"))
+            else:
+                states[task_key] = ("running", stamp_time(entry, "运行中"))
+
+        done_count = sum(1 for state, _detail in states.values() if state == "done")
+        summary = (
+            f"今日已领 {done_count} / 3 项每日任务。"
+            if done_count
+            else "今日尚未盖章。"
+        )
+        card.set_harvest(states, summary)
 
     def _select_schedule_card(self, plan: Plan) -> None:
         self._selected_schedule_id = plan.id
@@ -5226,33 +5613,22 @@ class GardenWindow(QMainWindow):
             card.set_selected(card.row.id == plan.id)
 
     @staticmethod
-    def _auto_plan_title(keys, time_text: str, repeat: str, days) -> str:
+    def _auto_plan_title(keys, time_text: str) -> str:
         label = schedule_plan_name(keys) or "未选择模块"
-        suffix = ""
-        if repeat == "每周" and days:
-            suffix = " " + "、".join(
-                WEEKDAY_NAMES[day]
-                for day in sorted(set(days))
-                if 0 <= day < len(WEEKDAY_NAMES)
-            )
-        return f"{label} {str(time_text).replace(':', '')}{suffix}"
+        return f"{label} {str(time_text).replace(':', '')}"
 
     def _add_schedule_module(self, plan: Plan, key: str) -> None:
-        allowed = {item[0] for item in schedule_modules_for(plan.repeat)}
+        allowed = {item[0] for item in SCHEDULE_MODULES}
         if key not in allowed or key in plan.task_keys:
             return
-        old_auto = self._auto_plan_title(
-            plan.task_keys, plan.time_text, plan.repeat, plan.days
-        )
+        old_auto = self._auto_plan_title(plan.task_keys, plan.time_text)
         plan.task_keys = normalize_plan_keys([*plan.task_keys, key])
         if key in plan.disabled_task_keys:
             plan.disabled_task_keys.remove(key)
         if plan.name == old_auto:
             plan.name = unique_plan_name(
                 [item for item in load_plans() if item.id != plan.id],
-                self._auto_plan_title(
-                    plan.task_keys, plan.time_text, plan.repeat, plan.days
-                ),
+                self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
         self.append_log(
@@ -5264,9 +5640,7 @@ class GardenWindow(QMainWindow):
     def _remove_schedule_module(self, plan: Plan, key: str) -> None:
         if key not in plan.task_keys:
             return
-        old_auto = self._auto_plan_title(
-            plan.task_keys, plan.time_text, plan.repeat, plan.days
-        )
+        old_auto = self._auto_plan_title(plan.task_keys, plan.time_text)
         plan.task_keys.remove(key)
         plan.task_keys = normalize_plan_keys(plan.task_keys)
         if key in plan.disabled_task_keys:
@@ -5274,9 +5648,7 @@ class GardenWindow(QMainWindow):
         if plan.name == old_auto:
             plan.name = unique_plan_name(
                 [item for item in load_plans() if item.id != plan.id],
-                self._auto_plan_title(
-                    plan.task_keys, plan.time_text, plan.repeat, plan.days
-                ),
+                self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
         self.append_log(
@@ -5325,9 +5697,7 @@ class GardenWindow(QMainWindow):
                 "客户端行与云游戏行分别执行，不能跨行拖动任务卡片。"
             )
             return
-        old_auto = self._auto_plan_title(
-            plan.task_keys, plan.time_text, plan.repeat, plan.days
-        )
+        old_auto = self._auto_plan_title(plan.task_keys, plan.time_text)
         keys = list(plan.task_keys)
         keys.remove(dragged_key)
         index = keys.index(target_key)
@@ -5344,9 +5714,7 @@ class GardenWindow(QMainWindow):
         if plan.name == old_auto:
             plan.name = unique_plan_name(
                 [item for item in load_plans() if item.id != plan.id],
-                self._auto_plan_title(
-                    plan.task_keys, plan.time_text, plan.repeat, plan.days
-                ),
+                self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
         self._selected_schedule_id = plan.id
@@ -5358,7 +5726,7 @@ class GardenWindow(QMainWindow):
 
     def _open_schedule_report(self, plan: Plan) -> None:
         report_keys = plan.active_task_keys or plan.task_keys
-        if plan.repeat == "每天" and set(report_keys) & DAILY_TASK_KEYS:
+        if set(report_keys) & DAILY_TASK_KEYS:
             try:
                 path = build_daily_report(
                     reset_hour=int(getattr(self.app_settings, "daily_reset_hour", 5))
@@ -5385,8 +5753,8 @@ class GardenWindow(QMainWindow):
                 return plan
         return None
 
-    def create_schedule(self, repeat: str | None = None) -> None:
-        dialog = ScheduleDialog(self, repeat=repeat)
+    def create_schedule(self) -> None:
+        dialog = ScheduleDialog(self)
         if dialog.exec() != QDialog.Accepted:
             return
         values = dialog.values()
@@ -5405,8 +5773,6 @@ class GardenWindow(QMainWindow):
             id=new_plan_id(),
             name=values["name"],
             time_text=values["time"],
-            repeat=values["repeat"],
-            days=list(values["days"]),
             task_keys=list(values["tasks"]),
             enabled=True,
             timeout_hours=int(values["timeout_hours"]),
@@ -5415,7 +5781,7 @@ class GardenWindow(QMainWindow):
         )
         upsert_plan(plan)
         self.append_log(
-            f"已创建计划「{plan.name}」{plan.repeat_text} {plan.time_text}"
+            f"已创建计划「{plan.name}」{plan.time_text}"
         )
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
@@ -5429,12 +5795,8 @@ class GardenWindow(QMainWindow):
             return
         values = dialog.values()
         plans = load_plans()
-        old_auto = self._auto_plan_title(
-            plan.task_keys, plan.time_text, plan.repeat, plan.days
-        )
-        new_auto = self._auto_plan_title(
-            values["tasks"], values["time"], values["repeat"], values["days"]
-        )
+        old_auto = self._auto_plan_title(plan.task_keys, plan.time_text)
+        new_auto = self._auto_plan_title(values["tasks"], values["time"])
         if values["name"] == old_auto:
             values["name"] = new_auto
         if values["name"] != plan.name:
@@ -5443,8 +5805,6 @@ class GardenWindow(QMainWindow):
             )
         plan.name = values["name"]
         plan.time_text = values["time"]
-        plan.repeat = values["repeat"]
-        plan.days = list(values["days"])
         plan.task_keys = normalize_plan_keys(values["tasks"])
         plan.disabled_task_keys = [
             key for key in plan.disabled_task_keys if key in plan.task_keys
@@ -5462,7 +5822,7 @@ class GardenWindow(QMainWindow):
         plan.windows_time = ""
         plan.windows_task_name = ""
         upsert_plan(plan)
-        self.append_log(f"已更新计划「{plan.name}」{plan.repeat_text} {plan.time_text}")
+        self.append_log(f"已更新计划「{plan.name}」{plan.time_text}")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -5514,11 +5874,19 @@ class GardenWindow(QMainWindow):
         if not active_keys:
             QMessageBox.warning(self, "计划", "这个计划没有启用的模块。")
             return
+        active_keys = self._apply_one_off_skips(active_keys, plan.name)
+        if not active_keys:
+            QMessageBox.information(
+                self,
+                "计划",
+                "今天的游戏已由一次性计划接管，主计划无需立即运行。",
+            )
+            self.refresh_schedules()
+            return
         if self._start_background_plan(
             active_keys,
             plan.name,
             marker=plan.id,
-            close_game_after=plan.weekly,
         ):
             self.append_log(
                 f"立即运行计划「{plan.name}」（{schedule_plan_name(active_keys)}）"
@@ -5583,6 +5951,53 @@ class _NullStream:
         return False
 
 
+# Windows 通知的应用身份：不设置时 pythonw 会落进系统自动生成的 "Python" 通知项，
+# Shell 把旧图标缓存在 Temp 里的 PNG，之后换图标通知仍显示旧图标。
+APP_USER_MODEL_ID = "GardenPilot.GardenPilot"
+NOTIFICATION_DISPLAY_NAME = "GardenPilot"
+
+
+def _register_notification_identity() -> None:
+    """设置进程 AppUserModelID，并把显示名与当前图标写入 HKCU 注册表。"""
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            APP_USER_MODEL_ID
+        )
+    except Exception:
+        pass
+    try:
+        import winreg
+
+        icon = ICON_PATH.with_suffix(".ico")
+        if not icon.exists():
+            icon = ICON_PATH
+        key_path = rf"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            winreg.SetValueEx(
+                key, "DisplayName", 0, winreg.REG_SZ, NOTIFICATION_DISPLAY_NAME
+            )
+            if icon.exists():
+                winreg.SetValueEx(
+                    key, "IconUri", 0, winreg.REG_SZ, str(icon.resolve())
+                )
+    except Exception:
+        pass
+
+
+def _launch_restarted_instance() -> bool:
+    executable = sys.executable
+    args = [arg for arg in sys.argv[1:] if arg != "--wait-instance"]
+    if getattr(sys, "frozen", False):
+        workdir = str(Path(executable).resolve().parent)
+    else:
+        args = [str(Path(__file__).resolve()), *args]
+        workdir = str(GARDEN_DIR)
+    started, _pid = QProcess.startDetached(executable, args, workdir)
+    return bool(started)
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return run_environment_check()
@@ -5612,6 +6027,7 @@ def main() -> int:
         _append_runtime_log(f"single-instance guard failed: {exc}")
         instance = None
     enable_dpi_awareness()
+    _register_notification_identity()
     app = QApplication(sys.argv)
     try:
         from garden_pilot.nte.combat_runner import (
@@ -5643,10 +6059,15 @@ def main() -> int:
     if auto:
         QTimer.singleShot(1200, window.start_auto)
     try:
-        return app.exec()
+        exit_code = app.exec()
     finally:
         if instance is not None:
             instance.release()
+    if getattr(window, "_restart_requested", False):
+        _append_runtime_log("relaunching GardenPilot")
+        if not _launch_restarted_instance():
+            _append_runtime_log("failed to launch restarted GardenPilot")
+    return exit_code
 
 
 def run_environment_check() -> int:

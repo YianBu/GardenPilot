@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
+from ..window import ensure_game_window_size
 from .assets import ensure_nte_home, nte_home
 
 VENDOR_ROOT = Path(__file__).resolve().parent / "combat_vendor"
@@ -368,6 +369,14 @@ def volleyball_replay_operations(
     return [first, second]
 
 
+def ensure_nte_window_before_run(on_log: Callable[[str], None]) -> None:
+    """固定异环客户区为 1920x1080；引擎在窗口已是 16:9 且不小于最低分辨率时不会自行缩放。"""
+    try:
+        ensure_game_window_size("nte", on_log)
+    except Exception:
+        pass
+
+
 def _run_headless_task(
     label: str,
     task_class,
@@ -394,6 +403,7 @@ def _run_headless_task(
 
     on_log = _activity_log
     try:
+        ensure_nte_window_before_run(on_log)
         app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
         try:
@@ -789,6 +799,7 @@ def run_anomaly_task(
     tail_stop = session.tail_stop
     app = None
     try:
+        ensure_nte_window_before_run(on_log)
         app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
         try:
@@ -906,6 +917,7 @@ def run_daily_nte_task(
     tail_stop = session.tail_stop
     app = None
     try:
+        ensure_nte_window_before_run(on_log)
         app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
         try:

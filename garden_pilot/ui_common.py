@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QImage, QPixmap, QTextCursor
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -26,13 +26,14 @@ from PySide6.QtWidgets import (
 
 from .run_reports import latest_task_result, open_report
 from .tasks import TASK_SPECS
-from .ui_icons import IconBadge, spec_icon
 from .ui_theme import (
     ACCENT,
+    SERIF_FONT,
     STOPPED,
     TEXT,
     TEXT_FAINT,
     badge_style,
+    game_signal,
     outcome_colors,
     status_color as _theme_status_color,
 )
@@ -203,8 +204,6 @@ class TaskCard(QFrame):
 
         header = QHBoxLayout()
         header.setSpacing(8)
-        self.badge = IconBadge(spec.icon or "routine", 26)
-        header.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         name = QLabel(spec.name)
         name.setObjectName("sectionTitle")
         header.addWidget(name)
@@ -534,9 +533,6 @@ class WeeklyTaskRow(QFrame):
         layout.setContentsMargins(14, 10, 10, 10)
         layout.setSpacing(8)
 
-        self.badge = IconBadge(spec_icon(key), 26)
-        layout.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
-
         text = QVBoxLayout()
         text.setSpacing(2)
         name = QLabel(title)
@@ -788,4 +784,130 @@ class WeeklyTasksPage(QWidget):
         reset_hour = _daily_reset_hour()
         for row in self.rows.values():
             row.refresh_result(reset_hour=reset_hour)
+
+
+class HarvestStamp(QWidget):
+    """倾斜的园圃印章：一枚代表一个游戏的今日每日任务收获。"""
+
+    STATES = {
+        "done": ("已领", "#F1F7EE", "#2F7D5B", "#1F5C40"),
+        "running": ("执行中", "#FBF1DC", "#D97706", "#B45309"),
+        "failed": ("未成", "#FBEAE8", "#9F1C1C", "#9F1C1C"),
+        "stopped": ("已停", "#FBF0DA", "#C08A45", "#92400E"),
+        "pending": ("待园", "#FBF9F3", "#C5BEA9", "#9B9585"),
+    }
+
+    def __init__(self, game_key: str, title: str, angle: float = 0.0, parent=None) -> None:
+        super().__init__(parent)
+        self._game_key = game_key
+        self._title = title
+        self._angle = float(angle)
+        self._state = "pending"
+        self.setFixedSize(98, 74)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.set_state("pending")
+
+    def set_state(self, state: str, detail: str = "") -> None:
+        if state not in self.STATES:
+            state = "pending"
+        self._state = state
+        label = self.STATES[state][0]
+        self.setToolTip(detail or f"{self._title}：{label}。")
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        label, fill, border, ink = self.STATES[self._state]
+        w, h = 86.0, 64.0
+        painter.translate(self.width() / 2.0, self.height() / 2.0)
+        painter.rotate(self._angle)
+        rect = QRectF(-w / 2.0, -h / 2.0, w, h)
+        painter.setBrush(QColor(fill))
+        pen = QPen(QColor(border))
+        if self._state == "pending":
+            pen.setWidthF(1.6)
+            pen.setStyle(Qt.PenStyle.DashLine)
+        else:
+            pen.setWidthF(2.0)
+        painter.setPen(pen)
+        painter.drawRoundedRect(rect, 11.0, 11.0)
+
+        title_font = QFont(SERIF_FONT)
+        title_font.setPixelSize(15)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        metrics = QFontMetrics(title_font)
+        text_w = metrics.horizontalAdvance(self._title)
+        dot = 6.0
+        gap = 5.0
+        start_x = -(text_w + dot + gap) / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(game_signal(self._game_key)))
+        painter.drawEllipse(QRectF(start_x, -14.0, dot, dot))
+        painter.setPen(QColor(ink))
+        painter.drawText(
+            QRectF(start_x + dot + gap, -24.0, text_w + 8.0, 22.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self._title,
+        )
+
+        state_font = QFont("Microsoft YaHei UI")
+        state_font.setPixelSize(11)
+        state_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(state_font)
+        painter.setPen(QColor(ink))
+        painter.drawText(
+            QRectF(-w / 2.0, 6.0, w, 18.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            label,
+        )
+
+
+class HarvestCard(QFrame):
+    """计划页顶部的「今日收获」卡：三枚每日任务印章。"""
+
+    GAMES = (
+        ("wuthering", "鸣潮", "daily", -4.0),
+        ("nte", "异环", "nte_routine", 2.5),
+        ("dna", "二重螺旋", "dna_daily", -2.0),
+    )
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("harvestCard")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(18, 12, 16, 12)
+        layout.setSpacing(14)
+
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        title = QLabel("今日收获")
+        title.setObjectName("harvestTitle")
+        heading.addWidget(title)
+        self.meta_label = QLabel("今日尚未盖章。")
+        self.meta_label.setObjectName("harvestMeta")
+        heading.addWidget(self.meta_label)
+        hint = QLabel("每日任务完成后在这里盖章。")
+        hint.setObjectName("harvestHint")
+        heading.addWidget(hint)
+        heading.addStretch(1)
+        layout.addLayout(heading)
+
+        stamps = QHBoxLayout()
+        stamps.setSpacing(2)
+        self.stamps: dict[str, HarvestStamp] = {}
+        for game_key, game_title, task_key, angle in self.GAMES:
+            stamp = HarvestStamp(game_key, game_title, angle)
+            self.stamps[task_key] = stamp
+            stamps.addWidget(stamp)
+        layout.addLayout(stamps)
+        layout.addStretch(1)
+
+    def set_harvest(self, states: dict, summary: str) -> None:
+        for task_key, stamp in self.stamps.items():
+            state, detail = states.get(task_key, ("pending", ""))
+            stamp.set_state(state, detail)
+        self.meta_label.setText(summary)
 

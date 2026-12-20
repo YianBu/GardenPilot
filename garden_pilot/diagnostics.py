@@ -182,13 +182,11 @@ def collect_diagnostics() -> list[CheckResult]:
     )
 
     plans = load_plans()
-    daily = sum(1 for plan in plans if not plan.weekly)
-    weekly = sum(1 for plan in plans if plan.weekly)
     checks.append(
         CheckResult(
             "启动计划",
             "ok",
-            f"每日 {daily} 个 · 每周 {weekly} 个 · {PLANS_PATH}",
+            f"共 {len(plans)} 个计划 · {PLANS_PATH}",
         )
     )
 

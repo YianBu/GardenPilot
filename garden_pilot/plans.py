@@ -8,7 +8,6 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from .paths import CONFIG_DIR
-from .scheduler import WEEKDAY_NAMES
 from .tasks.registry import get_spec, group_task_keys, schedule_plan_name
 
 
@@ -67,8 +66,6 @@ class Plan:
     id: str
     name: str
     time_text: str
-    repeat: str = "每天"
-    days: list[int] = field(default_factory=list)
     task_keys: list[str] = field(default_factory=list)
     disabled_task_keys: list[str] = field(default_factory=list)
     enabled: bool = True
@@ -85,17 +82,6 @@ class Plan:
         # Store client-row cards first, then cloud-row cards; within each row
         # cards of one game stay adjacent.
         self.task_keys = normalize_plan_keys(self.task_keys)
-
-    @property
-    def weekly(self) -> bool:
-        return self.repeat == "每周"
-
-    @property
-    def repeat_text(self) -> str:
-        if not self.weekly:
-            return "每天"
-        names = [WEEKDAY_NAMES[day] for day in sorted(set(self.days)) if 0 <= day < 7]
-        return "每周 " + ("、".join(names) if names else "")
 
     @property
     def sequence_text(self) -> str:
@@ -118,12 +104,7 @@ class Plan:
         cloud, _client = split_plan_lanes(self.task_keys)
         return cloud
 
-    def matches_day(self, moment: datetime) -> bool:
-        return not self.weekly or moment.weekday() in set(self.days)
-
     def scheduled_today(self, moment: datetime) -> datetime | None:
-        if not self.matches_day(moment):
-            return None
         try:
             hour, minute = _parse_time(self.time_text)
         except ValueError:
@@ -135,14 +116,12 @@ class Plan:
     ) -> datetime | None:
         now = now or datetime.now()
         source_time = time_text or self.time_text
-        for offset in range(0, 8):
+        try:
+            hour, minute = _parse_time(source_time)
+        except ValueError:
+            return None
+        for offset in range(0, 2):
             day = now + timedelta(days=offset)
-            if self.weekly and day.weekday() not in set(self.days):
-                continue
-            try:
-                hour, minute = _parse_time(source_time)
-            except ValueError:
-                return None
             candidate = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
             if candidate > now:
                 return candidate
@@ -167,7 +146,6 @@ class Plan:
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Plan":
-        days = [int(day) for day in raw.get("days", []) if str(day).isdigit()]
         keys = group_task_keys(
             [str(key) for key in raw.get("task_keys", []) if key]
         )
@@ -178,8 +156,6 @@ class Plan:
             id=str(raw.get("id") or ""),
             name=str(raw.get("name") or "").strip(),
             time_text=str(raw.get("time_text") or "").strip(),
-            repeat="每周" if raw.get("repeat") == "每周" else "每天",
-            days=days,
             task_keys=keys,
             disabled_task_keys=[key for key in disabled if key in keys],
             enabled=bool(raw.get("enabled", True)),
@@ -263,9 +239,6 @@ def unique_plan_name(plans: list[Plan], base: str) -> str:
 
 
 def plan_from_windows_task(row) -> Plan:
-    repeat_text = str(getattr(row, "repeat_text", "") or "")
-    weekly = repeat_text.startswith("每周")
-    days = [index for index, name in enumerate(WEEKDAY_NAMES) if name in repeat_text]
     time_text = str(getattr(row, "time_text", "") or "")
     try:
         _parse_time(time_text)
@@ -275,8 +248,6 @@ def plan_from_windows_task(row) -> Plan:
         id="win-" + new_plan_id(),
         name=str(getattr(row, "name", "") or "迁移计划"),
         time_text=time_text,
-        repeat="每周" if weekly else "每天",
-        days=days if weekly else [],
         task_keys=[str(key) for key in getattr(row, "task_keys", []) if key],
         enabled=bool(getattr(row, "enabled", True)),
         timeout_hours=int(getattr(row, "timeout_hours", 0) or 0),
@@ -287,3 +258,171 @@ def plan_from_windows_task(row) -> Plan:
         windows_task_name=str(getattr(row, "name", "") or ""),
         created_at=datetime.now().isoformat(timespec="seconds"),
     )
+
+
+# --------------------------------------------------------------- 一次性计划
+ONE_OFF_PLANS_PATH = CONFIG_DIR / "one_off_plans.json"
+GAME_DAILY_MODULES = {"wuthering": "daily", "nte": "nte_routine", "dna": "dna_daily"}
+GAME_LABELS = {"wuthering": "鸣潮", "nte": "异环", "dna": "二重螺旋"}
+WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def parse_date_text(text: str) -> tuple[int, int, int]:
+    try:
+        value = datetime.strptime(str(text or "").strip(), "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("日期格式应为 YYYY-MM-DD。") from exc
+    return value.year, value.month, value.day
+
+
+def new_one_off_id() -> str:
+    return "oneoff-" + time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:6]
+
+
+@dataclass
+class OneOffPlan:
+    """某一天临时接管一个游戏每日任务的一次性计划。"""
+
+    id: str
+    game: str
+    date_text: str
+    time_text: str
+    task_key: str = ""
+    wait_previous: bool = False
+    created_at: str = ""
+    updated_at: str = ""
+
+    def __post_init__(self) -> None:
+        self.game = str(self.game or "").strip()
+        if self.game not in GAME_DAILY_MODULES:
+            raise ValueError("未知的游戏。")
+        # 一次性计划固定执行该游戏的每日模块，不跟随计划卡片变化。
+        self.task_key = GAME_DAILY_MODULES[self.game]
+        parse_date_text(self.date_text)
+        _parse_time(self.time_text)
+
+    @property
+    def module_key(self) -> str:
+        return GAME_DAILY_MODULES[self.game]
+
+    @property
+    def game_label(self) -> str:
+        return GAME_LABELS[self.game]
+
+    @property
+    def name(self) -> str:
+        return f"{self.game_label}一次性 {self.date_text[5:]} {self.time_text}"
+
+    @property
+    def weekday_text(self) -> str:
+        try:
+            return WEEKDAY_LABELS[datetime.strptime(self.date_text, "%Y-%m-%d").weekday()]
+        except ValueError:
+            return ""
+
+    def applies_on(self, date_text: str) -> bool:
+        return str(self.date_text) == str(date_text)
+
+    def scheduled_at(self) -> datetime | None:
+        try:
+            year, month, day_value = parse_date_text(self.date_text)
+            hour, minute = _parse_time(self.time_text)
+            return datetime(year, month, day_value, hour, minute)
+        except ValueError:
+            return None
+
+    def due(self, now: datetime, catch_up_minutes: int) -> bool:
+        if not self.applies_on(now.date().isoformat()):
+            return False
+        scheduled = self.scheduled_at()
+        if scheduled is None or now < scheduled:
+            return False
+        return (now - scheduled).total_seconds() <= max(1, int(catch_up_minutes)) * 60
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "OneOffPlan":
+        return cls(
+            id=str(raw.get("id") or "") or new_one_off_id(),
+            game=str(raw.get("game") or "").strip(),
+            date_text=str(raw.get("date_text") or "").strip(),
+            time_text=str(raw.get("time_text") or "").strip(),
+            task_key=str(raw.get("task_key") or "").strip(),
+            wait_previous=bool(raw.get("wait_previous", False)),
+            created_at=str(raw.get("created_at") or ""),
+            updated_at=str(raw.get("updated_at") or ""),
+        )
+
+
+def load_one_off_plans() -> list[OneOffPlan]:
+    try:
+        raw = json.loads(ONE_OFF_PLANS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = raw.get("one_off_plans") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    result: list[OneOffPlan] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            result.append(OneOffPlan.from_dict(item))
+        except (TypeError, ValueError):
+            continue
+    return sorted(result, key=lambda row: (row.date_text, row.time_text, row.game))
+
+
+def save_one_off_plans(items: list[OneOffPlan]) -> None:
+    ONE_OFF_PLANS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    target = ONE_OFF_PLANS_PATH.with_suffix(".json.tmp")
+    target.write_text(
+        json.dumps(
+            {"version": 1, "one_off_plans": [item.to_dict() for item in items]},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    target.replace(ONE_OFF_PLANS_PATH)
+
+
+def upsert_one_off_plan(item: OneOffPlan) -> None:
+    items = [row for row in load_one_off_plans() if row.id != item.id]
+    item.updated_at = datetime.now().isoformat(timespec="seconds")
+    if not item.created_at:
+        item.created_at = item.updated_at
+    items.append(item)
+    save_one_off_plans(items)
+
+
+def delete_one_off_plan(one_off_id: str) -> None:
+    save_one_off_plans([row for row in load_one_off_plans() if row.id != one_off_id])
+
+
+def one_off_games_on(date_text: str, one_offs: list[OneOffPlan] | None = None) -> set[str]:
+    """Return the games taken over by one-off plans on one calendar day."""
+    items = load_one_off_plans() if one_offs is None else one_offs
+    return {item.game for item in items if item.applies_on(date_text)}
+
+
+def strip_one_off_games(task_keys, games: set[str]) -> tuple[list[str], list[str]]:
+    """Split keys into (kept, skipped) for games replaced by a one-off plan."""
+    keys = list(task_keys or [])
+    if not games:
+        return normalize_plan_keys(keys), []
+    kept: list[str] = []
+    skipped: list[str] = []
+    for key in keys:
+        try:
+            game = get_spec(str(key)).game
+        except KeyError:
+            game = ""
+        if game in games:
+            skipped.append(str(key))
+        else:
+            kept.append(str(key))
+    return normalize_plan_keys(kept), normalize_plan_keys(skipped)

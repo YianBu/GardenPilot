@@ -19,7 +19,6 @@ TASK_CREATE_OR_UPDATE = 6
 TASK_LOGON_INTERACTIVE_TOKEN = 3
 
 WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-WEEKDAY_XML = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 WEEKDAY_BITS = (0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x01)
 
 STATE_NAMES = {
@@ -96,14 +95,9 @@ def _parse_time(text: str) -> tuple[int, int]:
     return hour, minute
 
 
-def _start_boundary(hour: int, minute: int, days=()) -> str:
+def _start_boundary(hour: int, minute: int) -> str:
     now = datetime.now()
     candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if days:
-        for offset in range(0, 8):
-            day = candidate + timedelta(days=offset)
-            if day.weekday() in days and day > now:
-                return day.strftime("%Y-%m-%dT%H:%M:%S")
     if candidate <= now:
         candidate += timedelta(days=1)
     return candidate.strftime("%Y-%m-%dT%H:%M:%S")
@@ -115,45 +109,25 @@ def build_wake_task_xml(entries, executable: str, workdir: str) -> str:
     The task only starts GardenPilot in the tray.  It deliberately carries no
     ``--tasks`` list: plan cards are read from config/schedule_plans.json every
     time, so editing a card never leaves a stale flow behind in Task Scheduler.
+    ``entries`` are the daily "HH:MM" start times of the enabled plans.
     """
-    seen: set[tuple[str, str, tuple[int, ...]]] = set()
+    seen: set[str] = set()
     triggers: list[str] = []
-    for time_text, repeat, days in entries:
+    for time_text in entries:
         try:
             hour, minute = _parse_time(str(time_text))
         except SchedulerError:
             continue
-        weekly = str(repeat) == "每周"
-        weekday_set: set[int] = set()
-        if weekly:
-            for day in days:
-                try:
-                    value = int(day)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= value < 7:
-                    weekday_set.add(value)
-        weekdays = tuple(sorted(weekday_set))
-        if weekly and not weekdays:
-            continue
-        token = (f"{hour:02d}:{minute:02d}", "weekly" if weekly else "daily", weekdays)
+        token = f"{hour:02d}:{minute:02d}"
         if token in seen:
             continue
         seen.add(token)
-        boundary = _start_boundary(hour, minute, weekdays)
-        if weekly:
-            day_xml = "".join(f"<{WEEKDAY_XML[day]} />" for day in weekdays)
-            schedule = (
-                "<ScheduleByWeek><WeeksInterval>1</WeeksInterval>"
-                f"<DaysOfWeek>{day_xml}</DaysOfWeek></ScheduleByWeek>"
-            )
-        else:
-            schedule = "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>"
+        boundary = _start_boundary(hour, minute)
         triggers.append(
             "    <CalendarTrigger>"
             f"<StartBoundary>{boundary}</StartBoundary>"
             "<Enabled>true</Enabled>"
-            f"{schedule}"
+            "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>"
             "</CalendarTrigger>"
         )
     if not triggers:

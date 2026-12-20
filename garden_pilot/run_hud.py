@@ -37,10 +37,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .tasks import NTE_DAILY_KEYS, schedule_plan_name
+
 
 @dataclass
 class HudRow:
-    """One line of the HUD list: a lane, a task or the finished run."""
+    """One line of the HUD list: a running or pending task, or the finished run."""
 
     title: str
     detail: str = ""
@@ -48,38 +50,131 @@ class HudRow:
     action: str = ""  # "stop" | "run" | ""
 
 
+_GENERIC_DETAILS = frozenset(
+    {
+        "空闲",
+        "待命",
+        "运行中",
+        "运行中…",
+        "已完成",
+        "运行失败",
+        "已停止",
+        "启动完成",
+        "启动失败",
+        "正在启动游戏…",
+        "启动鸣潮每日流程…",
+    }
+)
+
+
+def _clean_detail(text: str, limit: int = 22) -> str:
+    text = " ".join(str(text or "").split())
+    for prefix in ("当前步骤：", "步骤："):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+            break
+    if not text or text in _GENERIC_DETAILS:
+        return ""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def hud_key_label(key: str) -> str:
+    """User-facing task name: schedule label when one exists, else the key."""
+    key = str(key or "")
+    if not key:
+        return ""
+    return schedule_plan_name([key]) or key
+
+
+def hud_group_labels(kind: str, keys) -> list[tuple[str, frozenset[str]]]:
+    """Visible (label, folded keys) rows for one plan group.
+
+    The NTE daily routine and its configured extras read as one task; every
+    other key keeps its own row so queued tasks stay visible.
+    """
+    ordered = [str(key) for key in keys if key]
+    if not ordered:
+        return []
+    if kind == "engine":
+        return [("鸣潮每日", frozenset(ordered))]
+    if "nte_routine" in ordered:
+        folded = frozenset(key for key in ordered if key in NTE_DAILY_KEYS)
+        rows = [("异环每日", folded)]
+        rows.extend(
+            (hud_key_label(key), frozenset((key,)))
+            for key in ordered
+            if key not in NTE_DAILY_KEYS
+        )
+        return rows
+    return [(hud_key_label(key), frozenset((key,))) for key in ordered]
+
+
+def hud_group_rows(
+    kind: str,
+    keys,
+    *,
+    state: str = "pending",
+    current_key: str = "",
+    detail: str = "",
+) -> list[HudRow]:
+    """Rows for one plan group: the running task first, then pending tasks.
+
+    Finished tasks are dropped so the card only shows what is running and what
+    still waits to run.
+    """
+    labels = hud_group_labels(kind, keys)
+    if state != "running":
+        return [HudRow(label, "", "pending", "") for label, _folded in labels]
+    active_index = 0
+    current_key = str(current_key or "")
+    if current_key:
+        for index, (_label, folded) in enumerate(labels):
+            if current_key in folded:
+                active_index = index
+                break
+    rows: list[HudRow] = []
+    for index, (label, _folded) in enumerate(labels):
+        if index < active_index:
+            continue
+        if index == active_index:
+            rows.append(HudRow(label, _clean_detail(detail), "running", "stop"))
+        else:
+            rows.append(HudRow(label, "", "pending", ""))
+    return rows
+
+
 _LIGHT = {
-    "card": "#FAFAF8",
-    "border": "#E7E5E2",
-    "text": "#1C1917",
-    "secondary": "#78716C",
-    "muted": "#A8A29E",
-    "divider": "#E7E5E2",
-    "run": "#0F766E",
-    "stop": "#B91C1C",
+    "card": "#FFFDF8",
+    "border": "#E3DDCD",
+    "text": "#1F2A24",
+    "secondary": "#57534E",
+    "muted": "#8A8474",
+    "divider": "#EAE4D6",
+    "run": "#2F7D5B",
+    "stop": "#9F1C1C",
     "running": "#D97706",
-    "done": "#1C1917",
-    "failed": "#B91C1C",
+    "done": "#1F5C40",
+    "failed": "#9F1C1C",
     "stopped": "#78716C",
-    "pending_ring": "#D6D3D1",
-    "glyph_mark": "#FAFAF8",
+    "pending_ring": "#D6CFBB",
+    "glyph_mark": "#FFFDF8",
 }
 
 _DARK = {
-    "card": "#1B1B1F",
-    "border": "#2E2E35",
-    "text": "#EDEDF2",
-    "secondary": "#A6A6B3",
-    "muted": "#8F8F9C",
-    "divider": "#2A2A31",
-    "run": "#5EEAD4",
+    "card": "#15221C",
+    "border": "#2A3B32",
+    "text": "#F1F5EF",
+    "secondary": "#B9C4BA",
+    "muted": "#8FA094",
+    "divider": "#24352C",
+    "run": "#6FC495",
     "stop": "#F87171",
     "running": "#FBBF24",
-    "done": "#EDEDF2",
+    "done": "#8FD3A8",
     "failed": "#F87171",
-    "stopped": "#A6A6B3",
-    "pending_ring": "#3F3F4A",
-    "glyph_mark": "#1B1B1F",
+    "stopped": "#A6B3A8",
+    "pending_ring": "#3C4F44",
+    "glyph_mark": "#15221C",
 }
 
 _QSS = """
@@ -380,6 +475,7 @@ class RunHud(QWidget):
         self.title.setObjectName("hudTitle")
         self.title.setWordWrap(True)
         self.title.setContentsMargins(0, 4, 4, 0)
+        self.title.setVisible(False)
         card_layout.addWidget(self.title)
 
         self.rows_box = QVBoxLayout()

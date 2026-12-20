@@ -53,8 +53,8 @@ class NteVolleyballTask(NteTask):
         """Delegate to the complete original volleyball task."""
         settings = self.settings
         test_mode = str(getattr(settings, "volleyball_mode", "wc")).lower() == "test"
-        # Volleyball starts from the open world and navigates through ESC →
-        # 都市大亨.  Wait for the team bar (login/loading included) instead of
+        # Volleyball starts from the open world and opens 都市大亨 with F5.
+        # Wait for the team bar (login/loading included) instead of
         # treating a not-yet-ready client as "no login needed".
         if test_mode:
             self.log_info("排球测试模式：不等待大世界、不做赛前导航，直接执行比赛内操作")
@@ -138,8 +138,8 @@ class NteVolleyballEnergyTask(NteVolleyballTask):
             self.log_info(f"排球清活力：启动时未确认大世界：{error}，继续尝试")
         self.status(self.name)
         self.log_info(
-            "排球清活力：自动读取右上角活力，胜利每场按 40 计算，失败按 0 计算；"
-            "只在手动停止或活力清空后结束。"
+            "排球清活力：开局先按 M 打开地图读取右上角活力，已是 0 则直接完成；"
+            "胜利每场按 40 计算，失败按 0 计算；只在手动停止或活力清空后结束。"
         )
 
         stop_event = threading.Event()

@@ -75,6 +75,30 @@ def _delete_tray_icon(hwnd):
     return bool(ctypes.windll.shell32.Shell_NotifyIconW(0x2, ctypes.byref(data)))  # NIM_DELETE
 
 
+def _register_app_user_model_id(app_id, display_name, icon_path):
+    """登记通知身份的显示名和当前图标，避免 Shell 复用旧的临时图标缓存。"""
+    if os.name != "nt" or not app_id:
+        return
+    try:
+        import winreg
+
+        icon_uri = ""
+        if icon_path and os.path.isfile(icon_path):
+            candidate = os.path.splitext(icon_path)[0] + ".ico"
+            if not os.path.isfile(candidate):
+                candidate = icon_path
+            icon_uri = os.path.abspath(candidate)
+        key_path = rf"Software\Classes\AppUserModelId\{app_id}"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            winreg.SetValueEx(
+                key, "DisplayName", 0, winreg.REG_SZ, str(display_name or app_id)
+            )
+            if icon_uri:
+                winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, icon_uri)
+    except Exception as exception:
+        logger.debug(f"Register AppUserModelId failed: {exception}")
+
+
 class WindowsSystemNotifier:
     """Own a hidden Win32 window and notification-area icon."""
 
@@ -82,6 +106,7 @@ class WindowsSystemNotifier:
         self.app_name = str(app_name or "GardenPilot")
         self.app_icon = self._resolve_icon(app_icon)
         self.app_id = "GardenPilot." + re.sub(r"[^A-Za-z0-9._-]+", ".", self.app_name).strip(".")
+        _register_app_user_model_id(self.app_id, self.app_name, self.app_icon)
         self._ready = threading.Event()
         self._closed = False
         self._hwnd = 0

@@ -215,6 +215,15 @@ def main() -> int:
                 if not stop_file.exists():
                     continue
                 set_state("stopping")
+                # 手动停止只结束任务和引擎进程，云游戏 Edge 窗口保留。
+                capture = getattr(
+                    getattr(app, "device_manager", None), "capture_method", None
+                )
+                if capture is not None:
+                    try:
+                        capture.keep_browser_on_close = True
+                    except Exception:
+                        pass
                 try:
                     app.task_executor.stop_current_task()
                 except Exception:
@@ -237,7 +246,9 @@ def main() -> int:
 
         if args.task == "dna_daily":
             from garden_pilot.dna.engine.daily import (
+                DnaBardPoemClaimTask,
                 DnaDailyClaimTask,
+                DnaGuildClaimTask,
                 MODE_DEFENCE,
                 MODE_HEDGE,
             )
@@ -346,6 +357,41 @@ def main() -> int:
                         raise
             if _task_error(claim):
                 raise RuntimeError(_task_error(claim))
+
+            bard = app.get_onetime_task(DnaBardPoemClaimTask)
+            task_holder["task"] = bard
+            set_state("吟游诗集领奖")
+            for bard_attempt in range(3):
+                if stop_file.exists():
+                    set_state("stopped")
+                    return
+                try:
+                    _run_task_keep_runtime(app, bard, stop_file, done)
+                    break
+                except Exception as error:  # noqa: BLE001 - retry claim
+                    print(f"吟游诗集领奖第 {bard_attempt + 1} 次失败：{error}", flush=True)
+                    if bard_attempt == 2:
+                        raise
+            if _task_error(bard):
+                raise RuntimeError(_task_error(bard))
+
+            guild = app.get_onetime_task(DnaGuildClaimTask)
+            task_holder["task"] = guild
+            set_state("协会领奖")
+            for guild_attempt in range(3):
+                if stop_file.exists():
+                    set_state("stopped")
+                    return
+                try:
+                    _run_task_keep_runtime(app, guild, stop_file, done)
+                    break
+                except Exception as error:  # noqa: BLE001 - retry claim
+                    print(f"协会领奖第 {guild_attempt + 1} 次失败：{error}", flush=True)
+                    if guild_attempt == 2:
+                        raise
+            if _task_error(guild):
+                raise RuntimeError(_task_error(guild))
+
             if "mijin" in dna_settings.extra_tasks and datetime.now().weekday() == 0:
                 from garden_pilot.dna.engine.mijin import DnaMijinWeeklyTask
 
@@ -411,6 +457,16 @@ def main() -> int:
                 pass
         sys.argv = original_argv
         if app is not None:
+            if stop_file.exists():
+                # 手动停止：保留云游戏窗口，只断开引擎与浏览器的连接。
+                capture = getattr(
+                    getattr(app, "device_manager", None), "capture_method", None
+                )
+                if capture is not None:
+                    try:
+                        capture.keep_browser_on_close = True
+                    except Exception:
+                        pass
             close_allowed = bool(
                 (args.close_on_finish or force_close)
                 and success

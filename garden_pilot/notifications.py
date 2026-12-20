@@ -109,10 +109,45 @@ def validate_api_url(url: str) -> str:
 def _format_duration(seconds: int) -> str:
     seconds = max(0, int(seconds or 0))
     if seconds >= 3600:
-        return f"{seconds // 3600} 小时 {(seconds % 3600) // 60} 分 {seconds % 60} 秒"
+        return f"{seconds // 3600}小时{(seconds % 3600) // 60}分{seconds % 60}秒"
     if seconds >= 60:
-        return f"{seconds // 60} 分 {seconds % 60} 秒"
-    return f"{seconds} 秒"
+        return f"{seconds // 60}分{seconds % 60}秒"
+    return f"{seconds}秒"
+
+
+def _format_started(value) -> str:
+    text = str(value or "").strip()
+    moment = None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            moment = datetime.strptime(text, fmt)
+            break
+        except ValueError:
+            continue
+    if moment is None:
+        if text:
+            return text
+        moment = datetime.now()
+    return f"{moment.year}-{moment.month:02d}-{moment.day:02d} {moment.hour}:{moment.minute:02d}"
+
+
+def _one_line(value) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _failure_detail(error, flow="") -> str:
+    """Where a task failed: prefer short error text, else the failed flow."""
+    text = _one_line(error)
+    if text.startswith("失败："):
+        text = text[len("失败：") :].strip()
+    flow_text = _one_line(flow)
+    if text and len(text) <= 60:
+        return text
+    if flow_text:
+        return flow_text if len(flow_text) <= 60 else flow_text[:59] + "…"
+    if text:
+        return text[:59] + "…"
+    return ""
 
 
 def _failure_items(summary: dict) -> list[str]:
@@ -139,11 +174,81 @@ def _failure_items(summary: dict) -> list[str]:
     return items
 
 
+def _task_entries(summary: dict) -> list[dict]:
+    """Per-task results in run order: ``{name, outcome, detail}``."""
+    outcome = str(summary.get("outcome") or "stopped").strip() or "stopped"
+    raw = summary.get("task_results")
+    entries: list[dict] = []
+    if isinstance(raw, (list, tuple)):
+        for row in raw:
+            if isinstance(row, dict):
+                name = str(row.get("name") or row.get("task") or "").strip()
+                if not name:
+                    continue
+                row_outcome = str(row.get("outcome") or outcome).strip() or outcome
+                detail = ""
+                if row_outcome == "failed":
+                    detail = _failure_detail(row.get("error"), row.get("flow"))
+                entries.append(
+                    {"name": name, "outcome": row_outcome, "detail": detail}
+                )
+            elif isinstance(row, str) and row.strip():
+                entries.append(
+                    {"name": row.strip(), "outcome": outcome, "detail": ""}
+                )
+    if entries:
+        return entries
+
+    # Legacy summaries without per-task results: recover task names and map
+    # failures back to them by module name.
+    tasks = summary.get("tasks")
+    if isinstance(tasks, (list, tuple)):
+        raw_names = [str(item) for item in tasks if item]
+    elif tasks:
+        raw_names = [str(tasks)]
+    elif isinstance(summary.get("task_keys"), (list, tuple)):
+        raw_names = [str(item) for item in summary["task_keys"] if item]
+    else:
+        raw_names = []
+    names: list[str] = []
+    for item in raw_names:
+        for part in item.replace(" → ", "\n").splitlines():
+            part = part.strip()
+            if part and part not in names:
+                names.append(part)
+    if not names:
+        names = [str(summary.get("label") or "任务").strip() or "任务"]
+
+    failures = summary.get("failures")
+    by_module: dict[str, dict] = {}
+    if isinstance(failures, (list, tuple)):
+        for failure in failures:
+            if not isinstance(failure, dict):
+                continue
+            module = str(failure.get("module") or "").strip()
+            if module and module not in by_module:
+                by_module[module] = failure
+    for name in names:
+        failure = by_module.get(name)
+        if failure is not None:
+            row_outcome = "failed"
+            detail = _failure_detail(failure.get("error"), failure.get("flow"))
+        elif by_module:
+            row_outcome = "success"
+            detail = ""
+        else:
+            row_outcome = outcome
+            detail = ""
+            if row_outcome == "failed":
+                detail = _failure_detail(summary.get("error"), summary.get("flow"))
+        entries.append({"name": name, "outcome": row_outcome, "detail": detail})
+    return entries
+
+
 def build_payload(summary: dict) -> tuple[str, str]:
     """Build the Server酱 ``title`` and Markdown ``desp`` fields."""
     label = str(summary.get("label") or "任务").strip() or "任务"
     outcome = str(summary.get("outcome") or "stopped")
-    status = OUTCOME_LABELS.get(outcome, "已结束")
     prefix = {
         "success": "运行完成",
         "failed": "运行失败",
@@ -157,33 +262,17 @@ def build_payload(summary: dict) -> tuple[str, str]:
     if len(title) > 100:
         title = title[:97] + "..."
 
-    tasks = summary.get("tasks")
-    if isinstance(tasks, (list, tuple)):
-        task_text = " → ".join(str(item) for item in tasks if item) or label
-    else:
-        task_text = str(tasks or summary.get("task_keys") or label)
-        if isinstance(summary.get("task_keys"), (list, tuple)):
-            task_text = " → ".join(str(item) for item in summary["task_keys"] if item) or label
-
-    started = str(summary.get("started_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    started = _format_started(summary.get("started_at"))
     seconds = int(summary.get("seconds") or 0)
-    issues = int(summary.get("issues") or 0)
-    error = str(summary.get("error") or "").strip()
-    if len(error) > 500:
-        error = error[:497] + "..."
-    lines = [
-        "## GardenPilot 运行结果",
-        "",
-        f"- **状态**：{status}",
-        f"- **任务**：{task_text}",
-        f"- **开始**：{started}",
-        f"- **用时**：{_format_duration(seconds)}",
-        f"- **问题**：{issues}",
-    ]
-    if failure_items:
-        lines.append(f"- **失败流程**：{'；'.join(failure_items)}")
-    if error:
-        lines.append(f"- **失败原因**：{error}")
+    lines = ["- **任务**："]
+    for index, entry in enumerate(_task_entries(summary), start=1):
+        status = OUTCOME_LABELS.get(entry["outcome"], "已结束")
+        text = f"{index}. {entry['name']} {status}"
+        if entry.get("detail"):
+            text += f" {entry['detail']}"
+        lines.append(f"    {text}")
+    lines.append(f"- **开始**：{started}")
+    lines.append(f"- **用时**：{_format_duration(seconds)}")
     return title, "\n".join(lines)
 
 

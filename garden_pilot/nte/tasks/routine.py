@@ -34,7 +34,7 @@ def ordered_routine_keys(steps: list[str] | tuple[str, ...]) -> list[str]:
 
 class NteRoutineTask(NteDailyStep):
     key = "nte_routine"
-    name = "每日任务（完整流程）"
+    name = "异环每日"
     group = "每日任务"
     requires_ocr = False
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...ui_icons import badge_icon
 from ...ui_theme import page_qss
 from .daily import NteDailyPage
 from .gift import NteGiftPanel
@@ -45,18 +44,9 @@ class NtePage(QWidget):
         self.tabs = QButtonGroup(self)
         self.tabs.setExclusive(True)
         self.tab_buttons: list[QPushButton] = []
-        for index, (label, glyph, tone) in enumerate(
-            (
-                ("每日任务", "routine", "indigo"),
-                ("周常任务", "arch", "teal"),
-                ("羁遇赠礼", "gift", "pink"),
-                ("角色中心", "user", "indigo"),
-            )
-        ):
+        for index, label in enumerate(("每日任务", "周常任务", "羁遇赠礼", "角色中心")):
             button = QPushButton(label)
             button.setObjectName("segment")
-            button.setIcon(badge_icon(glyph, tone))
-            button.setIconSize(QSize(18, 18))
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.tabs.addButton(button, index)
@@ -64,10 +54,6 @@ class NtePage(QWidget):
             bar.addWidget(button)
         self.tab_buttons[0].setChecked(True)
         self.tabs.idClicked.connect(self.show_tab)
-        bar.addSpacing(8)
-        hint = QLabel("每日任务按勾选执行；周常任务点选后在右侧调整设置；羁遇赠礼和角色中心用于配置。")
-        hint.setObjectName("hint")
-        bar.addWidget(hint)
         bar.addStretch(1)
         layout.addWidget(tab_frame)
 

@@ -2,8 +2,10 @@ import asyncio
 import ctypes
 import os
 import re
+import subprocess
 import threading
 import time
+import urllib.request
 from urllib.parse import urlsplit
 from ctypes import wintypes
 
@@ -162,6 +164,14 @@ class BrowserCaptureMethod(BaseCaptureMethod):
         self.latest_frame = None
         self.wgc_capture = None
         self.capture_mode = config.get('capture', 'wgc')
+        # Detachable mode starts the system browser as an independent process
+        # and drives it over CDP instead of letting Playwright own it. Only in
+        # this mode can close() leave the browser running (keep_browser_on_close).
+        self.detachable = bool(config.get('detachable', False))
+        self.cdp_port = int(config.get('cdp_port', 19333))
+        self.keep_browser_on_close = False
+        self._cdp_browser = None
+        self._close_lock = threading.Lock()
         self._webrtc = None
         self._tap_offset = (0.0, 0.0)
         self._next_tap_check = 0.0
@@ -199,15 +209,126 @@ class BrowserCaptureMethod(BaseCaptureMethod):
         try:
             await self._launch_browser_async()
         except Exception:
-            await self._close_async()
+            await self._close_async(bool(self.keep_browser_on_close))
             if self.wgc_capture:
                 self.wgc_capture.close()
                 self.wgc_capture = None
             self.browser = None
             self.playwright = None
             self.page = None
+            self._cdp_browser = None
             self.hwnd = 0
             raise
+
+    @staticmethod
+    def _cdp_endpoint_ready(port):
+        try:
+            with urllib.request.urlopen(
+                f'http://127.0.0.1:{port}/json/version', timeout=1
+            ) as response:
+                return response.status == 200
+        except Exception:
+            return False
+
+    def _find_browser_executable(self, channel):
+        if channel == 'chromium':
+            try:
+                path = self.playwright.chromium.executable_path
+                if path and os.path.isfile(path):
+                    return path
+            except Exception:
+                pass
+            return None
+        exe_name = 'msedge.exe' if channel == 'msedge' else 'chrome.exe'
+        try:
+            import winreg
+
+            app_paths = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + exe_name
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                for sub in (app_paths, app_paths.replace('SOFTWARE\\', 'SOFTWARE\\WOW6432Node\\', 1)):
+                    try:
+                        with winreg.OpenKey(hive, sub) as key:
+                            path = str(winreg.QueryValue(key, None)).strip('"')
+                        if path and os.path.isfile(path):
+                            return path
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+        vendor, folder = ('Microsoft', 'Edge') if channel == 'msedge' else ('Google', 'Chrome')
+        for env in ('PROGRAMFILES(X86)', 'PROGRAMFILES', 'LOCALAPPDATA'):
+            base = os.environ.get(env)
+            if not base:
+                continue
+            path = os.path.join(base, vendor, folder, 'Application', exe_name)
+            if os.path.isfile(path):
+                return path
+        return None
+
+    async def _launch_detached_browser_async(self, user_data_dir, width, height, args):
+        """Start the system browser as its own process and attach over CDP.
+
+        The browser is not owned by the Playwright driver, so disconnecting
+        (or the engine process exiting) leaves the cloud game window open.
+        """
+        port = self.cdp_port
+        endpoint = f'http://127.0.0.1:{port}'
+        if not await asyncio.to_thread(self._cdp_endpoint_ready, port):
+            profile = os.path.abspath(user_data_dir)
+            os.makedirs(profile, exist_ok=True)
+            common = [
+                f'--user-data-dir={profile}',
+                f'--remote-debugging-port={port}',
+                '--no-first-run',
+                '--no-default-browser-check',
+                '--disable-background-networking',
+                '--disable-breakpad',
+                '--disable-component-update',
+                '--disable-default-apps',
+                '--disable-extensions',
+                '--disable-sync',
+                '--disable-search-engine-choice-screen',
+                '--disable-session-crashed-bubble',
+                '--hide-crash-restore-bubble',
+                '--edge-skip-compat-layer-relaunch',
+                '--enable-automation',
+                *args,
+                'about:blank',
+            ]
+            last_error = None
+            for channel in self.config.get('channels', ['msedge', 'chrome', 'chromium']):
+                exe = self._find_browser_executable(channel)
+                if not exe:
+                    continue
+                logger.info(f'Launching detached browser with channel: {channel} ({exe})')
+                try:
+                    subprocess.Popen(
+                        [exe, *common],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=(
+                            getattr(subprocess, 'DETACHED_PROCESS', 0)
+                            | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+                        ),
+                    )
+                except OSError as error:
+                    last_error = error
+                    logger.warning(f'Failed to launch {channel}: {error}')
+                    continue
+                for _ in range(60):
+                    if await asyncio.to_thread(self._cdp_endpoint_ready, port):
+                        break
+                    await asyncio.sleep(0.5)
+                if await asyncio.to_thread(self._cdp_endpoint_ready, port):
+                    break
+                last_error = RuntimeError(f'{channel} CDP endpoint not ready on port {port}')
+            else:
+                raise Exception(f'Failed to launch system browser: {last_error}')
+        self._cdp_browser = await self.playwright.chromium.connect_over_cdp(endpoint)
+        contexts = self._cdp_browser.contexts
+        self.browser = contexts[0] if contexts else await self._cdp_browser.new_context()
+        logger.info(f'Attached to detached browser over CDP on port {port}')
 
     async def _launch_browser_async(self):
         from playwright.async_api import async_playwright
@@ -218,6 +339,24 @@ class BrowserCaptureMethod(BaseCaptureMethod):
 
 
         disable_features = ["CalculateNativeWinOcclusion"]
+        if self.detachable:
+            # 与 Playwright 自带启动参数保持一致，避免关闭/启动时丢 profile 或弹首次运行页。
+            disable_features.extend([
+                "AvoidUnnecessaryBeforeUnloadCheckSync",
+                "BoundaryEventDispatchTracksNodeRemoval",
+                "DestroyProfileOnBrowserClose",
+                "DialMediaRouteProvider",
+                "GlobalMediaControls",
+                "HttpsUpgrades",
+                "LensOverlay",
+                "MediaRouter",
+                "OptimizationHints",
+                "PaintHolding",
+                "RenderDocument",
+                "ThirdPartyStoragePartitioning",
+                "Translate",
+                "AutoDeElevate",
+            ])
 
         args = [
             f"--window-size={width},{height}",
@@ -235,25 +374,28 @@ class BrowserCaptureMethod(BaseCaptureMethod):
 
         user_data_dir = os.path.join('cache', 'playwright')
 
-        channels = self.config.get('channels', ['msedge', 'chrome', 'chromium'])
-        for channel in channels:
-            try:
-                logger.info(f'Attempting to launch persistent context with channel: {channel}')
-                self.browser = await self.playwright.chromium.launch_persistent_context(
-                    user_data_dir=user_data_dir,
-                    channel=channel,
-                    headless=False,
-                    args=args,
-                    viewport={'width': width, 'height': height},
-                    device_scale_factor=1
-                )
-                logger.info(f'Successfully launched {channel}')
-                break
-            except Exception as e:
-                logger.warning(f"Failed to launch {channel}: {e}")
+        if self.detachable:
+            await self._launch_detached_browser_async(user_data_dir, width, height, args)
+        else:
+            channels = self.config.get('channels', ['msedge', 'chrome', 'chromium'])
+            for channel in channels:
+                try:
+                    logger.info(f'Attempting to launch persistent context with channel: {channel}')
+                    self.browser = await self.playwright.chromium.launch_persistent_context(
+                        user_data_dir=user_data_dir,
+                        channel=channel,
+                        headless=False,
+                        args=args,
+                        viewport={'width': width, 'height': height},
+                        device_scale_factor=1
+                    )
+                    logger.info(f'Successfully launched {channel}')
+                    break
+                except Exception as e:
+                    logger.warning(f"Failed to launch {channel}: {e}")
 
-        if self.browser is None:
-            raise Exception("Failed to launch system browser.")
+            if self.browser is None:
+                raise Exception("Failed to launch system browser.")
 
         fake_pointer_lock = self.config.get('fake_pointer_lock', True)
         if fake_pointer_lock:
@@ -435,11 +577,47 @@ class BrowserCaptureMethod(BaseCaptureMethod):
             return False
         return True
 
-    async def _close_async(self):
-        logger.info(f'BrowserCaptureMethod _close_async')
+    async def _close_async(self, keep_browser=False):
+        logger.info(f'BrowserCaptureMethod _close_async keep_browser={keep_browser}')
         if getattr(self, '_audio_mute', None) is not None:
             await self._audio_mute.close()
             self._audio_mute = None
+        if self.detachable:
+            cdp_browser = self._cdp_browser
+            self._cdp_browser = None
+            if keep_browser:
+                # Only drop the DevTools connection; the detached Edge window
+                # (the cloud game) keeps running on its own.
+                if cdp_browser is not None:
+                    try:
+                        await cdp_browser.close()
+                    except Exception:
+                        pass
+            else:
+                closed = False
+                if cdp_browser is not None:
+                    try:
+                        session = await cdp_browser.new_browser_cdp_session()
+                        await session.send('Browser.close')
+                        closed = True
+                    except Exception as error:
+                        logger.debug(f'BrowserCaptureMethod Browser.close failed: {error}')
+                if not closed and self.page:
+                    try:
+                        await self.page.close()
+                    except Exception:
+                        pass
+                if cdp_browser is not None:
+                    try:
+                        await cdp_browser.close()
+                    except Exception:
+                        pass
+            if self.playwright:
+                try:
+                    await self.playwright.stop()
+                except Exception:
+                    pass
+            return
         if self.page:
             try:
                 await self.page.close()
@@ -503,34 +681,37 @@ class BrowserCaptureMethod(BaseCaptureMethod):
         logger.warning('BrowserCaptureMethod could not re-attach to a Chromium window')
 
     def close(self):
-        logger.info(f'BrowserCaptureMethod close browser')
-        if self._webrtc is not None:
-            self._webrtc.close()
-            self._webrtc = None
-        if self.wgc_capture:
-            self.wgc_capture.close()
-            self.wgc_capture = None
+        with self._close_lock:
+            keep_browser = bool(self.keep_browser_on_close)
+            logger.info(f'BrowserCaptureMethod close browser keep_browser={keep_browser}')
+            if self._webrtc is not None:
+                self._webrtc.close()
+                self._webrtc = None
+            if self.wgc_capture:
+                self.wgc_capture.close()
+                self.wgc_capture = None
 
-        if self.loop.is_running():
-            self.run_in_loop(self._close_async())
-            self.loop.call_soon_threadsafe(self.loop.stop)
-        else:
-            try:
-                if not self.loop.is_closed():
-                    self.loop.run_until_complete(self._close_async())
-            except Exception as e:
-                logger.warning(f"Failed to run _close_async in stopped loop: {e}")
-            logger.info(f'BrowserCaptureMethod close not loop.is_running')
+            if self.loop.is_running():
+                self.run_in_loop(self._close_async(keep_browser))
+                self.loop.call_soon_threadsafe(self.loop.stop)
+            else:
+                try:
+                    if not self.loop.is_closed():
+                        self.loop.run_until_complete(self._close_async(keep_browser))
+                except Exception as e:
+                    logger.warning(f"Failed to run _close_async in stopped loop: {e}")
+                logger.info(f'BrowserCaptureMethod close not loop.is_running')
 
-        self.browser = None
-        self.playwright = None
-        self.page = None
-        self.latest_frame = None
-        if self.loop_thread.is_alive():
-            self.loop_thread.join(timeout=1)
+            self.browser = None
+            self.playwright = None
+            self.page = None
+            self._cdp_browser = None
+            self.latest_frame = None
+            if self.loop_thread.is_alive():
+                self.loop_thread.join(timeout=1)
 
-        self.hwnd = 0
-        self.last_hwnd = 0
+            self.hwnd = 0
+            self.last_hwnd = 0
 
     def do_get_frame(self):
         return self.do_get_frame_wait(0)
