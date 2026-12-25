@@ -56,6 +56,7 @@ class NteVolleyballTask(NteTask):
         # Volleyball starts from the open world and opens 都市大亨 with F5.
         # Wait for the team bar (login/loading included) instead of
         # treating a not-yet-ready client as "no login needed".
+        self.test_mode = test_mode
         if test_mode:
             self.log_info("排球测试模式：不等待大世界、不做赛前导航，直接执行比赛内操作")
         else:
@@ -79,6 +80,7 @@ class NteVolleyballTask(NteTask):
             self.status("失败")
             raise RuntimeError(f"{self.name}未完成，请查看异环引擎日志")
         self.status("已完成")
+        self.evidence = "测试模式，不计周常" if test_mode else "已确认冠军结算或激励金满额"
         self.log_info(f"{self.name}结束")
 
     def _return_to_world(self) -> None:
@@ -129,97 +131,97 @@ class NteVolleyballEnergyTask(NteVolleyballTask):
         from ..combat_runner import run_volleyball_energy_task
         from ..launcher import close_nte_session, launch_nte
 
+        from ...weekly import week_key
+        from .. import energy
+        from ..settings import load_settings
+
         self._owned_capture = None
-        try:
-            self._prepare_client()
-        except StopRequested:
-            raise
-        except Exception as error:  # noqa: BLE001 - the engine loop retries
-            self.log_info(f"排球清活力：启动时未确认大世界：{error}，继续尝试")
+        scheduled = getattr(self, "scheduled", False)
+        week = getattr(self, "run_week", week_key())
+        balance = None
+        progressed = False
+        self.failure_state = "uncertain"
         self.status(self.name)
-        self.log_info(
-            "排球清活力：开局先按 M 打开地图读取右上角活力，已是 0 则直接完成；"
-            "胜利每场按 40 计算，失败按 0 计算；只在手动停止或活力清空后结束。"
-        )
+
+        def allowed():
+            return not self.stopped() and energy.can_start(week, scheduled=scheduled)
+
+        def enabled():
+            return not scheduled or energy.KEY in load_settings().extra_tasks
+
+        def observe(value):
+            nonlocal balance, progressed, deadline
+            if balance is not None and value < balance:
+                progressed = True
+                deadline = time.monotonic() + 600
+            balance = value
 
         stop_event = threading.Event()
 
-        def watch_stop() -> None:
-            while not stop_event.wait(0.2):
-                if self.stopped():
+        def watch_stop():
+            while not stop_event.wait(0.25):
+                if not allowed() or not enabled():
                     stop_event.set()
-                    return
 
         threading.Thread(target=watch_stop, daemon=True).start()
-        failures = 0
-        relaunch_streak = 0
+        reason = "未能核验活力"
         try:
-            while not self.stopped():
-                try:
-                    result = run_volleyball_energy_task(
-                        self.settings, self.log_info, self.stopped
-                    )
-                except StopRequested:
-                    raise
-                except Exception as error:  # noqa: BLE001 - retry the client
-                    self.log_info(
-                        f"排球清活力：引擎启动失败：{error}（连续第 {failures + 1} 次）"
-                    )
-                    result = {"error": str(error)}
-                if self.stopped():
+            for attempt in range(2):
+                self.check_stop()
+                if not allowed() or not enabled():
+                    reason = "功能关闭或已到刷新保护时间，取消开局"
                     break
-                if result.get("completed"):
-                    self.status("已完成")
-                    self.log_info("排球清活力：目标完成，活力已清空")
-                    return
-
-                failures += 1
-                reason = str(result.get("reason") or result.get("error") or "")
-                detail = f"：{reason}" if reason else ""
-                self.log_info(
-                    f"排球清活力：本次未完成{detail}（连续第 {failures} 次），继续恢复"
-                )
-                if result.get("need_relaunch") or failures >= 5:
-                    relaunch_streak += 1
-                    if relaunch_streak > 5:
-                        self.log_info(
-                            "排球清活力：连续重拉 5 次仍未恢复，等待 60 秒后继续"
-                        )
-                        relaunch_streak = 0
-                        self.sleep(60.0)
-                    self.log_info("排球清活力：升级恢复，关闭并重新拉起异环")
-                    try:
-                        close_nte_session(self.log_info)
-                    except Exception as error:  # noqa: BLE001 - recovery continues
-                        self.log_info(f"排球清活力：关闭异环失败：{error}")
-                    failures = 0
-                    self.sleep(3.0)
-
-                if not launch_nte(self.log_info, stop_event, timeout=300):
-                    self.log_info("排球清活力：未能拉起异环，10 秒后重试")
-                    self.sleep(10.0)
-                    continue
-                if not self._wait_for_window():
-                    self.log_info("排球清活力：暂未找到异环窗口，稍后重试")
-                    self.sleep(10.0)
-                    continue
                 try:
-                    self._prepare_client(600)
+                    if attempt:
+                        self.log_info("排球清活力：本轮仅重启一次，重入后复读地图")
+                        if not close_nte_session(self.log_info):
+                            reason = "未能关闭旧客户端"
+                            break
+                        if not allowed() or not launch_nte(self.log_info, stop_event, timeout=300):
+                            reason = "未能重新启动客户端"
+                            break
+                        if not self._wait_for_window():
+                            reason = "未能重新绑定窗口"
+                            break
+                    self._prepare_client(180)
+                    if not self.safe_to_continue():
+                        reason = "未确认返回大世界，未打开地图"
+                        break
+                    deadline = time.monotonic() + 600
+
+                    def can_start():
+                        return not stop_event.is_set() and allowed() and time.monotonic() < deadline
+
+                    result = run_volleyball_energy_task(
+                        self.settings, self.log_info, lambda: not can_start(),
+                        probe_only=False, can_start=can_start, progress=observe,
+                    )
                 except StopRequested:
                     raise
-                except Exception as error:  # noqa: BLE001 - keep waiting
-                    self.log_info(f"排球清活力：等待大世界失败：{error}")
-                    self.sleep(10.0)
+                except Exception as error:
+                    reason = str(error)
+                    break
+                self.check_stop()
+                reason = result.get("reason") or result.get("error") or "未确认清空"
+                if result.get("completed") and week == week_key():
+                    self.evidence = reason
+                    self.status("已完成")
+                    energy.cancel()
+                    return
+                if not (result.get("need_relaunch") or time.monotonic() >= deadline):
+                    break
+            self.check_stop()
+            if scheduled and allowed() and enabled():
+                due = energy.defer(week, reason=reason, balance=balance, progress=progressed)
+                if due:
+                    self.log_info(f"清活力待核验，最早 {due:%H:%M} 空闲时复查")
+            raise RuntimeError(reason)
         finally:
             stop_event.set()
+            if self.stopped() or (scheduled and not enabled()):
+                energy.cancel()
             if self._owned_capture is not None:
-                try:
-                    self._owned_capture.close()
-                except Exception:
-                    pass
-        if self.stopped():
-            self.status("已停止")
-            self.log_info("排球清活力：用户停止，结束任务")
+                self._owned_capture.close()
 
     def _rebind_window(self) -> bool:
         """Refresh capture/input after the client was closed and relaunched."""

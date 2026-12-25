@@ -10,8 +10,9 @@ from typing import Callable
 
 import win32gui
 
-from ..game_paths import find_wuthering_launcher
+from ..game_paths import find_wuthering_kuro_launcher, find_wuthering_launcher
 from ..window import find_game_window
+from .launcher_start import launch_ww_via_launcher
 from .paths import ENGINE_DIR, LOG_PATH, ROOT, RUNTIME_DIR
 from .settings import (
     FARM_CULTIVATION,
@@ -144,6 +145,13 @@ _STAGE_LABELS = {
     "claim mail": "领取邮件",
     "check weekly garden": "检查每周乐园",
     "check discarded echo": "检查并融合声骸",
+    "checking daily activity after claiming rewards": "检查日常活跃度（声骸箱子）",
+    "looking for an echo box on the current page": "查找声骸箱子",
+    "opening the bag and locating the special tab": "打开背包并定位特殊分类",
+    "scrolling the bag category sidebar": "滚动背包分类栏",
+    "reading the item name and quantity": "读取物品名称与数量",
+    "using one echo box": "使用声骸箱子",
+    "claiming daily rewards after using one echo box": "使用声骸箱子后领取每日奖励",
 }
 
 _LOG_LABELS = {
@@ -155,7 +163,24 @@ _LOG_LABELS = {
     "claim daily reward via  coordinate": "通过坐标领取每日奖励",
     "Click the Login button!": "点击登录按钮!",
     "Close the notice!": "关闭公告!",
+    "Game update completed; the game will restart": "游戏更新完成，即将重启",
     "used all stamina": "体力已用尽",
+    "Checking daily activity after claiming rewards": "检查日常活跃度（声骸箱子）",
+    "Looking for an Echo box on the current page": "查找声骸箱子",
+    "No Echo boxes found on the current page.": "当前页没有声骸箱子",
+    "Opening the Bag and locating the Special tab": "打开背包并定位特殊分类",
+    "Scrolling the Bag category sidebar": "滚动背包分类栏",
+    "Reading the item name and quantity": "读取物品名称与数量",
+    "Using one Echo box": "使用声骸箱子",
+    "Used one Echo box and verified its consumption.": "已使用一个声骸箱子并确认消耗",
+    "Could not read daily activity. No Echo box was used.": "未能读取日常活跃度，未使用声骸箱子",
+    "Claiming daily rewards after using one Echo box": "使用声骸箱子后领取每日奖励",
+    "Echo box skipped: unsupported game language.": "当前游戏语言不支持声骸箱子，已跳过",
+    "Could not find the Special tab in the Bag.": "未在背包中找到特殊分类",
+    "Could not reliably read the item name and quantity. No box was used.": "未能可靠读取物品名称与数量，未使用声骸箱子",
+    "Could not uniquely locate an Echo box button.": "未能唯一定位声骸箱子按钮",
+    "Keep the game in the foreground while scrolling the Bag categories.": "滚动背包分类时请保持游戏在前台",
+    "Echo box result is uncertain. Check the Bag before running again; no retry was sent.": "声骸箱子使用结果不确定，请先检查背包再运行（不会自动重试）",
 }
 
 _PROGRESS_KEYS = (
@@ -195,6 +220,10 @@ def _log_text(value) -> str:
         return "点击开始游戏"
     if text.startswith("start_device end") or text.startswith("设备启动结束"):
         return "游戏启动结束"
+    if text.startswith("Echo box daily completion failed; continuing daily tasks:"):
+        return "声骸箱子补足日常失败，继续后续日常：" + text.split(":", 1)[1].strip()
+    if text.startswith("Could not return to the open world after the Echo box step:"):
+        return "声骸箱子步骤结束后未能返回大世界：" + text.split(":", 1)[1].strip()
     return _LOG_LABELS.get(text, text)
 
 
@@ -294,6 +323,10 @@ def _engine_config() -> dict:
     original_calculate = windows.get("calculate_pc_exe_path")
 
     def _calculate_pc_exe_path(running_path=None):
+        # 鸣潮现在必须经库洛官方启动器启动，直启游戏 exe 会崩溃或点击失效。
+        launcher_exe = find_wuthering_kuro_launcher()
+        if launcher_exe:
+            return launcher_exe
         path = None
         if callable(original_calculate):
             try:
@@ -333,6 +366,7 @@ def run_engine(
     on_log: Callable[[str], None],
     stop_event: threading.Event,
     max_seconds: float = 0,
+    results: list | None = None,
 ) -> bool:
     """Run one engine task. mode is 'daily' or 'character'."""
     _clear_nte_src_aliases()
@@ -345,7 +379,7 @@ def run_engine(
         and settings.get("check_garden", True)
         and not should_check_weekly_garden()
     ):
-        on_log("每日任务：今天不是周一，跳过检查每周乐园")
+        on_log("每日任务：本周乐园已核验，跳过重复检查")
     tail_stop = threading.Event()
     watch_done = threading.Event()
     progress_done = threading.Event()
@@ -383,21 +417,28 @@ def run_engine(
         if find_game_window("wuthering") is not None:
             ensure_window_size(on_log)
         else:
-            calculate = (engine_config.get("windows") or {}).get("calculate_pc_exe_path")
-            launcher = None
-            if callable(calculate):
-                try:
-                    launcher = calculate(None)
-                except Exception:
-                    launcher = None
-            if launcher:
-                on_log(f"每日任务：将启动鸣潮（{launcher}）")
+            kuro_launcher = find_wuthering_kuro_launcher()
+            if kuro_launcher:
+                on_log(f"每日任务：将启动鸣潮（{kuro_launcher}）")
+                if not launch_ww_via_launcher(on_log, stop_event):
+                    return False
+                ensure_window_size(on_log)
             else:
-                on_log(
-                    "每日任务：未找到鸣潮启动器。请确认游戏目录，"
-                    "或在 config/game_paths.json 中填写 wuthering 路径。"
-                )
-                return False
+                calculate = (engine_config.get("windows") or {}).get("calculate_pc_exe_path")
+                launcher = None
+                if callable(calculate):
+                    try:
+                        launcher = calculate(None)
+                    except Exception:
+                        launcher = None
+                if launcher:
+                    on_log(f"每日任务：将启动鸣潮（{launcher}）")
+                else:
+                    on_log(
+                        "每日任务：未找到鸣潮启动器。请确认游戏目录，"
+                        "或在 config/game_paths.json 中填写 wuthering 路径。"
+                    )
+                    return False
         # 启动时和运行全程都盯着窗口尺寸：游戏登录后可能自行改回 2K。
         window_watch = threading.Thread(
             target=_watch_game_window_size, args=(on_log, window_done), daemon=True
@@ -484,8 +525,32 @@ def run_engine(
             app.run_task(task or task_class)
             on_log("每日任务：流程结束")
 
-        if max_seconds > 0:
-            pass
+        # 引擎在线程内吞掉任务异常后 run_task 仍会正常返回；只有未捕获异常会让任务中止。
+        monitored = task
+        if monitored is None:
+            try:
+                monitored = app.task_executor.get_task_by_class(task_class)
+            except Exception:
+                monitored = None
+        if results is not None:
+            results.extend(getattr(monitored, "step_results", ()))
+        fatal = getattr(monitored, "_fatal_error", None) if monitored is not None else None
+        if mode == "daily" and not stop_event.is_set() and fatal is None:
+            rows = getattr(monitored, "step_results", ())
+            if not rows or any(row["outcome"] in ("failed", "uncertain") for row in rows):
+                on_log("每日任务：存在未核验的步骤")
+                return False
+        if fatal is not None and not stop_event.is_set():
+            on_log(f"每日任务：任务异常中止 - {fatal}")
+            return False
+        if mode == "daily" and settings.get("exit_after") and not stop_event.is_set():
+            # 引擎的「完成后退出游戏」只结束游戏进程，这里把启动器一并收尾。
+            try:
+                from ..session import close_game_session
+
+                close_game_session("wuthering", on_log)
+            except Exception as exc:  # noqa: BLE001 - reported to the task log
+                on_log(f"每日任务：关闭游戏和启动器时出错：{exc}")
         return True
     except Exception as exc:  # noqa: BLE001 - reported to the UI
         on_log("引擎错误：" + _engine_error_text(exc))

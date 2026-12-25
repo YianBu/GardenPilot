@@ -1,3 +1,4 @@
+import re
 import time
 
 import cv2
@@ -37,15 +38,12 @@ EN_RECORD_NOTIFICATION = (
 
 class VolleyballTask(NTEOneTimeTask, RecordTask):
     CONF_MODE = "模式"
-    CONF_REPEAT_RECEIVE_PASS = "复读接球/传球"
+    CONF_AUTO_CHASE = "自动追球"
     MODE_EXP = "刷经验"
     MODE_AUTO = "自动闯关"
     MODE_SUP = "辅助扣发球"
     MODE_WC = "自动周赛"
     MODES = [MODE_EXP, MODE_AUTO, MODE_WC]
-    CAMERA_PITCH_PX = 5600
-    LANDING_HSV_LOW = (85, 120, 120)
-    LANDING_HSV_HIGH = (115, 255, 255)
     WEEKLY_LINE_HSV_LOW = (18, 140, 140)
     WEEKLY_LINE_HSV_HIGH = (38, 255, 255)
     # The weekly arena keeps yellow court/seating lines; the rookie beach
@@ -72,6 +70,26 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         (0.220, 0.570, 0.330, 0.720),
         (0.330, 0.570, 0.430, 0.720),
     )
+    # 「选择参赛球员」周赛选人面板（右上角会滑入/滚动的列表窗口）。
+    # 面板里每个头像下方都有一行「Lv.xx」，用 OCR 读这些标签反推头像位置；
+    # 已选中的那个头像上方带「主控」标签，点它不会换人，要跳过。
+    ROSTER_PANEL_BOX = (0.55, 0.09, 0.87, 0.93)
+    ROSTER_TITLE_TEXTS = ("选择参赛球员", "選擇參賽球員")
+    ROSTER_LEVEL_RE = re.compile(r"[Ll][Vv]\s*\.?\s*\d+")
+    ROSTER_MAIN_TAG = ("主控",)
+    # 头像圆心在 Lv 标签中心正上方约 0.056H（1920x1080 实测 60px）。
+    ROSTER_AVATAR_OFFSET_Y = 0.056
+    ROSTER_CLICK_DOWN = 0.18
+    ROSTER_MAX_CLICKS = 5
+    # 「大亨计划激励金 当前/上限」显示在两处：都市闲趣面板顶栏、周赛「获得冠军」
+    # 结算界面右下角。左右数字相等（如 1,150,000/1,150,000）说明本周激励金已打满。
+    TYCOON_REWARD_BOXES = ((0.32, 0.06, 0.72, 0.22), (0.72, 0.84, 0.99, 0.99))
+    TYCOON_REWARD_LABEL = ("激励金", "激勵金")
+    TYCOON_REWARD_RATIO_RE = re.compile(
+        r"(\d[\d,，]*)\s*[/／]\s*(\d[\d,，]*)"
+    )
+    CHAMPION_BOX = (0.28, 0.22, 0.68, 0.52)
+    CHAMPION_TEXTS = ("获得冠军", "獲得冠軍")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -82,8 +100,12 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         self.default_config.update(
             {
                 self.CONF_MODE: self.MODE_EXP,
-                self.CONF_REPEAT_RECEIVE_PASS: False,
+                self.CONF_AUTO_CHASE: True,
             }
+        )
+        self.config_description[self.CONF_AUTO_CHASE] = (
+            "自动调整视角并移动到落点接球/传球。关闭后周赛只自动发球和扣球，"
+            "刷经验和自动闯关仍会自动接球/传球。"
         )
         self.config_type.update(
             {
@@ -92,7 +114,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                     "options": self.MODES,
                     "sub_configs": {
                         self.MODE_WC: [
-                            self.CONF_REPEAT_RECEIVE_PASS,
+                            self.CONF_AUTO_CHASE,
                             self.CONF_RESET_RECORD,
                         ]
                     },
@@ -101,13 +123,13 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         )
         self.instructions = INST if self.is_chinese() else EN_INST
         self.sleep_check_interval = 0.2
-        self._play_count = 0
         self._wc_next = False
+        self._wc_completed = False
+        self._wc_complete_checked_at = 0.0
         self._wc_select_attempts = 0
-        self._camera_pitched = False
-        self._far_view_ready = False
-        self._far_view_attempted = False
-        self._landing_seen = False
+        self._overhead_view_attempted = False
+        self._player_view_selected = False
+        self._receive_key = "j"
         self._move_keys: set[str] = set()
         self.RECORD_NOTIFICATION = (
             RECORD_NOTIFICATION if self.is_chinese() else EN_RECORD_NOTIFICATION
@@ -131,6 +153,9 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         try:
             if not self.config.get("测试模式", False):
                 self.prepare_match()
+                if self._wc_completed:
+                    self.log_info("周常排球之星已完成，跳过比赛执行")
+                    return
             else:
                 self.log_info("排球测试模式：跳过赛前导航，直接执行比赛内操作")
             return self.auto_play()
@@ -144,6 +169,8 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         The weekly match is the only supported mode.  If the task is started
         on the match/lobby screen the navigation is skipped.
         """
+        if self._check_weekly_completed("赛前"):
+            return
         if self.find_exit() or self.find_one(Labels.volleyball_wc_start) or self.find_one(
             Labels.volleyball_empty_player
         ):
@@ -159,10 +186,123 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         self.log_info("赛前导航：F5 → 都市大亨 → 都市闲趣 → 排球之星 → 周常联赛 → 传送")
         self._goto_city_tycoon()
         self._goto_city_fun()
+        if self._check_weekly_completed("都市闲趣"):
+            return
         self._goto_volleyball_tile()
+        if self._check_weekly_completed("排球之星"):
+            return
         self._goto_weekly_match()
+        if self._check_weekly_completed("周常联赛"):
+            return
         self._goto_court()
+        if self._check_weekly_completed("球场"):
+            return
         self._start_match_prompt()
+
+    def _ocr_items(self, region):
+        try:
+            box = self.box_of_screen(*region, name="volleyball_ocr")
+            return self.ocr(box=box) or []
+        except TaskDisabledException:
+            raise
+        except Exception:
+            return []
+
+    @classmethod
+    def _parse_reward_ratio(cls, text):
+        cleaned = str(text).replace(" ", "").replace("，", ",")
+        match = cls.TYCOON_REWARD_RATIO_RE.search(cleaned)
+        if not match:
+            return None
+        try:
+            return (
+                int(match.group(1).replace(",", "")),
+                int(match.group(2).replace(",", "")),
+            )
+        except ValueError:
+            return None
+
+    def _tycoon_reward_ratio(self):
+        """OCR「大亨计划激励金 当前/上限」，读不到返回 None。"""
+        for region in self.TYCOON_REWARD_BOXES:
+            items = self._ocr_items(region)
+            if not items:
+                continue
+            ratios = [
+                (item, ratio)
+                for item in items
+                if (ratio := self._parse_reward_ratio(item.name)) is not None
+            ]
+            labels = [
+                item
+                for item in items
+                if any(text in str(item.name) for text in self.TYCOON_REWARD_LABEL)
+            ]
+            if not labels:
+                if ratios:
+                    return ratios[0][1]
+                continue
+            band = self.height * 0.05
+            for label in labels:
+                lx, ly = label.center()
+                best = None
+                for item, ratio in ratios:
+                    ix, iy = item.center()
+                    if abs(iy - ly) > band:
+                        continue
+                    gap = abs(ix - lx)
+                    if best is None or gap < best[0]:
+                        best = (gap, ratio)
+                if best is not None:
+                    return best[1]
+                # 数字被 OCR 拆成多段（如「1,150,000/」+「1,150,000」）时拼接再找。
+                row = sorted(
+                    (
+                        it
+                        for it in items
+                        if abs(it.center()[1] - ly) <= band and it not in labels
+                    ),
+                    key=lambda it: it.center()[0],
+                )
+                ratio = self._parse_reward_ratio(
+                    " ".join(str(it.name) for it in row)
+                )
+                if ratio is not None:
+                    return ratio
+        return None
+
+    def _champion_screen(self) -> bool:
+        items = self._ocr_items(self.CHAMPION_BOX)
+        return any(
+            any(text in str(item.name).replace(" ", "") for text in self.CHAMPION_TEXTS)
+            for item in items
+        )
+
+    def _check_weekly_completed(self, stage: str) -> bool:
+        """周常排球之星是否已完成：见到「获得冠军」结算，或大亨计划激励金打满。
+
+        激励金显示为「当前/上限」，左右相等（如 1,150,000/1,150,000）即本周
+        上限已领满，再进周常联赛只会弹出「获得冠军」结算页，无法再开赛；以前
+        继续按 F 找开始按钮最终报「未能开始排球比赛」。这里判定完成后由
+        do_run 直接以成功结束任务。
+        """
+        if self._wc_completed:
+            return True
+        if self._champion_screen():
+            self._wc_completed = True
+            self.log_info(
+                f"{stage}：检测到「获得冠军」结算界面，周常排球之星已完成，不再继续执行"
+            )
+            return True
+        ratio = self._tycoon_reward_ratio()
+        if ratio is not None and ratio[1] > 0 and ratio[0] >= ratio[1]:
+            self._wc_completed = True
+            self.log_info(
+                f"{stage}：大亨计划激励金已打满（{ratio[0]:,}/{ratio[1]:,}），"
+                "判定周常排球之星已完成，不再继续执行"
+            )
+            return True
+        return False
 
     def _weekly_court_visual(self) -> bool:
         """Distinguish the weekly stadium from the rookie/energy court."""
@@ -331,6 +471,8 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             self.operate_click(0.5, 0.444, after_sleep=1.8)
         if self._wait_feature(Labels.volleyball_weekly, time_out=6):
             return
+        if self._check_weekly_completed("排球之星"):
+            return
         raise CannotFindException("未能打开排球之星")
 
     def _goto_weekly_match(self) -> None:
@@ -341,9 +483,13 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             )
             if self._wait_feature(Labels.volleyball_teleport, time_out=6):
                 return
+            if self._check_weekly_completed("周常联赛"):
+                return
             if self._ocr_click("周常联赛", (0.42, 0.48, 0.68, 0.66), after_sleep=1.8):
                 if self._wait_feature(Labels.volleyball_teleport, time_out=6):
                     return
+        if self._check_weekly_completed("周常联赛"):
+            return
         raise CannotFindException("未能打开周常联赛")
 
     def _goto_court(self) -> None:
@@ -354,14 +500,20 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             if self.wait_until(self.is_in_team, time_out=20):
                 self.sleep(1.0)
                 return
+            if self._check_weekly_completed("球场"):
+                return
             self.operate_click(0.849, 0.898, after_sleep=2.0)
             if self.wait_until(self.is_in_team, time_out=20):
                 self.sleep(1.0)
+                return
+            if self._check_weekly_completed("球场"):
                 return
             if self._ocr_click("传送", (0.68, 0.82, 1.0, 0.98), after_sleep=2.0):
                 if self.wait_until(self.is_in_team, time_out=20):
                     self.sleep(1.0)
                     return
+        if self._check_weekly_completed("球场"):
+            return
         raise CannotFindException("传送排球场地失败")
 
     def _match_started(self) -> bool:
@@ -371,14 +523,59 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             or self.find_one(Labels.volleyball_empty_player)
         )
 
+    STAGE_PAGE_BOX = (0.08, 0.27, 0.48, 0.58)
+
+    def _stage_entry_prompt(self):
+        """周常「赛程进度」页：返回可点的「小组赛」OCR 框；不在该页返回 None。
+
+        周常球场按 F 打开的是赛程进度页（小组赛 → 冠军赛），它不是选球员界面，
+        也不匹配任何球场提示模板；以前只等 _match_started() 的模板，连按 F/点提示
+        把这页开了又关，最后报「未能开始排球比赛」。这里认到就点「小组赛」进入。
+        """
+        try:
+            boxes = self.ocr(box=self.box_of_screen(*self.STAGE_PAGE_BOX)) or []
+        except TaskDisabledException:
+            raise
+        except Exception:
+            return None
+        title = any(
+            "赛程进度" in str(box.name) or "賽程進度" in str(box.name)
+            for box in boxes
+        )
+        entry = next(
+            (
+                box
+                for box in boxes
+                if "小组赛" in str(box.name) or "小組賽" in str(box.name)
+            ),
+            None,
+        )
+        if not title and entry is None:
+            return None
+        return entry
+
     def _start_match_prompt(self) -> None:
         for _ in range(6):
+            if self._check_weekly_completed("开始比赛"):
+                return
             if self._match_started():
                 return
+            entry = self._stage_entry_prompt()
+            if entry is not None:
+                # 赛程进度页：点「小组赛」进入周赛，别再按 F（会把该页关掉）。
+                self.log_info("周赛：赛程进度页，点击「小组赛」")
+                self.operate_click(entry, after_sleep=2.0)
+                if self.wait_until(self._match_started, time_out=10.0):
+                    return
+                continue
             # 开始比赛优先用 F，点击提示作为兜底。
             self.send_key("f", after_sleep=1.5)
-            if self.wait_until(self._match_started, time_out=1.5):
+            if self.wait_until(self._match_started, time_out=2.0):
                 return
+            if self._check_weekly_completed("开始比赛"):
+                return
+            if self._stage_entry_prompt() is not None:
+                continue
             self._click_feature(
                 Labels.volleyball_start_prompt,
                 threshold=0.7,
@@ -389,6 +586,8 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             if self.wait_until(self._match_started, time_out=1.5):
                 return
         # The lobby may already be handled by auto_play; give it one last look.
+        if self._check_weekly_completed("开始比赛"):
+            return
         if not self._match_started():
             raise CannotFindException("未能开始排球比赛")
 
@@ -397,154 +596,99 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         if self.check_monthly_card():
             self.handle_monthly_card()
 
-    def _far_view_banner(self) -> bool:
-        try:
-            return bool(
-                self.ocr(
-                    0.15,
-                    0.34,
-                    0.85,
-                    0.66,
-                    match=re.compile("远视"),
-                )
-            )
-        except TaskDisabledException:
-            raise
-        except Exception:
-            return False
-
-    def _far_view_visual(self) -> bool:
-        """The fixed far view shows the long blue court boundary lines."""
-        frame = self.frame if self.frame is not None else self.next_frame()
-        if frame is None:
-            return False
-        height, width = frame.shape[:2]
-        crop = frame[
-            int(height * 0.08) : int(height * 0.95),
-            int(width * 0.03) : int(width * 0.95),
-        ]
-        if crop.size == 0:
-            return False
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        blue_mask = cv2.inRange(
-            hsv,
-            np.array(self.LANDING_HSV_LOW, np.uint8),
-            np.array(self.LANDING_HSV_HIGH, np.uint8),
-        )
-        # The weekly stadium uses yellow court lines; the rookie/energy court
-        # uses blue/cyan lines.  Accept either venue.
-        yellow_mask = cv2.inRange(
-            hsv,
-            np.array(self.WEEKLY_LINE_HSV_LOW, np.uint8),
-            np.array(self.WEEKLY_LINE_HSV_HIGH, np.uint8),
-        )
-        mask = cv2.bitwise_or(blue_mask, yellow_mask)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        lines = cv2.HoughLinesP(
-            mask,
-            1,
-            np.pi / 180,
-            threshold=35,
-            minLineLength=int(width * 0.18),
-            maxLineGap=20,
-        )
-        return lines is not None and len(lines) >= 2
-
-    def _ensure_far_view(self) -> bool:
-        """Toggle with Z slowly until the fixed far-view banner is seen."""
-        self.bring_to_front(after_sleep=0.3)
-        self.next_frame()
-        if self._far_view_banner():
-            self.log_info("当前已是主控固定远视角")
-            return True
-        # ``_far_view_visual`` matches the court lines in every camera mode,
-        # so it must not be used to decide that the far view is already on.
-        # One Z press is the manual near -> fixed-far switch.  Pressing twice
-        # would toggle straight back when the banner OCR misses.
-        for attempt in range(1, 2):
-            if self.exit_is_set():
-                return False
-            self.log_info("切换到主控固定远视角")
-            self.send_key("z", down_time=0.05, after_sleep=0.15)
-            if self._far_view_banner():
-                self.log_info("已确认主控固定远视角")
-                return True
-            deadline = time.time() + 1.2
-            while time.time() < deadline:
-                self.next_frame()
-                if self._far_view_banner():
-                    self.log_info("已确认主控固定远视角")
-                    return True
-                self.sleep(0.25)
-            self.log_info("还没到固定远视角，继续切换")
-        self.next_frame()
-        if self._far_view_banner():
-            self.log_info("已确认主控固定远视角")
-            return True
-        self.log_warning("多次切换后仍未确认固定远视角")
-        self.screenshot("volleyball_far_view_missing")
-        return False
-
-    def _ensure_camera_pitch(self) -> None:
-        if self._camera_pitched:
-            return
-        self.log_info("排球视角下压，准备观察落点")
-        try:
-            self.move_mouse_relative(0, self.CAMERA_PITCH_PX)
-        except Exception as error:
-            self.log_warning(f"排球视角下压失败：{error}")
-        self.sleep(0.25)
-        self._camera_pitched = True
-
     def _reset_camera_for_match(self) -> None:
-        """Apply the far view and down pitch again for every new match."""
-        self._camera_pitched = False
-        self._far_view_attempted = False
-        self._far_view_ready = False
+        """Apply the overhead view and down pitch again for every new match."""
+        self._overhead_view_attempted = False
 
-    def _find_landing_dot(self):
-        """Find the blue landing-point ring on the court."""
-        frame = self.frame if self.frame is not None else self.next_frame()
-        if frame is None:
-            return None
-        height, width = frame.shape[:2]
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(
-            hsv,
-            np.array(self.LANDING_HSV_LOW, np.uint8),
-            np.array(self.LANDING_HSV_HIGH, np.uint8),
+    # ------------------------------------------------- upstream auto chase
+    def auto_chase_enabled(self) -> bool:
+        return self.config.get(self.CONF_MODE) in self.MODES and bool(
+            self.config.get(self.CONF_AUTO_CHASE, True)
         )
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        best = None
-        for contour in contours:
-            area = cv2.contourArea(contour)
-            if area < 220 or area > width * height * 0.02:
-                continue
-            x, y, w, h = cv2.boundingRect(contour)
-            if w < 18 or h < 18 or w > width * 0.2 or h > height * 0.25:
-                continue
-            aspect = w / max(1, h)
-            if not 0.55 <= aspect <= 1.8:
-                continue
-            perimeter = cv2.arcLength(contour, True)
-            if perimeter <= 0:
-                continue
-            circularity = 4 * np.pi * area / (perimeter * perimeter)
-            extent = area / max(1, w * h)
-            if circularity < 0.55 or extent < 0.45:
-                continue
-            cx = x + w / 2
-            cy = y + h / 2
-            # Ignore blue UI in the top strip and right-side key hints.
-            if cy < height * 0.12 or cx > width * 0.95 or cy > height * 0.97:
-                continue
-            score = area * circularity * extent
-            if best is None or score > best[0]:
-                best = (score, cx, cy, w, h)
-        if best is None:
-            return None
-        return best[1], best[2], best[3], best[4]
+
+    def repeat_receive_pass(self, interval: float) -> None:
+        if self.send_key(self._receive_key, interval=interval, action_name="volleyball_hit"):
+            self._receive_key = "k" if self._receive_key == "j" else "j"
+
+    def prepare_overhead_view(self) -> bool:
+        if not self._player_view_selected:
+            self._player_view_selected = self.select_player_view()
+            if not self._player_view_selected:
+                return False
+        if not self.move_mouse_relative(0, 4800):
+            return False
+        self.sleep(0.25)
+        return True
+
+    def select_player_view(self) -> bool:
+        # 主控和主控远都有鼠标图标, 先找到无图标的排球视角再切一次。
+        for step in range(6):
+            self.next_frame()
+            if not self.find_exit():
+                return False
+            ball_view = not self.find_one(Labels.volleyball_mouse_icon)
+            if step == 2 and not ball_view:
+                return False
+            self.send_key("z", after_sleep=0.5)
+            if ball_view:
+                break
+        return bool(
+            self.wait_until(
+                lambda: self.find_exit() and self.find_one(Labels.volleyball_mouse_icon),
+                time_out=1,
+                settle_time=0,
+            )
+        )
+
+    def find_landing(self):
+        return self.find_one(
+            Labels.volleyball_land_mark,
+            target_height=360,
+            box=self.box_of_screen(0.2, 0, 0.8, 1, hcenter=True),
+            threshold=0.78,
+        )
+
+    def landing_directions(self, mark):
+        # 俯视时角色脚下的绿圈位于屏幕中心, 按落点大小留出停步范围。
+        x, y = mark.center()
+        dx, dy = x - self.width / 2, y - self.height / 2
+        directions = set()
+        if abs(dx) > mark.width:
+            directions.add("d" if dx > 0 else "a")
+        if abs(dy) > mark.height:
+            directions.add("s" if dy > 0 else "w")
+        return directions
+
+    def track_landing(self) -> bool:
+        mark = self.find_landing()
+        if not mark:
+            return False
+
+        held = set()
+        try:
+            while mark:
+                directions = self.landing_directions(mark)
+                for key in held - directions:
+                    self.send_key_up(key)
+                    held.remove(key)
+                if not directions:
+                    self.repeat_receive_pass(interval=0.15)
+                    break
+                for key in directions - held:
+                    self.send_key_down(key)
+                    held.add(key)
+
+                # 持续按住仍需移动的方向, 画面中断时及时松键。
+                if self.executor.next_frame(time_out=0.15) is None:
+                    break
+                if not self.find_exit() or self.is_spike():
+                    break
+                mark = self.find_landing()
+        finally:
+            # 任务停止后 send_key_up 可能被 executor 的取消检查拦截。
+            for key in held:
+                self.executor.interaction.send_key_up(key)
+        return True
 
     def _set_move_keys(self, desired: set[str]) -> None:
         for key in self._move_keys - desired:
@@ -553,46 +697,24 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             self.send_key_down(key)
         self._move_keys = set(desired)
 
-    def _follow_landing_dot(self) -> None:
-        dot = self._find_landing_dot()
-        if dot is None:
-            self._landing_seen = False
-            self._set_move_keys(set())
-            return
-        cx, cy, _w, _h = dot
-        if not self._landing_seen:
-            self.log_info("发现排球蓝色落点，开始移动")
-            self._landing_seen = True
-        center_x = self.width * 0.5
-        center_y = self.height * 0.62
-        dx = cx - center_x
-        dy = cy - center_y
-        desired: set[str] = set()
-        if abs(dx) >= self.width * 0.025:
-            desired.add("d" if dx > 0 else "a")
-        if abs(dy) >= self.height * 0.035:
-            desired.add("s" if dy > 0 else "w")
-        # Hold movement keys; J/K receive/pass presses stay independent.
-        self._set_move_keys(desired)
-
     def auto_play(self):
         self._reset_camera_for_match()
-        self._play_count = 0
+        self._player_view_selected = False
+        self._receive_key = "j"
         skip_task = self.get_task_by_class(SkipDialogTask)
-        switch_key = False
-        key = "j"
         in_game = True
         idle_since = None
         while True:
             self.next_frame()
             if self.find_exit():
                 idle_since = None
-                if not self._far_view_attempted:
-                    # Switch the camera first; Z would undo a pitch applied
-                    # before the switch.  Then pitch down for the landing dot.
-                    self._far_view_ready = self._ensure_far_view()
-                    self._ensure_camera_pitch()
-                    self._far_view_attempted = True
+                if not self._overhead_view_attempted:
+                    if self.auto_chase_enabled():
+                        # 自动追球：每局开始切前台调整视角并下压镜头观察落点。
+                        self.sleep(0.5)
+                        if not self.prepare_overhead_view():
+                            self.log_warning("排球视角调整失败，继续落点搜索")
+                    self._overhead_view_attempted = True
                 if not in_game:
                     self._wc_next = False
                     self.log_info("round begin")
@@ -612,8 +734,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                     self.sleep(0.6)
                     self.send_key("k")
 
-                self._follow_landing_dot()
-                key, switch_key = self.play_once(key, switch_key)
+                self.play_once()
             else:
                 if in_game:
                     self.log_info("round end")
@@ -631,38 +752,13 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                     return
             self.sleep(0.1)
 
-    def play_once(self, key, switch_key):
-        if (
-            self.config.get(self.CONF_MODE) == self.MODE_WC
-            and self.config.get(self.CONF_REPEAT_RECEIVE_PASS, False)
-        ):
-            # Weekly mode needs a continuous J/K rhythm.  The shared 4-press
-            # burst pauses here and looked like the character was standing
-            # still, especially while waiting for the landing marker.
-            if self.send_key(key, down_time=0.05, interval=0.35):
-                self._play_count += 1
-                if self._play_count % 20 == 0:
-                    self.log_info(f"复读接球/传球：{self._play_count} 次")
-                return ("j" if switch_key else "k"), not switch_key
-            return key, switch_key
-        match (
-            self.config.get(self.CONF_MODE),
-            self.config.get(self.CONF_REPEAT_RECEIVE_PASS, False),
-        ):
-            case (self.MODE_EXP | self.MODE_AUTO, _) | (self.MODE_WC, True):
-                if self._play_count >= 4:
-                    if not self._landing_seen and not self._move_keys:
-                        self.sleep(0.5)
-                        self.send_key("a", down_time=0.1)
-                        self.sleep(0.1)
-                        self.send_key("s", down_time=0.1)
-                    self._play_count = 0
-                    return key, switch_key
-
-                if self.send_key(key, interval=0.5):
-                    self._play_count += 1
-                    return ("j" if switch_key else "k"), not switch_key
-        return key, switch_key
+    def play_once(self):
+        if self.auto_chase_enabled():
+            if self.track_landing():
+                return
+        elif self.config.get(self.CONF_MODE) not in (self.MODE_EXP, self.MODE_AUTO):
+            return
+        self.repeat_receive_pass(interval=0.5)
 
     def _empty_player_count(self) -> int:
         count = 0
@@ -677,47 +773,139 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                 continue
         return count
 
+    def _roster_ocr(self):
+        """OCR 周赛选人面板，返回 (是否看到面板, Lv 标签列表, 主控标签列表)。"""
+        try:
+            box = self.box_of_screen(*self.ROSTER_PANEL_BOX, name="weekly_roster")
+            items = self.ocr(box=box) or []
+        except TaskDisabledException:
+            raise
+        except Exception:
+            return False, [], []
+        levels = []
+        mains = []
+        titled = False
+        for item in items:
+            name = str(item.name).replace(" ", "")
+            if any(text in name for text in self.ROSTER_TITLE_TEXTS):
+                titled = True
+            if self.ROSTER_LEVEL_RE.search(name):
+                levels.append(item)
+            if any(tag in name for tag in self.ROSTER_MAIN_TAG):
+                mains.append(item)
+        return titled or bool(levels), levels, mains
+
+    def _wait_roster_settled(self, time_out: float = 5.0) -> None:
+        """等选人面板停稳：连续两次 OCR 到的 Lv 标签位置一致（列表不再滑动）。
+
+        面板是滑入/滚动的窗口，动画期间头像位置一直在变，固定坐标点击会点在
+        空处被吞掉；先等位置稳定再读位置。
+        """
+        deadline = time.time() + time_out
+        previous = None
+        while time.time() < deadline:
+            if self.exit_is_set():
+                return
+            _panel, levels, _mains = self._roster_ocr()
+            signature = tuple(
+                (
+                    round(item.center()[0] / self.width, 3),
+                    round(item.center()[1] / self.height, 3),
+                )
+                for item in levels
+            )
+            if signature and signature == previous:
+                return
+            previous = signature
+            self.sleep(0.3)
+
+    def _weekly_player_candidates(self, levels, mains):
+        """由 Lv 标签反推头像点击点；跳过已标「主控」的头像（点它不会换人）。"""
+        tag_points = [
+            (item.x + item.width / 2, item.y + item.height / 2) for item in mains
+        ]
+        ordered = sorted(
+            levels,
+            key=lambda b: (round(b.center()[1] / (self.height * 0.05)), b.center()[0]),
+        )
+        candidates = []
+        for item in ordered:
+            cx, cy = item.center()
+            avatar_y = cy - self.height * self.ROSTER_AVATAR_OFFSET_Y
+            if any(
+                abs(tag_x - cx) < self.width * 0.045
+                and 0 < avatar_y - tag_y < self.height * 0.16
+                for tag_x, tag_y in tag_points
+            ):
+                continue
+            candidates.append((cx / self.width, avatar_y / self.height))
+        return candidates
+
     def _select_weekly_players(self) -> bool:
-        """Click both recorded player slots slowly and verify they filled."""
+        """把两个周赛球员空位都选上，每次点击都确认空位真的减少。
+
+        「选择参赛球员」是右上角会滑入/滚动的列表窗口（滑动窗口）：以前用固定
+        坐标点击，常点在动画中的空处，或点到已选「主控」的头像（点了不换人），
+        日志里就是反复「选择未确认，空位 2/2」。现在：先等面板停稳，再从当前帧
+        OCR 每个头像的 Lv 标签反推头像位置并跳过「主控」，点一个确认一个、失败
+        就重新读位置换下一个；OCR 读不到时才退回旧的固定点位（并排除已试过的）。
+        """
         operations = self.load_recorded_operations()
         recorded = [
             (float(operation["x"]), float(operation["y"]))
             for operation in operations
             if operation.get("type") == "click"
         ][:2]
-        points: list[tuple[float, float]] = []
+        fallback: list[tuple[float, float]] = []
         for point in recorded + list(self.WC_PLAYER_FALLBACKS):
             if not (0.0 <= point[0] <= 1.0 and 0.0 <= point[1] <= 1.0):
                 continue
             if any(
                 abs(point[0] - seen[0]) < 0.03
                 and abs(point[1] - seen[1]) < 0.03
-                for seen in points
+                for seen in fallback
             ):
                 continue
-            points.append(point)
-        if not points:
-            self.log_warning("没有可用的周赛球员点击记录")
-            return False
+            fallback.append(point)
+
+        def near(point, seen):
+            return any(
+                abs(point[0] - other[0]) < 0.03 and abs(point[1] - other[1]) < 0.03
+                for other in seen
+            )
 
         for index in range(1, 3):
             before = self._empty_player_count()
             if before <= 0:
                 break
+            tried: list[tuple[float, float]] = []
             selected = False
-            for attempt in range(1, min(len(points), self.WC_PLAYER_RETRIES * 2) + 1):
-                # Each team slot prefers its matching recorded card first:
-                # slot 1 -> card 1 (主控), slot 2 -> card 2 (队友), then the
-                # remaining cards as fallbacks.
-                x, y = points[(index - 1 + attempt - 1) % len(points)]
-                self.log_info(f"选择周赛球员 {index}（第 {attempt} 次）")
+            for attempt in range(1, self.ROSTER_MAX_CLICKS + 1):
+                if self.exit_is_set():
+                    return False
+                self._wait_roster_settled()
+                _has_panel, levels, mains = self._roster_ocr()
+                if levels:
+                    candidates = self._weekly_player_candidates(levels, mains)
+                else:
+                    candidates = list(fallback)
+                point = next(
+                    (item for item in candidates if not near(item, tried)), None
+                )
+                if point is None:
+                    break
+                tried.append(point)
+                x, y = point
+                self.log_info(
+                    f"选择周赛球员 {index}（第 {attempt} 次：{x:.3f}, {y:.3f}）"
+                )
                 self.operate_click(
                     x,
                     y,
-                    down_time=self.WC_PLAYER_CLICK_DOWN,
-                    after_sleep=self.WC_PLAYER_SETTLE,
+                    down_time=self.ROSTER_CLICK_DOWN,
+                    after_sleep=1.2,
                 )
-                self.sleep(0.5)
+                self.sleep(0.4)
                 after = self._empty_player_count()
                 if after < before:
                     selected = True
@@ -725,7 +913,6 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                 self.log_warning(
                     f"周赛球员 {index} 选择未确认，空位 {after}/{before}"
                 )
-                self.sleep(0.5)
             if not selected:
                 return False
         return self._empty_player_count() == 0
@@ -767,9 +954,10 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                             raise CannotFindException(
                                 "未能选择周赛球员，请检查「周赛球员位置」或改用 2K 分辨率"
                             )
-                        # The roster panel animates in; clicking a character
+                        # The roster panel slides in; clicking a character
                         # immediately after opening it lands before the cards
                         # are interactive and leaves the slot empty.
+                        self.log_info("打开选人面板，选择周赛球员")
                         self.operate_click(empty_player, after_sleep=1.5)
                         self.sleep(0.6)
                         if self._select_weekly_players():
@@ -788,6 +976,10 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                         self._reset_camera_for_match()
                         acted = True
                 elif self._wc_next:
+                    if time.time() - self._wc_complete_checked_at >= 1.5:
+                        self._wc_complete_checked_at = time.time()
+                        if self._check_weekly_completed("对局结束"):
+                            return acted
                     self.click(0.9859, 0.9764, interval=1)
                     acted = True
         return acted

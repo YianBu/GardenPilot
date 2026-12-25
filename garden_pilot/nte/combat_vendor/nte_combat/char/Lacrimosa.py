@@ -1,5 +1,5 @@
 from nte_combat.char.BaseChar import BaseChar
-from nte_combat.combat.planner import FieldClaim, Planner, RoleProfile
+from nte_combat.combat.planner import Planner, RoleProfile
 
 
 class Lacrimosa(BaseChar):
@@ -17,8 +17,6 @@ class Lacrimosa(BaseChar):
 
     def combat_plan(self):
         plan = self.plan()
-        if self.time_elapsed_accounting_for_freeze(self.last_switch_time) > 2.5:
-            plan.add(FieldClaim.normal("Lacrimosa wants short field time"))
         self.register_ultimate(plan)
         self.register_skill(plan)
         return plan

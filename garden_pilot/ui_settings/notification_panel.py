@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..app_settings import AppSettings
 from ..notifications import ServerChanSettings
-from ..ui_theme import FAILED, TEXT_MUTED
+from ..ui_theme import FAILED, TEXT_MUTED, set_themed_style
 
 
 class NotificationPanel(QWidget):
@@ -139,6 +139,6 @@ class NotificationPanel(QWidget):
 
     def set_status(self, message: str, error: bool = False) -> None:
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(
+        set_themed_style(self.status_label,
             f"color: {FAILED[0]};" if error else f"color: {TEXT_MUTED};"
         )

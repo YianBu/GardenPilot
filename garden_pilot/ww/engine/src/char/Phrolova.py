@@ -17,6 +17,8 @@ class Phrolova(BaseChar):
         if (check_f_on_switch and not force and self.last_liberation >= 0
                 and self.time_elapsed_accounting_for_freeze(self.last_liberation) < 24):
             in_team, current_index, _ = self.task.in_team()
+            if current_index < 0:
+                current_index = self.task.tracked_current_index(fallback=self.index)
             # Hecate cannot execute; keep the post-switch attempt for the teammate.
             if in_team and current_index == self.index:
                 return False

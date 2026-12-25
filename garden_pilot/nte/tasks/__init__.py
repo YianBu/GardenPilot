@@ -10,6 +10,7 @@ from .store import NteStoreTask
 from .city_delivery import NteCityDeliveryTask
 from .volleyball import NteVolleyballEnergyTask, NteVolleyballTask
 from .anomaly import NteAnomalyDomainTask, NteHunterTask, NtePilgrimageTask
+from .fish_frenzy import NteFishFrenzyTask
 
 __all__ = [
     "NteDailyTask",
@@ -25,4 +26,5 @@ __all__ = [
     "NteAnomalyDomainTask",
     "NteHunterTask",
     "NtePilgrimageTask",
+    "NteFishFrenzyTask",
 ]

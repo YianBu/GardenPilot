@@ -19,8 +19,10 @@ ADDITIONAL_FARM_4C = "Teleport and Farm 4C Echo"
 
 
 def should_check_weekly_garden(now: datetime | None = None) -> bool:
-    """每周乐园只在周一检查，其余日期跳过。"""
-    return (now or datetime.now()).weekday() == 0
+    """新周首个每日开始检查，未满则本周继续核验。"""
+    from ..weekly import weekly_due
+
+    return weekly_due("garden", now)
 
 
 DEFAULT_SETTINGS = {
@@ -31,6 +33,7 @@ DEFAULT_SETTINGS = {
     "check_garden": True,
     "merge_echo": False,
     "farm_4c": False,
+    "echo_box": False,
     "exit_after": False,
     "auto_target": True,
     "use_liberation": True,
@@ -103,9 +106,11 @@ def prepare_configs(settings: dict) -> None:
                 if enabled
             ],
             "Exit After Task": bool(settings.get("exit_after", False)),
+            "Use Echo Box for Daily Echo": bool(settings.get("echo_box", False)),
         }
     )
     daily.pop("Farm Nightmare Nest for Daily Echo", None)
+    daily.pop("Claim Version Rewards", None)
     _write_json("DailyTask.json", daily)
 
     characters = _read_json("Character Config.json")

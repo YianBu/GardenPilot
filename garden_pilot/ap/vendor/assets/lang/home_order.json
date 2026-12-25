@@ -1,0 +1,36 @@
+{
+  "praise_compass": {
+    "zh_CN": {
+      "string": "恩赞星律罗盘"
+    },
+    "zh_TW": {
+      "string": "恩贊星律羅盤"
+    },
+    "en_US": {
+      "string": "Enzan Starlaw Compass"
+    },
+    "ja_JP": {
+      "string": "恩恵の星律コンパス"
+    },
+    "ko_KR": {
+      "string": "은찬 별율 나침반"
+    }
+  },
+  "fertility_compass": {
+    "zh_CN": {
+      "string": "丰壤星律罗盘"
+    },
+    "zh_TW": {
+      "string": "豐壤星律羅盤"
+    },
+    "en_US": {
+      "string": "Fengrang Starlaw Compass"
+    },
+    "ja_JP": {
+      "string": "豊穣の星律コンパス"
+    },
+    "ko_KR": {
+      "string": "풍양 별율 나침반"
+    }
+  }
+}

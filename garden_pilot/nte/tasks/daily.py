@@ -36,9 +36,19 @@ class NteDailyTask(NteDailyStep):
     def run_step(self) -> bool:
         from ..combat_runner import run_daily_nte_task
 
-        return run_daily_nte_task(
+        from ...results import result
+
+        claims = {}
+        completed = run_daily_nte_task(
             "daily",
             self.settings,
             self.log_info,
             self.stopped,
+            claim_results=claims,
         )
+        self.step_results = [
+            result(f"{self.key}.{name}", name, "success" if done else "uncertain",
+                   "领取流程已完成" if done else "未确认领取", game="nte")
+            for name, done in claims.items()
+        ]
+        return completed

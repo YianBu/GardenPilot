@@ -1,0 +1,917 @@
+"""跨模块提交记录。结果不明时保留记录，任何模块都不得自动清除。"""
+from dataclasses import dataclass
+from datetime import datetime
+import fnmatch
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import time
+
+from sp_engine.daily_flow.contracts import ActionPlan
+# 只读解析已拆到 journal_parse（#120）。下列原名继续从本模块导出，调用方和导入路径不变。
+from sp_engine.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP,
+                                          BAD_FORMAT as _BAD_FORMAT, CREATED as _CREATED, ID as _ID,
+                                          LEGACY_LINE as _LEGACY_LINE, LONG_DIGITS as _LONG_DIGITS,
+                                          MAX_OFFSET as _MAX_OFFSET, UNSENT_FIELDS as _UNSENT_FIELDS,
+                                          is_coffee_reward_record, is_vine_shop_record,
+                                          json_record_fields as _json_record_fields,
+                                          legacy_fields as _legacy_fields, valid_time as _valid_time)
+
+from sp_engine._paths import CONFIGS_DIR as _SP_CONFIGS_DIR
+DEFAULT_PENDING_PATH = _SP_CONFIGS_DIR / 'daily-pending.json'
+LEGACY_ESTATE_PENDING_PATH = _SP_CONFIGS_DIR / 'estate-pending.txt'
+BLOCKER_INFIX = '-blocked-'  # daily-pending-blocked-*.json：归档复核失败后的保护记录（#68）
+GUARD_INFIX = '-archiving-'  # daily-pending-archiving-*.json：移出原记录前写下的归档进行中标记（#68）
+UNLISTABLE = 'unlistable.json'  # 目录列不出时虚拟的保护记录名，不对应真实文件
+
+
+def _list_names(folder: Path) -> list[str]:
+    """用 os.scandir 一次枚举目录，错误照常抛出。
+
+    不用 Path.glob：Python 3.12 的 pathlib._WildcardSelector._select_from 在 scandir 出错时
+    「except OSError: pass」，权限不足会被当成空目录。目录不存在（初装尚未创建 configs）返回空。
+    """
+    try:
+        with os.scandir(folder) as entries:
+            return [entry.name for entry in entries]
+    except FileNotFoundError:
+        return []
+
+
+def _matching(folder: Path, names: list[str], pattern: str) -> list[Path]:
+    # fnmatch 按平台规则比较大小写，与 Path.glob 在 Windows 上不区分大小写一致。
+    return sorted(folder / name for name in names if fnmatch.fnmatch(name, pattern))
+
+
+class PendingOperationError(RuntimeError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+class ActionJournal:
+    """单文件 pending 记录；兼容旧的 estate-pending.txt，不自动清理它。"""
+
+    def __init__(self, path: Path | str = DEFAULT_PENDING_PATH,
+                 legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH, *,
+                 _local_vine=False, _local_coffee=False, _root: Path | None = None):
+        self.path = Path(path)
+        self.legacy_path = Path(legacy_path)
+        self._local_vine = _local_vine
+        self._local_coffee = _local_coffee
+        self._root = Path(_root) if _root is not None else self.path  # 全局日常记录，用于定位归档异常保护记录
+
+    def blocker_paths(self) -> list[Path]:
+        """仍在阻止的保护记录：归档复核失败时写下的保护记录，以及未解决的归档进行中标记。
+
+        所有作用域都认，旧记录迁移也不会碰它们。标记登记的移出文件已不存在、与核对内容一致，
+        或与原位置当前的记录逐字节相同时视为已解决，不再阻止；读不出或不一致时一直阻止。
+        """
+        try:
+            names = _list_names(self._root.parent)
+        except OSError:
+            # 列不出目录就无法确认没有保护记录：按有处理（fail closed）。
+            return [self._root.with_name(self._root.stem + BLOCKER_INFIX + UNLISTABLE)]
+        blockers = _matching(self._root.parent, names, self._root.stem + BLOCKER_INFIX + '*.json')
+        guards = _matching(self._root.parent, names, self._root.stem + GUARD_INFIX + '*.json')
+        return blockers + [guard for guard in guards if not _guard_resolved(guard)]
+
+    def guard_paths(self) -> list[Path]:
+        """归档进行中标记。目录列不出时抛 OSError，由调用方决定（清理时跳过）。"""
+        return _matching(self._root.parent, _list_names(self._root.parent),
+                         self._root.stem + GUARD_INFIX + '*.json')
+
+    def vine_shop(self):
+        if self._local_vine:
+            return self
+        self._scope_legacy_records()
+        return ActionJournal(self.path.with_name(self.path.stem + '-vine-shop.json'),
+                             self.legacy_path, _local_vine=True, _root=self.path)
+
+    def coffee_reward(self):
+        if self._local_coffee:
+            return self
+        self._scope_legacy_records()
+        return ActionJournal(self.path.with_name(self.path.stem + '-coffee.json'),
+                             self.legacy_path, _local_coffee=True, _root=self.path)
+
+    _is_vine_shop_record = staticmethod(is_vine_shop_record)
+    _is_coffee_reward_record = staticmethod(is_coffee_reward_record)
+
+    def _scope_legacy_records(self):
+        # 只迁移明确属于局内红藤商店或咖啡 20 行程领奖的既有记录，原样保留不清除、不归档。
+        # 其他消费、损坏或未知记录不迁移，仍阻断全局自动输入。
+        if self._local_vine or self._local_coffee or not self.path.is_file():
+            return
+        try:
+            record = self._read()
+        except PendingOperationError:
+            return
+        target = None
+        if self._is_vine_shop_record(record):
+            target = self.path.with_name(self.path.stem + '-vine-shop.json')
+        elif self._is_coffee_reward_record(record):
+            target = self.path.with_name(self.path.stem + '-coffee.json')
+        if target is None or target.exists():
+            return
+        try:
+            self.path.rename(target)
+        except OSError:
+            return  # 无法迁移时仍保留原保护。
+
+    def archive_vine_shop_after_new_game(self):
+        if not self._local_vine or not self.path.is_file():
+            return False
+        try:
+            if not self._is_vine_shop_record(self._read()):
+                return False
+            history = self.path.parent / 'vine-shop-history'
+            history.mkdir(exist_ok=True)
+            self.path.rename(history / f'not-verified-new-game-{time.time_ns()}.json')
+            return True
+        except (OSError, PendingOperationError):
+            return False
+
+    def has_pending(self) -> bool:
+        self._scope_legacy_records()
+        return self.path.exists() or self.legacy_path.exists() or bool(self.blocker_paths())
+
+    def _format_pending_detail(self) -> str:
+        try:
+            record = self._read()
+        except PendingOperationError:
+            return f'记录文件 {self.path} 无法读取或已损坏'
+        if not isinstance(record, dict):
+            return f'记录文件 {self.path} 格式异常'
+        parts = []
+        module_id = record.get('module_id')
+        action_id = record.get('action_id')
+        if module_id or action_id:
+            parts.append(f'操作={module_id}:{action_id}')
+        effect = record.get('expected_effect')
+        if effect:
+            parts.append(f'预期={effect}')
+        uncertain = record.get('uncertain')
+        parts.append(f'状态={uncertain or "已提交待核验"}')
+        created = record.get('created_at')
+        if created:
+            parts.append(f'时间={created}')
+        parts.append(f'待核文件={self.path}（非日志，清空日志无效）')
+        return '；'.join(parts)
+
+    def pending_message(self) -> str:
+        self._scope_legacy_records()
+        blockers = self.blocker_paths()
+        if blockers and blockers[0].name.endswith(BLOCKER_INFIX + UNLISTABLE):
+            return (f'无法列出配置目录，不能确认是否有未核验的保护记录，禁止新的自动输入；'
+                    f'请恢复目录读取权限后重试：记录文件 {blockers[0].name} ')
+        if blockers:
+            return (f'存在未核验的归档异常保护记录，禁止新的自动输入；请人工核对：记录文件 {blockers[0].name} '
+                    f'（未核对的记录在 {ARCHIVE_DIR_NAME} 中）')
+        if self.legacy_path.exists():
+            return '存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。'
+        if self.path.exists():
+            detail = self._format_pending_detail()
+            if self._local_coffee:
+                return (f'存在未核验的咖啡工坊 20 行程领奖记录，已锁定咖啡新的付费领奖（不影响免费刷关或其他任务；'
+                        f'进入新局或关卡列表不会自动解除，请人工核对）：{detail}')
+            return f'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（{detail}）。'
+        return ''
+
+    def assert_clear(self) -> None:
+        message = self.pending_message()
+        if message:
+            raise PendingOperationError(message)
+
+    def begin(self, plan: ActionPlan) -> str:
+        self.assert_clear()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        token = f'{plan.module_id}:{plan.action_id}:{time.time_ns()}'
+        record = {
+            'token': token,
+            'module_id': plan.module_id,
+            'action_id': plan.action_id,
+            'target_key': plan.target_key,
+            'expected_page': plan.expected_page,
+            'expected_effect': plan.expected_effect,
+            'created_at': _now(),
+            'uncertain': '',
+        }
+        with self.path.open('x', encoding='utf8') as handle:
+            json.dump(record, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return token
+
+    def _read(self) -> dict:
+        try:
+            return json.loads(self.path.read_text(encoding='utf8'))
+        except (OSError, ValueError) as error:
+            raise PendingOperationError('待核验记录无法读取，保留原记录并停止输入。') from error
+
+    def check_overlay_close(self, token: str, module_id: str) -> None:
+        if self.legacy_path.exists():
+            raise PendingOperationError('地产待核验记录存在')
+        record = self._read()
+        allowed = {'signin': {'signin_claim', 'calendar_claim'},
+                   'detective': {'pass_track_claim', 'pass_tasks_claim'},
+                   'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'}}
+        if (not isinstance(record, dict) or record.get('token') != token
+                or module_id not in allowed or record.get('module_id') != module_id
+                or record.get('target_key') not in allowed[module_id]
+                or record.get('overlay_close_attempted')):
+            raise PendingOperationError('本次弹层关闭权限无效')
+
+    def reserve_overlay_close(self, token: str, module_id: str) -> None:
+        self.check_overlay_close(token, module_id)
+        record = self._read()
+        record['overlay_close_attempted'] = True
+        tmp = self.path.with_suffix(self.path.suffix + '.close.tmp')
+        with tmp.open('w', encoding='utf8') as handle:
+            json.dump(record, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(self.path)
+
+    def confirm(self, token: str, evidence: str = '') -> None:
+        record = self._read()
+        if record.get('token') != token:
+            raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
+        if not str(evidence).strip():
+            raise PendingOperationError('缺少核验证据，不能清除待核验记录。')
+        self.path.unlink()
+
+    def withdraw_unsent(self, token: str) -> bool:
+        """撤销本次 begin 写入、且调用方能证明从未交给输入驱动的记录。
+
+        不是到账确认：只删除字段与 begin 写入的完全一致、token 相同、未标为结果不明、
+        没有续步或后续状态的记录。校验不符（记录不存在、损坏、被替换、字段不全或带后续状态）
+        返回 False 并原样保留；读写文件出错时抛出 OSError（存储异常），记录同样保留。
+        从不触碰旧版地产记录。
+        """
+        if not token:
+            return False
+        try:
+            text = self.path.read_text(encoding='utf8')
+        except FileNotFoundError:
+            return False
+        try:
+            record = json.loads(text)
+        except ValueError:
+            return False
+        if (not isinstance(record, dict) or set(record) != _UNSENT_FIELDS
+                or record.get('token') != token or record.get('uncertain') != ''):
+            return False
+        self.path.unlink()
+        return True
+
+    def mark_uncertain(self, token: str, reason: str) -> None:
+        record = self._read()
+        if record.get('token') != token:
+            return
+        record['uncertain'] = reason
+        record['updated_at'] = _now()
+        tmp = self.path.with_suffix(self.path.suffix + '.tmp')
+        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf8')
+        tmp.replace(self.path)
+
+
+# ---- 人工核对后逐笔归档（#68） ----
+# 归档只把玩家确认已人工核对的那一笔记录原样移入 pending-archive，并另存一份归档结果。
+# 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
+
+ARCHIVE_DIR_NAME = 'pending-archive'
+_MAX_RECORD_BYTES = 64 * 1024
+_KIND_TEXT = {
+    DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
+    COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
+    VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
+    # 文件名沿用旧称，子会话地产和地产实机输入至今仍写这个文件。
+    LEGACY_ESTATE: ('地产领取记录（estate-pending.txt）', '阻止所有新的自动输入，包括子会话地产。'),
+    BLOCKER: ('归档异常保护记录', '阻止所有新的自动输入，包括咖啡工坊和红藤秘弈商店。'),
+}
+# 按动作给核对提示；动作名取自各模块实际写入的 ActionPlan。
+_ACTION_CHECK = {
+    'coffee:coffee_reward': '咖啡工坊 20 行程领奖：查看空闲行程是否已少 20、奖励道具是否已到账。',
+    'riding:riding_reward': '骑术领奖：查看空闲行程是否已扣减、奖励道具是否已到账。',
+    'vine:vine_reward': '红藤秘弈整局结算领奖：查看结算页领奖按钮是否已变为已领取、空闲行程是否已扣减、奖励道具是否已到账。',
+    'vine:shop_upgrade': '红藤秘弈局内商店升级：在本局商店查看该牌型等级是否已提升、秘密线索是否已扣减。',
+    'vine:shop_sell': '红藤秘弈局内商店出售：在本局查看该牌是否已从库存移除、秘密线索是否已返还。',
+    'training:training_reward': '历练领奖：查看精力是否已按标价扣减、历练奖励是否已到账。',
+    'training:training_restart': '历练续战：查看是否已进入下一场、精力是否变化（续战本身不领奖，下一场领奖前会重新核对精力）。',
+}
+_MODULE_CHECK = {
+    'signin': '活动签到：打开对应签到页，查看该日格子是否已领取。',
+    'mail': '邮件：打开邮箱，查看邮件附件是否已领取。',
+    'roam': '城中漫游/足迹：打开待办事项，查看该项礼盒和勾选是否已领取。',
+    'detective': '侦探行令：打开纪事和行录，查看经验和领取按钮是否已变化。',
+}
+_ESTATE_CHECK = '城市地产：查看地产收益和里程碑奖励是否已领取、余额是否已增加。'
+_GENERIC_CHECK = '在游戏内打开对应页面，查看该笔操作是否已生效。'
+
+
+def _check_text(kind: str, operation: str) -> str:
+    if kind == BLOCKER:
+        return (f'归档时原位置的记录被替换或无法复核。打开 configs/{ARCHIVE_DIR_NAME} 中「不能归档」一行写明的文件，'
+                '按其中的操作在游戏内核对是否已生效。')
+    if kind == LEGACY_ESTATE:
+        return _ESTATE_CHECK
+    if operation in _ACTION_CHECK:
+        return _ACTION_CHECK[operation]
+    module, _, action = operation.partition(':')
+    # 签到、邮件、漫游和行令的动作名是「模块-序号」（reward_cycle）。
+    if module in _MODULE_CHECK and re.fullmatch(re.escape(module) + r'-\d{1,5}', action):
+        return _MODULE_CHECK[module]
+    return _GENERIC_CHECK
+
+
+class PendingArchiveError(RuntimeError):
+    """归档被拒绝。原记录保持原位，保护不变。"""
+
+
+@dataclass(frozen=True)
+class PendingRecord:
+    """一笔待核验记录的只读快照。只含可展示的结构化字段，不含路径、令牌或原始说明。"""
+    kind: str
+    file_name: str
+    digest: str | None
+    operation: str
+    created_at: str
+    status: str
+    archivable: bool
+    refusal: str = ''
+
+    @property
+    def title(self) -> str:
+        return _KIND_TEXT[self.kind][0]
+
+    @property
+    def scope(self) -> str:
+        return _KIND_TEXT[self.kind][1]
+
+    def check_hint(self) -> str:
+        return _check_text(self.kind, self.operation) + '能确认结果后再归档；不能确认时保留记录。'
+
+
+@dataclass(frozen=True)
+class ArchiveResult:
+    file_name: str
+    archived_name: str
+    result_name: str
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _snapshot(kind: str, path: Path) -> PendingRecord | None:
+    """只读：不迁移、不改名、不创建任何文件。文件不存在返回 None。"""
+    return _snapshot_with_data(kind, path)[0]
+
+
+def _snapshot_with_data(kind: str, path: Path) -> tuple[PendingRecord | None, bytes | None]:
+    try:
+        with path.open('rb') as handle:
+            data = handle.read(_MAX_RECORD_BYTES + 1)
+    except FileNotFoundError:
+        return None, None
+    except OSError:
+        return PendingRecord(kind, path.name, None, '', '', '记录无法读取', False,
+                             '记录无法读取（可能被占用或没有权限），不能核对，保留原记录。'), None
+    if len(data) > _MAX_RECORD_BYTES:
+        return PendingRecord(kind, path.name, None, '', '', '记录格式异常', False,
+                             '记录文件异常过大，不能在助手内归档。'), None
+    fields = _legacy_fields(data) if kind == LEGACY_ESTATE else _json_record_fields(kind, data)
+    operation, created, status, refusal = fields
+    return PendingRecord(kind, path.name, _digest(data), operation, created, status, not refusal, refusal), data
+
+
+def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
+    base = journal.path
+    if journal._local_coffee or journal._local_vine:
+        raise ValueError('请从默认日常记录列出全部待核验记录')
+    return [(DAILY, base),
+            (COFFEE, base.with_name(base.stem + '-coffee.json')),
+            (VINE_SHOP, base.with_name(base.stem + '-vine-shop.json')),
+            (LEGACY_ESTATE, journal.legacy_path)]
+
+
+def list_pending_records(journal: 'ActionJournal | None' = None) -> list[PendingRecord]:
+    """只读列出日常、咖啡、红藤商店和地产（estate-pending.txt）四类记录。不触发旧记录迁移。"""
+    journal = journal or ActionJournal()
+    records = [record for kind, path in _record_paths(journal)
+               if (record := _snapshot(kind, path)) is not None]
+    return records + [_blocker_snapshot(path) for path in journal.blocker_paths()]
+
+
+def _blocker_snapshot(path: Path) -> PendingRecord:
+    """保护记录只读列出，助手内不能解除。只展示其中登记的归档文件名。"""
+    if path.name.endswith(BLOCKER_INFIX + UNLISTABLE):
+        return PendingRecord(BLOCKER, path.name, None, '', '', '无法列出配置目录，不能确认是否有保护记录', False,
+                             '配置目录无法枚举（权限不足、被占用或网络盘异常），无法确认是否存在保护记录，'
+                             '已阻止所有新的自动输入。请恢复 configs 目录的读取权限后刷新。')
+    created, released = '', ''
+    try:
+        data = json.loads(path.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+        if isinstance(data, dict):
+            value = data.get('created_at')
+            created = value if _valid_time(value) else ''
+            value = data.get('unverified_file')
+            released = value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', value) else ''
+    except (OSError, ValueError, UnicodeDecodeError):
+        pass
+    where = f'{ARCHIVE_DIR_NAME} 中的 {released}' if released else f'{ARCHIVE_DIR_NAME} 中带 .released 的文件'
+    if GUARD_INFIX in path.name:
+        return PendingRecord(BLOCKER, path.name, None, '', created, '归档中途中断，移出的记录未经核对', False,
+                             f'这是归档进行中的标记：归档中途中断，移出的记录与核对内容不一致或无法读取。'
+                             f'助手内不能解除。请人工核对 {where}；处理完毕后联系维护者再移走本文件。'
+                             '请勿删除或移动该 .released 文件：删除后这条保护会被解除。')
+    return PendingRecord(BLOCKER, path.name, None, '', created, '归档复核失败，未核对的记录只在归档目录', False,
+                         f'这是归档复核失败时写下的保护记录，助手内不能解除。请人工核对 {where}；'
+                         '处理完毕后联系维护者再移走本文件。')
+
+
+def _write_new(path: Path, payload: dict) -> None:
+    with path.open('x', encoding='utf8') as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _replace_json(path: Path, payload: dict) -> None:
+    tmp = path.with_name(path.name + '.tmp')
+    with tmp.open('w', encoding='utf8') as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+    tmp.replace(path)
+
+
+def archive_pending_record(record: PendingRecord, *, confirmed: bool,
+                           journal: 'ActionJournal | None' = None, lease_manager=None) -> ArchiveResult:
+    """玩家确认已人工核对后，归档 record 所指的那一笔记录。
+
+    原记录留在原位直到最后一步，期间任何失败或进程中断都保持保护（fail closed）：
+    1. 取得窗口租约（与任务互斥），重读并比对内容摘要；
+    2. 把核对过的原内容写成 pending-archive 中的副本并复核；
+    3. 写归档结果（状态「已归档」，说明以原位置是否仍有记录为准）——这是最后一次写结果，失败即中止；
+    4. 把原文件改名移出到 pending-archive（*.released），复核与核对内容一致后删除这份重复件。
+    第 4 步复核不符时放回原位或用核对过的内容重建，放不回时明确报告保护失效。
+    """
+    if confirmed is not True:
+        raise PendingArchiveError('未经玩家确认，不归档。')
+    if not record.archivable or not record.digest:
+        raise PendingArchiveError(record.refusal or '该记录不能在助手内归档。')
+    journal = journal or ActionJournal()
+    paths = dict(_record_paths(journal))
+    path = paths.get(record.kind)
+    if path is None or path.name != record.file_name:
+        raise PendingArchiveError('记录类型与文件不符，保留原记录。')
+    try:
+        same_folder = path.parent.resolve() == journal._root.parent.resolve()
+    except (OSError, RuntimeError):
+        same_folder = False
+    if not same_folder:  # 归档进行中标记按自身目录找原记录，目录不同就无法在中断后判断
+        raise PendingArchiveError('记录文件与日常记录不在同一目录，不能在助手内归档；保留原记录。')
+    from sp_engine.daily_flow.actions import LeaseBusy, default_lease_manager
+    try:
+        lease = (lease_manager or default_lease_manager()).acquire()
+    except LeaseBusy as error:
+        raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
+    guard = None
+    try:
+        current, verified = _snapshot_with_data(record.kind, path)
+        if current is None:
+            raise PendingArchiveError('记录已不存在（可能已被核验或迁移），请刷新列表。')
+        if current.digest != record.digest or not current.archivable or verified is None:
+            raise PendingArchiveError('记录内容已变化或无法读取，未归档；请刷新后重新核对。')
+        _clear_resolved_guards(journal)
+        _crash_point('verified')
+        folder = path.parent / ARCHIVE_DIR_NAME
+        keep = '原记录保留在原位，保护仍有效。'
+        try:
+            folder.mkdir(exist_ok=True)
+            # 时间戳加随机后缀，副本用独占创建占名：重名就换名重试，绝不覆盖已有文件。
+            for _ in range(_NAME_ATTEMPTS):
+                stamp = _new_stamp()
+                target = folder / f'{path.stem}-{stamp}{path.suffix}'
+                released = folder / f'{path.stem}-{stamp}.released{path.suffix}'
+                result_path = folder / f'{path.stem}-{stamp}.result.json'
+                if any(p.exists() for p in (target, released, result_path)):
+                    continue
+                try:
+                    _write_new_bytes(target, verified)
+                except FileExistsError:
+                    continue
+                break
+            else:
+                raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep)
+            if _digest(target.read_bytes()) != record.digest:
+                raise PendingArchiveError('归档副本复核不一致，未归档。' + keep)
+        except OSError as error:
+            raise PendingArchiveError(f'无法写入归档副本（{type(error).__name__}），未归档。' + keep) from error
+        result = {
+            'original_file': path.name,
+            'archived_file': target.name,
+            'kind': record.kind,
+            'operation': current.operation,
+            'created_at': current.created_at,
+            'sha256': record.digest,
+            'archived_at': _now(),
+            'basis': '玩家在助手内确认已人工核对',
+            'note': '人工归档不代表游戏到账，未领取、未重跑、未计入已核验次数。',
+            'status': '已归档',
+            'status_note': f'本文件写入后才移出原记录；若 configs 中仍有 {path.name} 且内容相同，说明移出未完成，保护仍有效。',
+        }
+        _crash_point('copy_written')
+        try:
+            _write_new(result_path, result)
+        except OSError as error:
+            raise PendingArchiveError(f'无法写入归档结果（{type(error).__name__}），未归档。' + keep) from error
+        _crash_point('result_written')
+        # 移出原记录前先落盘归档进行中标记：之后任何时刻进程被杀，重启时都由它判断是否仍需阻止。
+        try:
+            guard = _write_guard(journal, path, released, target, result_path, record.digest)
+        except PendingArchiveError:
+            # 结果文件已写成「已归档」，它的摘要会被当作玩家核对过的内容：必须改掉再报错。
+            _mark_result(result_path, result, '未归档：无法写入归档进行中标记，原记录保留在原位')
+            raise
+        _IN_FLIGHT.add(guard.name)
+        _crash_point('guard_written')
+        if released.exists():  # 选名之后被占用：POSIX 的 rename 会覆盖，所以不移动
+            _release_guard(guard)  # 原记录未移动，标记无意义
+            _mark_result(result_path, result, '未归档：移出用的文件名已被占用，原记录保留在原位')
+            raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep)
+        try:
+            path.rename(released)
+        except OSError as error:
+            original, moved_out = _exists(path), _exists(released)
+            if isinstance(error, FileExistsError) and original is True:
+                # Windows：目标名在检查之后被占用，rename 拒绝执行，没有移动任何文件。
+                _release_guard(guard)
+                _mark_result(result_path, result, '未归档：移出用的文件名已被占用，原记录保留在原位')
+                raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep) from error
+            # 网络盘或过滤驱动可能在改名已完成后仍报错：原位已空、移出文件已在，才按已移出继续复核。
+            if not (original is False and moved_out is True):
+                if original is True and moved_out is True:
+                    raise PendingArchiveError(f'无法确认原记录是否已移出（{type(error).__name__}）。归档进行中标记 '
+                                              f'{guard.name} 保留，由它判断是否继续阻止；请刷新后核对。') from error
+                if original is True:
+                    _release_guard(guard)  # 没有移动任何文件，标记已无意义
+                    _mark_result(result_path, result, '未归档：无法移出原记录，原记录保留在原位')
+                    raise PendingArchiveError(f'无法移出原记录（{type(error).__name__}），未归档。' + keep) from error
+                if original is False and moved_out is False:
+                    # 改名前一刻原文件被移走（如任务线程把旧记录迁移到咖啡或红藤文件），本次没有移动任何文件。
+                    _release_guard(guard)
+                    _mark_result(result_path, result, '未归档：原文件已被移走（可能迁移到对应类型的记录文件），本次未移动')
+                    raise PendingArchiveError('记录在归档前已被移走（可能迁移到对应类型的记录文件），本次未归档；'
+                                              '请刷新列表查看它现在的位置。') from error
+                raise PendingArchiveError(f'无法确认原记录是否已移出（{type(error).__name__}）。归档进行中标记 {guard.name} '
+                                          '保留，由它判断是否继续阻止；请刷新后核对。') from error
+        _fsync_dir(path.parent)
+        _fsync_dir(folder)
+        _crash_point('moved')
+        moved_bytes = _read_capped(released)
+        moved = _digest(moved_bytes) if moved_bytes is not None else None
+        if moved != record.digest:
+            # 原位置的记录在移出瞬间被替换，或移出的文件无法复核。
+            if _put_back(path, released):
+                # 放回的是原位置当时的那个文件本身，原样恢复，迁移规则与平时相同。
+                _crash_point('put_back')
+                _release_guard(guard)
+                _mark_result(result_path, result, '已撤回：记录在归档瞬间被替换或无法复核，已放回原位')
+                raise PendingArchiveError('记录在归档瞬间发生变化或无法复核，已放回原位，保护仍有效；'
+                                          '请刷新后重新核对。')
+            # 放不回：未核对的内容只在归档目录。原位重建旧内容或原位的新记录都可能被迁走，
+            # 所以写一份所有作用域都认、迁移不会碰的保护记录。
+            blocker = _write_blocker(journal, released, result_path)
+            if blocker is not None:
+                _crash_point('blocker_written')
+                _release_guard(guard)
+                _mark_result(result_path, result, f'异常：未核对的记录只在 {released.name}，'
+                                                  f'已写入保护记录 {blocker.name}')
+                raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，未能放回原位。已写入保护记录 {blocker.name}，'
+                                          f'所有自动输入暂停，保护仍有效。{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，'
+                                          '请勿删除，人工核对后联系维护者处理。')
+            # 保护记录写不了：归档进行中标记仍在，且移出文件与核对内容不符，它会一直阻止。
+            _mark_result(result_path, result, f'异常：未核对的记录只在 {released.name}，'
+                                              f'由归档进行中标记 {guard.name} 阻止')
+            raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，未能放回原位，保护记录也无法写入。'
+                                      f'归档进行中标记 {guard.name} 仍保留并阻止所有新的自动输入，保护仍有效。'
+                                      f'{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，请勿删除，人工核对后联系维护者处理。')
+        _crash_point('checked')
+        try:
+            released.unlink()  # 与已复核的归档副本逐字节相同，删除的只是重复件。
+            removed = True
+        except OSError:
+            removed = False
+        _crash_point('duplicate_removed')
+        if removed:
+            _release_guard(guard)
+        # 重复件删不掉时保留标记：它与核对内容一致，标记视为已解决、不阻止；之后若被改动则重新阻止。
+        _crash_point('guard_released')
+        return ArchiveResult(path.name, target.name, result_path.name)
+    except OSError as error:
+        # 兜底：任何未预料的文件错误都不直接抛给界面。已写下的归档进行中标记不会被释放。
+        raise PendingArchiveError(f'归档过程中出现文件错误（{type(error).__name__}）。保护以原位记录和归档进行中标记为准，'
+                                  '未核对的内容不会被放行；请刷新后核对。') from error
+    finally:
+        if guard is not None:
+            _IN_FLIGHT.discard(guard.name)
+        lease.release()
+
+
+def _write_new_bytes(path: Path, data: bytes) -> None:
+    with path.open('xb') as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+_NAME_ATTEMPTS = 8
+
+
+def _name_suffix() -> str:
+    return secrets.token_hex(3)
+
+
+def _new_stamp() -> str:
+    """归档相关文件名的时间戳。Windows 上 time_ns 精度粗，连续两次可能相同，所以再加随机后缀；
+    真正防覆盖靠独占创建和存在检查，后缀只是让重名极少发生。"""
+    return (datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
+            + '-' + _name_suffix())
+
+
+def _file_id(path: Path):
+    """(设备, inode/文件索引)，用来确认某个名字上的文件就是本次写的那一个。读不到返回 None。"""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _publish_exclusive(tmp: Path, final: Path) -> bool:
+    """把临时文件发布到正式名且绝不覆盖：先用 os.link（目标已存在即失败），再删临时名。
+    不支持硬链接的文件系统才退回「检查不存在 + os.replace」。返回 False 表示正式名已被占用。"""
+    try:
+        os.link(tmp, final)
+    except FileExistsError:
+        return False
+    except OSError:
+        if final.exists():
+            return False
+        os.replace(tmp, final)
+        return True
+    try:
+        tmp.unlink()
+    except OSError:
+        pass  # 遗留的临时名不参与判断，下次归档清理
+    return True
+
+
+def _crash_point(step: str) -> None:
+    """测试注入点：模拟进程在这一步之后被杀。正常运行时什么也不做。"""
+
+
+def _fsync_dir(folder: Path) -> None:
+    """POSIX 上让新建、改名的目录项落盘；Windows 不支持打开目录，跳过。"""
+    if os.name == 'nt':
+        return
+    try:
+        handle = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
+
+
+_GUARD_NAME = re.compile(r'[A-Za-z0-9_.-]{1,120}')
+
+
+def _write_guard(journal: 'ActionJournal', path: Path, released: Path, target: Path, result_path: Path,
+                 digest: str) -> Path:
+    """写入并复核归档进行中标记。失败时抛 PendingArchiveError，此时原记录尚未移动。"""
+    guard = journal._root.with_name(journal._root.stem + GUARD_INFIX + _new_stamp() + '.json')
+    payload = {'kind': 'archive_guard', 'created_at': _now(), 'pid': os.getpid(), 'original_file': path.name,
+               'record_files': [p.name for _, p in _record_paths(journal)],
+               'unverified_file': released.name, 'archived_file': target.name, 'result_file': result_path.name,
+               'sha256': digest,
+               'note': '归档进行中：移出的记录与 sha256 一致即视为完成；不一致或无法读取时阻止所有新的自动输入。'}
+    keep = '原记录保留在原位，保护仍有效。'
+    owner = None
+    try:
+        # 先写临时文件再原子改名：标记要么完整存在，要么不存在（临时名不匹配 *.json，不参与判断）。
+        for _ in range(_NAME_ATTEMPTS):
+            tmp = guard.with_name(guard.name + '.tmp')
+            if guard.exists():
+                guard = guard.with_name(journal._root.stem + GUARD_INFIX + _new_stamp() + '.json')
+                continue
+            try:
+                _write_new(tmp, payload)
+            except FileExistsError:
+                guard = guard.with_name(journal._root.stem + GUARD_INFIX + _new_stamp() + '.json')
+                continue
+            break
+        else:
+            raise PendingArchiveError('归档进行中标记文件名冲突，未归档。' + keep)
+        _crash_point('guard_tmp_written')
+        owner = _file_id(tmp)  # 本次写的文件身份；之后只删身份相同的标记
+        if not _publish_exclusive(tmp, guard):  # 正式名已被占用：不替换已有标记
+            if owner is not None and _file_id(guard) == owner:
+                _release_guard(guard)
+            _release_guard(tmp)
+            raise PendingArchiveError('归档进行中标记文件名冲突，未归档。' + keep)
+        _fsync_dir(guard.parent)
+        written = json.loads(guard.read_bytes().decode('utf8'))
+    except (OSError, ValueError, UnicodeDecodeError) as error:
+        if owner is not None and _file_id(guard) == owner:
+            _release_guard(guard)  # 原记录尚未移动，标记无意义；删不掉时它按未解决处理，只会多阻止
+        raise PendingArchiveError(f'无法写入归档进行中标记（{type(error).__name__}），未归档。' + keep) from error
+    if written != payload:
+        if owner is not None and _file_id(guard) == owner:
+            _release_guard(guard)  # 是本次发布的文件（内容损坏）才删；被别人顶替的名字不动
+        raise PendingArchiveError('归档进行中标记复核不一致，未归档。' + keep)
+    return guard
+
+
+def _read_capped(path: Path) -> bytes | None:
+    """读记录类文件，超过上限或读不出时返回 None（按无法复核处理）。文件不存在时抛 FileNotFoundError。"""
+    try:
+        with path.open('rb') as handle:
+            data = handle.read(_MAX_RECORD_BYTES + 1)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        return None
+    return data if len(data) <= _MAX_RECORD_BYTES else None
+
+
+def _exists(path: Path) -> bool | None:
+    try:
+        return path.exists()
+    except OSError:
+        return None
+
+
+def _guard_data(guard: Path) -> dict | None:
+    try:
+        data = json.loads(guard.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    names = data.get('record_files', []) if isinstance(data, dict) else None
+    if not (isinstance(data, dict) and data.get('kind') == 'archive_guard'
+            and isinstance(data.get('sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', data['sha256'])
+            and all(isinstance(data.get(key), str) and _GUARD_NAME.fullmatch(data[key])
+                    for key in ('original_file', 'unverified_file'))
+            and isinstance(names, list) and all(isinstance(n, str) and _GUARD_NAME.fullmatch(n) for n in names)):
+        return None
+    return data
+
+
+def _verified_archive_hashes(folder: Path) -> set[str]:
+    """已完成归档（玩家确认人工核对）的内容摘要。"""
+    hashes = set()
+    try:
+        results = _matching(folder, _list_names(folder), '*.result.json')
+    except OSError:
+        return hashes  # 列不出归档目录：不据此判定已解决，标记继续阻止
+    for result in results:
+        try:
+            data = json.loads(result.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if (isinstance(data, dict) and data.get('status') == '已归档' and isinstance(data.get('sha256'), str)
+                and re.fullmatch(r'[0-9a-f]{64}', data['sha256'])):
+            hashes.add(data['sha256'])
+    return hashes
+
+
+def _guard_resolved(guard: Path) -> bool:
+    """标记是否已不再需要阻止。任何读不出、格式不对或内容不符都按未解决处理。
+
+    已解决：移出的文件不存在；或与核对摘要一致；或与任一记录文件（日常、咖啡、红藤商店、地产）
+    当前内容逐字节相同（已放回或已迁移，由该记录按平时规则保护）；或与某次已完成归档的内容相同
+    （玩家已确认人工核对过这份内容）。注意：手动删除 .released 文件会让标记视为已解决。
+    """
+    data = _guard_data(guard)
+    if data is None:
+        return False
+    released = guard.parent / ARCHIVE_DIR_NAME / data['unverified_file']
+    try:
+        moved = _read_capped(released)
+    except FileNotFoundError:
+        return True  # 从未移出（原记录仍在原位或被正常迁移），或已放回、已清理重复件
+    if moved is None:
+        return False
+    digest = _digest(moved)
+    if digest == data['sha256']:
+        return True  # 移出的就是核对过的内容，归档已完成
+    for name in dict.fromkeys([data['original_file'], *data.get('record_files', [])]):
+        try:
+            current = _read_capped(guard.parent / name)
+        except FileNotFoundError:
+            continue
+        if current == moved:
+            return True
+    return digest in _verified_archive_hashes(guard.parent / ARCHIVE_DIR_NAME)
+
+
+def _release_guard(guard: Path) -> None:
+    try:
+        guard.unlink()
+    except OSError:
+        pass  # 留下的标记按上面的规则判断，已解决的不会阻止
+
+
+_STALE_GUARD_SECONDS = 600
+_IN_FLIGHT: set[str] = set()  # 本进程正在进行的归档写下的标记名
+
+
+def _clear_resolved_guards(journal: 'ActionJournal') -> None:
+    """持租约时清理已解决的旧标记；未解决的保留。
+
+    租约只在本进程内互斥。别的进程的归档可能正处于「写完标记、尚未移出」（此时看起来已解决），
+    所以只清理本进程写的、且不在进行中的标记，或写入超过 10 分钟的标记。
+    """
+    try:
+        guards = journal.guard_paths()
+        names = _list_names(journal._root.parent)
+    except OSError:
+        return  # 列不出目录就不清理，标记原样保留
+    for guard in guards:
+        data = _guard_data(guard)
+        if data is None or guard.name in _IN_FLIGHT or not _guard_resolved(guard):
+            continue
+        try:
+            stale = time.time() - guard.stat().st_mtime > _STALE_GUARD_SECONDS
+        except OSError:
+            continue
+        if data.get('pid') == os.getpid() or stale:
+            _release_guard(guard)
+    # 改名前中断留下的临时标记从未生效，可直接清理
+    for tmp in _matching(journal._root.parent, names, journal._root.stem + GUARD_INFIX + '*.json.tmp'):
+        _release_guard(tmp)
+
+
+def _put_back(path: Path, moved: Path) -> bool:
+    """把移出的文件原样放回。用 os.link，目标已存在即失败，不会覆盖期间新出现的记录。"""
+    if _exists(path) is not False:
+        return False
+    try:
+        os.link(moved, path)
+    except OSError:
+        return False
+    try:
+        moved.unlink()
+    except OSError:
+        pass
+    return True
+
+
+def _write_blocker(journal: 'ActionJournal', released: Path, result_path: Path) -> Path | None:
+    """写全局保护记录；has_pending() 在所有作用域都认它，_scope_legacy_records 不会迁移它。"""
+    payload = {'kind': 'archive_blocker', 'created_at': _now(), 'unverified_file': released.name,
+               'result_file': result_path.name,
+               'note': '归档复核失败时写下，阻止所有新的自动输入；人工核对未核对的记录后由维护者移走。'}
+    for _ in range(_NAME_ATTEMPTS):
+        blocker = journal._root.with_name(journal._root.stem + BLOCKER_INFIX + _new_stamp() + '.json')
+        try:
+            _write_new(blocker, payload)  # 独占创建：已有同名保护记录时换名，不覆盖
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        return blocker
+    return None
+
+def _mark_result(path: Path, result: dict, status: str) -> None:
+    try:
+        _replace_json(path, {**result, 'status': status})
+    except OSError:
+        pass  # 只在失败路径上调用；保护由原位置是否有记录决定，结果文件的 status_note 已说明这一点。
+
+
+class NoPendingJournal:
+    """独立回放窗口不读取真实游戏 pending，由 LocalInput 自己管理回执。"""
+
+    def has_pending(self) -> bool:
+        return False
+
+    def pending_message(self) -> str:
+        return ''
+
+    def assert_clear(self) -> None:
+        return None

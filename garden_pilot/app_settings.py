@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .paths import CONFIG_DIR
+from .themes import DEFAULT_THEME, theme_for
 
 SETTINGS_PATH = CONFIG_DIR / "app_settings.json"
 
@@ -18,11 +19,14 @@ class AppSettings:
     close_action: str = "ask"
     autostart_enabled: bool = False
     background_schedule: bool = True
+    wake_for_plans: bool = True
     catch_up_minutes: int = 10
     notify_on_finish: bool = True
     daily_reset_hour: int = 5
+    theme: str = DEFAULT_THEME
 
     def __post_init__(self) -> None:
+        self.theme = theme_for(self.theme).key
         if self.close_action not in CLOSE_ACTIONS:
             self.close_action = "ask"
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from ..tasks.spec import TaskSpec
+from ..task_spec import TASK_GROUPS, TaskSpec
+from .ap import ApModule
 from .base import GameModule, RunContext
 from .dna import DnaModule
 from .nte import NteModule
+from .sp import SpModule
 from .ww import WwModule
 
 
@@ -28,6 +30,20 @@ class ModuleRegistry:
                     )
                 if spec.key in self._by_task:
                     raise ValueError(f"duplicate task key: {spec.key}")
+                if spec.group not in TASK_GROUPS:
+                    raise ValueError(
+                        f"task {spec.key} has unknown group {spec.group!r}; "
+                        f"expected one of {TASK_GROUPS}"
+                    )
+                if spec.weekly_day is not None:
+                    if not spec.weekly:
+                        raise ValueError(
+                            f"task {spec.key} sets weekly_day without weekly=True"
+                        )
+                    if not (0 <= int(spec.weekly_day) <= 6):
+                        raise ValueError(
+                            f"task {spec.key} has invalid weekly_day: {spec.weekly_day}"
+                        )
                 self._by_task[spec.key] = spec
                 specs.append(spec)
         self._specs = tuple(specs)
@@ -62,6 +78,32 @@ class ModuleRegistry:
             modules.extend(module.schedule_modules())
         return tuple(modules)
 
+    def plan_lane(self, game_key: str) -> str:
+        """计划固定行：客户端行 ``client`` 或云游戏行 ``cloud``；未知游戏回落客户端行。"""
+        try:
+            module = self._by_game[game_key]
+        except KeyError:
+            return "client"
+        return str(getattr(module, "plan_lane", "client") or "client")
+
+    def daily_entries(self) -> tuple[tuple[str, str], ...]:
+        """``(game key, 每日入口 task key)``，按模块注册顺序。"""
+        entries: list[tuple[str, str]] = []
+        for module in self.modules:
+            entry = module.daily_entry()
+            if entry:
+                entries.append((module.key, entry))
+        return tuple(entries)
+
+    def daily_task_keys(self) -> frozenset[str]:
+        keys: set[str] = set()
+        for module in self.modules:
+            keys.update(module.daily_task_keys())
+        return frozenset(keys)
+
+    def daily_game_keys(self) -> tuple[str, ...]:
+        return tuple(module.key for module in self.modules if module.daily_task_keys())
+
     def build_task(
         self,
         key: str,
@@ -89,4 +131,6 @@ class ModuleRegistry:
         return module.build_task(key, ctx)
 
 
-REGISTRY = ModuleRegistry((WwModule(), NteModule(), DnaModule()))
+REGISTRY = ModuleRegistry(
+    (WwModule(), NteModule(), DnaModule(), ApModule(), SpModule())
+)

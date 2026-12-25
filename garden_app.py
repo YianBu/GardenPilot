@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+from ctypes import wintypes
 import faulthandler
 import json
 import os
@@ -11,6 +12,7 @@ import threading
 import time
 import traceback
 import zipfile
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -67,7 +69,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -92,6 +93,7 @@ import cv2
 from garden_pilot.capture import WindowCapture, create_capture
 from garden_pilot.run_hud import HudRow, RunHud, hud_group_rows
 from garden_pilot.ui_common import (
+    GenericGamePage,
     HarvestCard,
     TaskBoard,
     WeeklyTasksPage,
@@ -100,9 +102,9 @@ from garden_pilot.ui_common import (
     repolish as _repolish,
 )
 from garden_pilot.ui_rail import RailGardenArt
-from garden_pilot.ww import save_settings as save_daily_settings
-from garden_pilot.ww.runtime import WwEngineController, launch_ww_engine
-from garden_pilot.ww.ui import WwPage
+from garden_pilot.ui_art import set_symbol
+from garden_pilot.ui_theme import apply_theme
+from garden_pilot.ui_progress import ProgressPanel, next_plan_hint
 from garden_pilot.config_backup import (
     export_config as export_config_backup,
     restore_config as restore_config_backup,
@@ -113,14 +115,13 @@ from garden_pilot.diagnostics import (
     export_report as export_diagnostics_report,
     format_report as format_diagnostics_report,
 )
-from garden_pilot.errors import StopRequested
 from garden_pilot.features import TemplateSet
 from garden_pilot.app_settings import (
     AppSettings,
     load_settings as load_app_settings,
     save_settings as save_app_settings,
 )
-from garden_pilot.games import WW, get_game
+from garden_pilot.games import get_game
 from garden_pilot.hotkeys import (
     ACTION_LABELS,
     ACTION_STOP,
@@ -131,7 +132,6 @@ from garden_pilot.hotkeys import (
     parse_hotkey,
     save_settings as save_hotkey_settings,
 )
-from garden_pilot.input import GameInput
 from garden_pilot.modules import REGISTRY
 from garden_pilot.notifications import (
     ServerChanSettings,
@@ -143,7 +143,7 @@ from garden_pilot.notifications import (
     validate_api_url as validate_serverchan_url,
 )
 from garden_pilot.paths import ASSETS_DIR, CONFIG_DIR, ICON_PATH, LOG_DIR, TEMPLATE_DIR
-from garden_pilot.ui_theme import BRAND, GAME_SIGNAL, game_signal, app_qss
+from garden_pilot.ui_theme import BRAND, game_signal, app_qss
 from garden_pilot.plans import (
     PLANS_PATH,
     OneOffPlan,
@@ -158,13 +158,22 @@ from garden_pilot.plans import (
     one_off_games_on,
     plan_from_windows_task,
     save_plans,
-    split_plan_lanes,
     strip_one_off_games,
     task_lane,
     unique_plan_name,
     upsert_one_off_plan,
     upsert_plan,
 )
+from garden_pilot.background_task import BackgroundTask
+from garden_pilot.orchestration import hud as orch_hud
+from garden_pilot.orchestration import plan as orch_plan
+from garden_pilot.orchestration import summary as orch_summary
+from garden_pilot.orchestration.executor import Worker, load_templates
+from garden_pilot.orchestration.lanes import ParallelLanes
+from garden_pilot.orchestration.sequence import AutoSequence
+from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
+from garden_pilot.orchestration.steps import StepExecutor, WorkerStepExecutor
+from garden_pilot.runtime_log import append_runtime_log as _append_runtime_log
 from garden_pilot.scheduler import (
     AUTOSTART_TASK_NAME,
     SchedulerError,
@@ -175,39 +184,32 @@ from garden_pilot.tasks import (
     DEFAULT_TASKS,
     SCHEDULE_MODULES,
     TASK_SPECS,
-    build_task,
     get_spec,
-    group_by_game,
-    group_task_keys,
-    notification_task_label,
     report_task_label,
     schedule_plan_name,
     task_names,
 )
 from garden_pilot.nte import gifts as gift_profiles
-from garden_pilot.nte.launcher import close_nte_session
-from garden_pilot.nte.runtime import NteLaunchWorker, launch_nte_thread
 from garden_pilot.nte.ui import (
     GiftEditorWidget,
     GiftNameWorker,
     GiftPriorityCard,
     GiftSlotDialog,
     NTE_DAILY_ORDER,
-    NTE_DAILY_STEPS,
     NTE_EXTRA_TASKS,
     NteDailyPage,
     NteGiftPanel,
-    NtePage,
     NteWeeklyPage,
 )
 from garden_pilot.dna.ui import (
     DnaDailyOptions,
     DnaDailyRunPage,
-    DnaPage,
     DnaTaskPage,
     DnaWeeklyPage,
 )
-from garden_pilot.runlock import AutoRunLock, SingleInstance
+from garden_pilot.runlock import AutoRunLock, MAIN_WINDOW_TITLE, SHOW_MAIN_WINDOW, SingleInstance
+from garden_pilot.results import task_result
+from garden_pilot.weekly import prune_weekly_markers, week_key
 from garden_pilot.run_reports import (
     DAILY_TASK_KEYS,
     REPORT_ROOT,
@@ -238,9 +240,12 @@ from garden_pilot.window import (
     find_game_window,
 )
 
-from run_garden import HCENTER_FEATURES, VCENTER_FEATURES
+from garden_pilot.ui_library import GameLibraryPage
 from garden_pilot.ui_logs import LOG_SOURCES, LogsPage
 from garden_pilot.ui_reports import ReportsPage
+from garden_pilot import evidence as evidence_mod
+from garden_pilot import test_center
+from garden_pilot.ui_test import TestPage
 from garden_pilot.ui_schedule import (
     ModuleChip,
     ModuleLink,
@@ -250,21 +255,7 @@ from garden_pilot.ui_schedule import (
 )
 from garden_pilot.ui_settings import HotkeyEdit, SettingsPage
 
-_RUNTIME_LOG_LOCK = threading.Lock()
 _CRASH_STREAM = None
-
-
-def _append_runtime_log(message: str) -> None:
-    """Append a diagnostic line that survives pythonw without a console."""
-    try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with _RUNTIME_LOG_LOCK:
-            with (LOG_DIR / "gardenpilot_runtime.log").open(
-                "a", encoding="utf-8"
-            ) as handle:
-                handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(message) + "\n")
-    except Exception:
-        pass
 
 
 def _unhandled_exception(exc_type, exc_value, exc_tb) -> None:
@@ -324,198 +315,6 @@ def _setup_runtime_logging() -> None:
 STYLE = app_qss()
 
 
-_TEMPLATE_CACHE: dict = {}
-_TEMPLATE_CACHE_LOCK = threading.Lock()
-
-
-def load_templates(game):
-    """Templates are optional per module; missing folders just skip them.
-
-    The TemplateSet is a static resource, so each (game, screen) is built once
-    per process and shared by later runs.
-    """
-    cache_key = (str(game.key), tuple(game.screen))
-    with _TEMPLATE_CACHE_LOCK:
-        if cache_key in _TEMPLATE_CACHE:
-            return _TEMPLATE_CACHE[cache_key]
-        if game.key == "wuthering":
-            templates = TemplateSet(
-                TEMPLATE_DIR,
-                screen=game.screen,
-                hcenter=HCENTER_FEATURES,
-                vcenter=VCENTER_FEATURES,
-            )
-        else:
-            folder = TEMPLATE_DIR / game.key
-            if not folder.is_dir():
-                templates = None
-            else:
-                try:
-                    templates = TemplateSet(folder, screen=game.screen)
-                except Exception:  # noqa: BLE001 - a broken template folder must not block OCR tasks
-                    templates = None
-        _TEMPLATE_CACHE[cache_key] = templates
-        return templates
-
-
-class Worker(QObject):
-    log = Signal(str)
-    status = Signal(str)
-    preview = Signal(object)
-    failed = Signal(str)
-    finished = Signal()
-
-    def __init__(self, task_keys, use_ocr: bool, foreground: bool) -> None:
-        super().__init__()
-        self.task_keys = list(task_keys)
-        self.use_ocr = use_ocr
-        self.foreground = foreground
-        self.runner = None
-        self.current_key = ""
-        self.stop_requested = False
-
-    def stop(self) -> None:
-        self.stop_requested = True
-        if self.runner is not None:
-            self.runner.stop_requested = True
-
-    @Slot()
-    def run(self) -> None:
-        captures = []
-        failures: list[str] = []
-        fatal_error = False
-        try:
-            specs = [get_spec(key) for key in self.task_keys]
-            need_ocr = self.use_ocr or any(spec.requires_ocr for spec in specs)
-            ocr = None
-            if need_ocr:
-                self.status.emit("初始化 OCR")
-                from garden_pilot.ocr import TextRecognizer
-
-                ocr = TextRecognizer()
-
-            for game_key, keys in group_by_game(self.task_keys):
-                if self.stop_requested:
-                    raise StopRequested()
-                module = REGISTRY.get(game_key)
-                if getattr(module, "owns_game_session", False):
-                    for key in keys:
-                        if self.stop_requested:
-                            raise StopRequested()
-                        spec = get_spec(key)
-                        runner = build_task(
-                            key,
-                            templates=None,
-                            capture=None,
-                            game_input=None,
-                            ocr=None,
-                            on_log=self.log.emit,
-                            on_status=self.status.emit,
-                            on_frame=self.preview.emit,
-                        )
-                        self.runner = runner
-                        self.current_key = key
-                        self.log.emit(f"开始任务：{spec.name}")
-                        try:
-                            runner.run()
-                        except StopRequested:
-                            raise
-                        except Exception as exc:  # noqa: BLE001 - keep the queue moving
-                            message = f"{spec.name}失败：{exc}"
-                            self.log.emit("错误：" + message)
-                            traceback.print_exc()
-                            failures.append(message)
-                        else:
-                            self.log.emit(f"任务结束：{spec.name}")
-                        finally:
-                            self.runner = None
-                    continue
-                game = get_game(game_key)
-                window = find_game_window(game)
-                if window is None:
-                    raise RuntimeError(f"没有找到{game.name}窗口，请先启动游戏")
-                if game_key in ("nte", "wuthering"):
-                    ensure_game_window_size(game, self.log.emit)
-                    window = find_game_window(game) or window
-                templates = load_templates(game)
-                capture, backend = create_capture(window, screen=game.screen)
-                captures.append(capture)
-                self.log.emit(f"{game.name}：截图方式 {backend}")
-                if game_key == "nte" and backend != "WGC":
-                    self.log.emit(
-                        "警告：异环客户端以管理员权限运行，当前抓图回退到桌面捕获；"
-                        "请以管理员身份重启 GardenPilot，否则自动登录和后台点击可能失效。"
-                    )
-                background_input = GameInput(
-                    window.hwnd,
-                    window.client_rect,
-                    use_foreground=False,
-                )
-                foreground_input = None
-                for key in keys:
-                    if self.stop_requested:
-                        raise StopRequested()
-                    spec = get_spec(key)
-                    task_foreground = bool(
-                        self.foreground
-                        or game.foreground_default
-                        or spec.requires_foreground
-                    )
-                    if task_foreground:
-                        if foreground_input is None:
-                            foreground_input = GameInput(
-                                window.hwnd,
-                                window.client_rect,
-                                use_foreground=True,
-                            )
-                        task_input = foreground_input
-                    else:
-                        task_input = background_input
-                    task_ocr = ocr if (self.use_ocr or spec.requires_ocr) else None
-                    runner = build_task(
-                        key,
-                        templates=templates,
-                        capture=capture,
-                        game_input=task_input,
-                        ocr=task_ocr,
-                        on_log=self.log.emit,
-                        on_status=self.status.emit,
-                        on_frame=self.preview.emit,
-                    )
-                    self.runner = runner
-                    self.current_key = key
-                    self.log.emit(f"开始任务：{spec.name}")
-                    try:
-                        runner.run()
-                    except StopRequested:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - keep the queue moving
-                        message = f"{spec.name}失败：{exc}"
-                        self.log.emit("错误：" + message)
-                        traceback.print_exc()
-                        failures.append(message)
-                    else:
-                        self.log.emit(f"任务结束：{spec.name}")
-                    finally:
-                        self.runner = None
-        except StopRequested:
-            self.log.emit("已停止")
-            self.status.emit("已停止")
-        except Exception as exc:  # noqa: BLE001 - surfaced in the UI
-            fatal_error = True
-            self.log.emit("错误：" + str(exc))
-            traceback.print_exc()
-            self.failed.emit(str(exc))
-        finally:
-            for capture in captures:
-                capture.close()
-            self.runner = None
-            self.current_key = ""
-            if failures and not self.stop_requested and not fatal_error:
-                self.failed.emit("；".join(failures))
-            self.finished.emit()
-
-
 class DiagnosticsWorker(QObject):
     finished = Signal(object)
 
@@ -534,70 +333,8 @@ class NotificationBridge(QObject):
     result = Signal(str, bool, str)
 
 
-class BackgroundTask(QObject):
-    """在后台线程执行阻塞操作；日志、结果与异常排队回到 GUI 线程再分发。"""
-
-    log = Signal(str)
-    result = Signal(object)
-    error = Signal(str)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._on_log = None
-        self._on_result = None
-        self._on_error = None
-        self._finished = False
-        self.log.connect(self._deliver_log, Qt.QueuedConnection)
-        self.result.connect(self._deliver_result, Qt.QueuedConnection)
-        self.error.connect(self._deliver_error, Qt.QueuedConnection)
-
-    def start(self, work, on_log=None, on_result=None, on_error=None) -> "BackgroundTask":
-        """Run ``work(log_cb)`` in a daemon thread and report back on the GUI thread."""
-        self._on_log = on_log
-        self._on_result = on_result
-        self._on_error = on_error
-
-        def runner() -> None:
-            try:
-                value = work(self.log.emit)
-            except Exception as exc:  # noqa: BLE001 - surfaced on the GUI thread
-                self.error.emit(str(exc))
-                return
-            self.result.emit(value)
-
-        threading.Thread(target=runner, name="garden-background", daemon=True).start()
-        return self
-
-    @Slot(str)
-    def _deliver_log(self, message: str) -> None:
-        if self._on_log is not None:
-            self._on_log(message)
-
-    @Slot(object)
-    def _deliver_result(self, value) -> None:
-        if self._finished:
-            return
-        self._finished = True
-        try:
-            if self._on_result is not None:
-                self._on_result(value)
-        finally:
-            self.deleteLater()
-
-    @Slot(str)
-    def _deliver_error(self, message: str) -> None:
-        if self._finished:
-            return
-        self._finished = True
-        try:
-            if self._on_error is not None:
-                self._on_error(message)
-        finally:
-            self.deleteLater()
-
-
 class AutoLaneCallbacks(QObject):
-    """Forward signals from one parallel-lane worker to the GUI thread."""
+    """Forward signals from one parallel-lane step executor to the GUI thread."""
 
     def __init__(self, window, lane_id: str) -> None:
         super().__init__(window)
@@ -605,164 +342,28 @@ class AutoLaneCallbacks(QObject):
         self._lane_id = lane_id
 
     @Slot(str)
-    def worker_log(self, message: str) -> None:
-        self._window._on_lane_worker_log(self._lane_id, message)
+    def step_log(self, message: str) -> None:
+        self._window._on_lane_step_log(self._lane_id, message)
 
     @Slot(str)
-    def worker_status(self, message: str) -> None:
-        self._window._on_lane_worker_status(self._lane_id, message)
+    def step_status(self, message: str) -> None:
+        self._window._on_lane_step_status(self._lane_id, message)
 
     @Slot(object)
-    def worker_preview(self, frame) -> None:
-        self._window._on_lane_worker_preview(self._lane_id, frame)
+    def step_preview(self, frame) -> None:
+        self._window._on_lane_step_preview(self._lane_id, frame)
 
     @Slot(str)
-    def worker_failed(self, message: str) -> None:
-        self._window._on_lane_worker_failed(self._lane_id, message)
+    def step_failed(self, message: str) -> None:
+        self._window._on_lane_step_failed(self._lane_id, message)
 
     @Slot()
-    def worker_finished(self) -> None:
-        self._window._on_lane_worker_finished(self._lane_id)
+    def step_finished(self) -> None:
+        self._window._on_lane_step_finished(self._lane_id)
 
-    @Slot(str)
-    def ww_log(self, message: str) -> None:
-        self._window._on_lane_ww_log(self._lane_id, message)
-
-    @Slot(bool)
-    def ww_finished(self, ok: bool) -> None:
-        self._window._on_lane_ww_finished(self._lane_id, ok)
-
-    @Slot(str)
-    def launch_log(self, message: str) -> None:
-        self._window._on_lane_launch_log(self._lane_id, message)
-
-    @Slot(bool)
-    def launch_finished(self, ok: bool) -> None:
-        self._window._on_lane_launch_finished(self._lane_id, ok)
-
-
-class AutoLaneState:
-    """Mutable state for one lane inside a parallel plan run."""
-
-    def __init__(
-        self,
-        lane_id: str,
-        label: str,
-        task_keys: list[str],
-        groups: list[tuple[str, list[str]]],
-    ) -> None:
-        self.lane_id = lane_id
-        self.label = label
-        self.task_keys = list(task_keys)
-        self.groups = list(groups)
-        self.current_kind = ""
-        self.current_keys: list[str] = []
-        self.active_label = ""
-        self.active_game = ""
-        self.active_kind = ""  # worker_starting/worker/nte_launch/ww_starting/ww_engine
-        self.thread = None
-        self.worker = None
-        self.callbacks: AutoLaneCallbacks | None = None
-        self.target = None
-        self.recorder: RunReportRecorder | None = None
-        self.run_exit_game = False
-        self.summaries: list[dict] = []
-        self.error = ""
-        self.failed = False
-        self.step_failed = False
-        self.step_error = ""
-        self.last_status = ""
-        self.stopping = False
-        self.done = False
-        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
-
-
-class ParallelAutoRun:
-    """Coordinator state for one cloud + client parallel plan."""
-
-    def __init__(
-        self,
-        plan_name: str,
-        marker: str,
-        auto_keys: list[str],
-        lanes: list[AutoLaneState],
-    ) -> None:
-        self.plan_name = plan_name
-        self.marker = marker
-        self.auto_keys = list(auto_keys)
-        self.lanes = {lane.lane_id: lane for lane in lanes}
-        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
-        self.started_dt = datetime.now()
-        self.aborted = False
-        self.finished = False
-        self.finalized = False
-
-
-def _notification_failure_flow(error: str, fallback: str = "") -> str:
-    """Extract the failed flow from a worker error message."""
-    text = str(error or "").strip()
-    if not text:
-        return fallback
-    for marker in ("失败：", "未完成："):
-        if marker in text:
-            text = text.rsplit(marker, 1)[1]
-            break
-    for separator in ("，", "；", "。", "\n"):
-        text = text.split(separator, 1)[0]
-    for suffix in ("任务未完成", "未完成", "运行超时", "失败"):
-        if text.endswith(suffix):
-            text = text[: -len(suffix)]
-            break
-    text = text.strip()
-    if not text or "引擎返回" in text:
-        return fallback
-    return text
-
-
-def _notification_failure_flows(error: str, fallback: str = "") -> str:
-    """Extract all failed flows from one or more ``；``-joined messages."""
-    flows: list[str] = []
-    for part in str(error or "").replace(";", "；").split("；"):
-        flow = _notification_failure_flow(part, "")
-        if flow and flow not in flows:
-            flows.append(flow)
-    return "、".join(flows) or fallback
-
-
-def _task_result_entry(item: dict) -> dict | None:
-    """Per-plan-step result used by notification task lines."""
-    tasks = item.get("tasks")
-    name = ""
-    if isinstance(tasks, (list, tuple)):
-        name = "、".join(str(part) for part in tasks if part)
-    elif tasks:
-        name = str(tasks)
-    if not name.strip():
-        name = str(item.get("module") or item.get("label") or "").strip()
-    name = name.strip()
-    if not name:
-        return None
-    return {
-        "name": name,
-        "outcome": str(item.get("outcome") or "").strip(),
-        "flow": str(item.get("flow") or "").strip(),
-        "error": str(item.get("error") or "").strip(),
-    }
-
-
-def _signal_dot_icon(color: str, diameter: int = 8) -> QIcon:
-    """Antialiased round game signal dot for the rail navigation."""
-    scale = 2
-    pixmap = QPixmap(diameter * scale, diameter * scale)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    pixmap.setDevicePixelRatio(scale)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(color))
-    painter.drawEllipse(0.0, 0.0, float(diameter), float(diameter))
-    painter.end()
-    return QIcon(pixmap)
+    @Slot(object)
+    def step_closed(self, executor) -> None:
+        self._window._on_lane_step_closed(self._lane_id, executor)
 
 
 def _emblem_pixmap(size: int = 30) -> QPixmap:
@@ -796,7 +397,9 @@ def _emblem_pixmap(size: int = 30) -> QPixmap:
 class GardenWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("GardenPilot · 二游自动化小助手")
+        self.sequence = AutoSequence(self)
+        self.lanes = ParallelLanes(self)
+        self.setWindowTitle(MAIN_WINDOW_TITLE)
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
@@ -809,10 +412,13 @@ class GardenWindow(QMainWindow):
         else:
             self.resize(1240, 760)
         self.setMinimumSize(QSize(1180, 720))
-        icon_path = ICON_PATH
+        icon_path = ICON_PATH.with_suffix(".ico")
+        if not icon_path.exists():
+            icon_path = ICON_PATH
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.app_settings = load_app_settings()
+        apply_theme(self.app_settings.theme)
         self.serverchan_settings = load_serverchan_settings()
         self._notification_bridge = NotificationBridge(self)
         self._notification_bridge.result.connect(self._on_notification_result)
@@ -840,20 +446,23 @@ class GardenWindow(QMainWindow):
         self._wake_sync_running = False
         self._wake_sync_dirty = False
         self._wake_sync_timer: QTimer | None = None
-        self.thread: QThread | None = None
-        self.worker: Worker | None = None
-        self._active_worker_target = None
-        self.ww_engine_controller = WwEngineController(self)
+        # 统一执行器：单次运行 / 自动序列 / 启动器链共用一个当前步骤
+        self._step: StepExecutor | None = None
+        self._active_step_target = None
+        # 测试页：单项测试线程、当前测试声明与取证帧源。
+        self._test_spec = None
+        self._test_worker = None
+        self._test_thread: QThread | None = None
+        self._test_evidence_source = None
+        self._test_finalizing = False
+        self._active_engine_keys: list[str] = []
         self.diagnostics_thread: QThread | None = None
         self.diagnostics_worker: DiagnosticsWorker | None = None
         self._diagnostics_results: list[CheckResult] = []
         self.active_ww_engine_status_label = None
-        self.nte_launch_thread: QThread | None = None
-        self.nte_launch_worker: NteLaunchWorker | None = None
-        self._nte_launch_target = None
         self._nte_launch_keys: list[str] = []
-        self.active_ww_engine_log: QPlainTextEdit | None = None
         self.boards: dict[str, TaskBoard] = {}
+        self.game_pages: dict[str, QWidget] = {}
         self.run_board: TaskBoard | None = None
         self.scheduler = TaskScheduler()
         self.schedule_rows: list[Plan] = []
@@ -870,6 +479,7 @@ class GardenWindow(QMainWindow):
         self._auto_lock = AutoRunLock()
         self._auto_plans: list[tuple[str, list[str]]] = []
         self._active_auto_step: tuple[str, list[str]] | None = None
+        self._active_auto_label: str | None = None
         self._auto_sequence_active = False
         self._active_auto_game = ""
         self._auto_advance_pending = False
@@ -921,11 +531,33 @@ class GardenWindow(QMainWindow):
 
     @property
     def ww_engine_worker(self):
-        return self.ww_engine_controller.worker
+        step = self._step
+        return getattr(step, "worker", None) if getattr(step, "kind", "") == "engine" else None
 
     @property
     def ww_engine_thread(self):
-        return self.ww_engine_controller.thread
+        step = self._step
+        return getattr(step, "thread", None) if getattr(step, "kind", "") == "engine" else None
+
+    @property
+    def worker(self):
+        step = self._step
+        return getattr(step, "worker", None) if getattr(step, "kind", "") == "worker" else None
+
+    @property
+    def thread(self):
+        step = self._step
+        return getattr(step, "thread", None) if getattr(step, "kind", "") == "worker" else None
+
+    @property
+    def nte_launch_worker(self):
+        step = self._step
+        return getattr(step, "worker", None) if getattr(step, "kind", "") == "launcher" else None
+
+    @property
+    def nte_launch_thread(self):
+        step = self._step
+        return getattr(step, "thread", None) if getattr(step, "kind", "") == "launcher" else None
 
     # ------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
@@ -938,40 +570,43 @@ class GardenWindow(QMainWindow):
 
         rail = QFrame()
         rail.setObjectName("rail")
-        rail.setFixedWidth(212)
+        rail.setFixedWidth(198)
         rail_outer = QVBoxLayout(rail)
         rail_outer.setContentsMargins(0, 0, 0, 0)
         rail_outer.setSpacing(0)
         rail_top = QWidget()
         rail_top.setObjectName("railTop")
         rail_layout = QVBoxLayout(rail_top)
-        rail_layout.setContentsMargins(16, 20, 16, 0)
+        rail_layout.setContentsMargins(16, 32, 16, 0)
         rail_layout.setSpacing(6)
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(9)
         emblem = QLabel()
         emblem.setObjectName("brandEmblem")
-        emblem.setFixedSize(30, 30)
-        emblem.setPixmap(_emblem_pixmap(30))
+        emblem.setFixedSize(34, 34)
+        emblem.setPixmap(_emblem_pixmap(34))
         brand_row.addWidget(emblem)
-        brand_text = QVBoxLayout()
-        brand_text.setSpacing(0)
         brand = QLabel("GardenPilot")
         brand.setObjectName("brand")
-        brand_text.addWidget(brand)
-        brand_sub = QLabel("二游自动化小助手")
-        brand_sub.setObjectName("brandSub")
-        brand_text.addWidget(brand_sub)
-        brand_row.addLayout(brand_text, 1)
+        brand_row.addWidget(brand, 1)
         rail_layout.addLayout(brand_row)
-        rail_layout.addSpacing(22)
+        rail_layout.addSpacing(34)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons = []
+        self.nav_entries = [
+            ("schedule", "计划任务"),
+            ("library", "游戏库"),
+            ("reports", "运行报告"),
+            ("logs", "日志"),
+            ("test", "测试页"),
+            ("settings", "设置"),
+        ]
+        self._nav_buttons_by_key = {}
         self.game_modules = {module.key: module for module in REGISTRY.modules}
-        self.page_entries = [("schedule", "计划任务")]
+        self.page_entries = [("schedule", "计划任务"), ("library", "游戏库"), ("test", "测试页")]
         self.page_entries.extend(
             (module.key, module.profile.name) for module in REGISTRY.modules
         )
@@ -982,18 +617,27 @@ class GardenWindow(QMainWindow):
         self._page_index = {
             key: index for index, (key, _label) in enumerate(self.page_entries)
         }
-        for index, (key, text) in enumerate(self.page_entries):
+        symbols = {"schedule": "calendar", "library": "grid", "reports": "report",
+                   "logs": "log", "test": "test", "settings": "settings"}
+        for index, (key, text) in enumerate(self.nav_entries):
+            if key == "test":
+                rail_layout.addSpacing(10)
+                rule = QFrame()
+                rule.setFixedHeight(1)
+                rule.setObjectName("paperRule")
+                rail_layout.addWidget(rule)
+                rail_layout.addSpacing(10)
             button = QPushButton(text)
+            set_symbol(button, symbols[key])
+            button.setFixedHeight(44)
             button.setObjectName("nav")
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
-            if key in GAME_SIGNAL:
-                button.setIcon(_signal_dot_icon(game_signal(key)))
-                button.setIconSize(QSize(8, 8))
             self.nav_group.addButton(button, index)
             rail_layout.addWidget(button)
             self.nav_buttons.append(button)
-        self.nav_group.idClicked.connect(self.show_page)
+            self._nav_buttons_by_key[key] = button
+        self.nav_group.idClicked.connect(self._on_nav_clicked)
 
         rail_layout.addStretch(1)
         # 底部装饰铺满整个侧栏宽度并贴底，和纸色侧栏连成一体。
@@ -1004,39 +648,67 @@ class GardenWindow(QMainWindow):
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(26, 22, 26, 20)
-        content_layout.setSpacing(14)
+        content_layout.setContentsMargins(32, 24, 32, 28)
+        content_layout.setSpacing(18)
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        self.page_title = QLabel("鸣潮")
+        self.page_title = QLabel("游戏库")
         self.page_title.setObjectName("pageTitle")
-        self.page_subtitle = QLabel(WW.subtitle)
+        self.page_subtitle = QLabel("选择游戏进入每日任务、周常任务与模块设置。")
         self.page_subtitle.setObjectName("pageSub")
+        self.page_subtitle.setWordWrap(True)
+        self.page_subtitle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.page_subtitle.hide()
         titles.addWidget(self.page_title)
         titles.addWidget(self.page_subtitle)
+        self.header_titles = titles
+        self.header_row = header
         header.addLayout(titles)
-        header.addStretch(1)
+        self.page_meta = QLabel()
+        self.page_meta.setObjectName("pageMeta")
+        header.addSpacing(12)
+        header.addWidget(self.page_meta)
+        header.addStretch(0)
+        self.back_to_library = QPushButton("← 游戏库")
+        self.back_to_library.setObjectName("ghost")
+        self.back_to_library.setToolTip("返回游戏库，选择其他游戏。")
+        self.back_to_library.clicked.connect(lambda: self._show_nav("游戏库"))
+        self.back_to_library.hide()
+        header.addWidget(self.back_to_library)
         self.window_label = QLabel("游戏窗口：检测中…")
-        self.window_label.setObjectName("hint")
+        self.window_label.setObjectName("paperHint")
         header.addWidget(self.window_label)
-        refresh = QPushButton("刷新窗口")
-        refresh.setObjectName("ghost")
+        refresh = QPushButton()
+        set_symbol(refresh, "refresh")
+        refresh.setObjectName("paperLink")
+        refresh.setAccessibleName("刷新窗口")
+        refresh.setToolTip("刷新窗口")
+        refresh.setFixedWidth(36)
         refresh.clicked.connect(self.refresh_window_label)
         header.addWidget(refresh)
+        self.new_plan_button = QPushButton("新建计划")
+        set_symbol(self.new_plan_button, "plus", color="#FFFFFF")
+        self.new_plan_button.setObjectName("start")
+        self.new_plan_button.setFixedHeight(41)
+        self.new_plan_button.clicked.connect(self.create_schedule)
+        header.addWidget(self.new_plan_button)
         content_layout.addLayout(header)
 
         self.pages = QStackedWidget()
         for key in self.page_keys:
-            if key == "schedule":
+            if key == "library":
+                page = self._build_library_page()
+            elif key == "schedule":
                 page = self._build_schedule_page()
-            elif key == "wuthering":
-                page = self._build_ww_page()
-            elif key == "nte":
-                page = self._build_nte_page()
-            elif key == "dna":
-                page = self._build_dna_page()
+            elif key == "test":
+                page = self._build_test_page()
+            elif key in self.game_modules:
+                # A tall game tab must not force every other page to grow.
+                page = QScrollArea()
+                page.setWidgetResizable(True)
+                page.setWidget(self._build_game_page(key))
             elif key == "reports":
                 # 首次切到运行报告页时再构造，避免启动时读历史与建树。
                 self._reports_placeholder = QWidget()
@@ -1049,164 +721,170 @@ class GardenWindow(QMainWindow):
             else:
                 page = QWidget()
             self.pages.addWidget(page)
-        start_key = "schedule" if "schedule" in self.page_keys else self.page_keys[0]
-        start_index = self._page_index.get(start_key, 0)
+        start_index = self._page_index.get("schedule", 0)
         self.pages.setCurrentIndex(start_index)
-        self.nav_buttons[start_index].setChecked(True)
         content_layout.addWidget(self.pages, 1)
         shell.addWidget(content, 1)
 
-    def _build_ww_page(self) -> QWidget:
-        page = WwPage()
-        page.daily.run_requested.connect(lambda: self.start_ww_daily())
-        page.daily.stop_requested.connect(self.stop_ww_engine)
-        page.weekly.run_requested.connect(self.start)
-        page.weekly.stop_requested.connect(self.stop)
-        page.weekly.snapshot_requested.connect(self.snapshot)
-        self.ww_page = page
-        self.boards["wuthering"] = page.weekly
+    def _build_library_page(self) -> QWidget:
+        games = [
+            (
+                module.key,
+                module.profile.name,
+                module.profile.subtitle,
+                module.daily_entry() or "",
+                module.profile.library_summary,
+            )
+            for module in REGISTRY.modules
+        ]
+        page = GameLibraryPage(games)
+        page.game_selected.connect(self._show_game_page)
+        self.library_page = page
         return page
 
-    def _build_nte_page(self) -> QWidget:
-        page = NtePage()
-        page.run_requested.connect(self.start)
-        page.stop_requested.connect(self.stop)
-        page.snapshot_requested.connect(self.snapshot)
-        self.nte_page = page
-        self.boards["nte"] = page.weekly
+    def _build_game_page(self, key: str) -> QWidget:
+        """Ask the game module for its page; fall back to the generic grouped page."""
+        module = self.game_modules[key]
+        page = module.build_page(self)
+        if page is None:
+            page = GenericGamePage(module)
+            page.run_requested.connect(self.start)
+            page.stop_requested.connect(self.stop)
+            page.snapshot_requested.connect(self.snapshot)
+        self.game_pages[key] = page
+        self.boards[key] = module.primary_board(page)
         return page
 
-    def _build_dna_page(self) -> QWidget:
-        page = DnaPage()
-        page.run_requested.connect(self.start)
-        page.stop_requested.connect(self.stop)
-        page.snapshot_requested.connect(self.snapshot)
-        self.dna_page = page
-        self.boards["dna"] = page.daily
-        return page
+    @property
+    def ww_page(self):
+        return self.game_pages.get("wuthering")
 
-    def _dna_board_for_keys(self, keys):
-        dna_page = getattr(self, "dna_page", None)
-        panels = dna_page.panels if dna_page is not None else None
-        if not panels:
-            return self.boards.get("dna")
-        return panels[1] if "dna_mijin" in keys else panels[0]
+    @property
+    def nte_page(self):
+        return self.game_pages.get("nte")
+
+    @property
+    def dna_page(self):
+        return self.game_pages.get("dna")
 
     def _build_schedule_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(16)
+        self.harvest_card = HarvestCard()
+        self.harvest_card.game_clicked.connect(self._show_game_page)
+        layout.addWidget(self.harvest_card)
 
-        bar = QHBoxLayout()
-        self.new_plan_button = QPushButton("+ 新建计划")
-        self.new_plan_button.setObjectName("start")
-        self.new_plan_button.clicked.connect(self.create_schedule)
-        bar.addWidget(self.new_plan_button)
-        refresh = QPushButton("刷新")
-        refresh.setObjectName("ghost")
-        refresh.clicked.connect(self.refresh_schedules)
-        bar.addWidget(refresh)
-        self.stop_all_button = QPushButton("全部停止")
-        self.stop_all_button.setObjectName("stop")
-        self.stop_all_button.setMinimumHeight(32)
-        self.stop_all_button.setToolTip("停止所有正在运行的任务和计划队列")
-        self.stop_all_button.setEnabled(False)
-        self.stop_all_button.clicked.connect(self.stop_all)
-        bar.addWidget(self.stop_all_button)
-        # 仅在读取计划失败时显示错误，正常状态不占位。
-        self.schedule_hint = QLabel("")
+        self.schedule_hint = QLabel()
         self.schedule_hint.setObjectName("hint")
         self.schedule_hint.setWordWrap(True)
         self.schedule_hint.hide()
-        bar.addWidget(self.schedule_hint)
-        bar.addStretch(1)
-        layout.addLayout(bar)
+        layout.addWidget(self.schedule_hint)
 
-        self.harvest_card = HarvestCard()
-        layout.addWidget(self.harvest_card)
+        columns = QHBoxLayout()
+        columns.setSpacing(22)
+        layout.addLayout(columns, 1)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        for column, stretch in ((left, 2), (right, 1)):
+            column.setSpacing(12)
+            columns.addLayout(column, stretch)
 
+        def heading(column, text):
+            row = QHBoxLayout()
+            title = QLabel(text)
+            title.setFixedHeight(36)
+            title.setObjectName("scheduleSection")
+            row.addWidget(title)
+            column.addLayout(row)
+            return row
+
+        bar = heading(left, "每日计划")
+        self.plan_count = QLabel()
+        self.plan_count.setObjectName("paperHint")
+        bar.addWidget(self.plan_count)
+        bar.addStretch()
+        self.stop_all_button = QPushButton("全部停止")
+        self.stop_all_button.setObjectName("planStop")
+        self.stop_all_button.setToolTip("停止所有正在运行的任务和计划队列")
+        self.stop_all_button.setEnabled(False)
+        self.stop_all_button.hide()
+        self.stop_all_button.clicked.connect(self.stop_all)
+        bar.addWidget(self.stop_all_button)
+        refresh = QPushButton("刷新计划")
+        set_symbol(refresh, "refresh")
+        refresh.setObjectName("paperLink")
+        refresh.clicked.connect(self.refresh_schedules)
+        bar.addWidget(refresh)
+
+        panel = QFrame()
+        panel.setObjectName("paperPanel")
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(8, 5, 8, 5)
         self.schedule_scroll = QScrollArea()
         self.schedule_scroll.setWidgetResizable(True)
         self.schedule_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.schedule_cards_host = QWidget()
         self.schedule_cards_layout = QVBoxLayout(self.schedule_cards_host)
-        self.schedule_cards_layout.setContentsMargins(0, 0, 6, 0)
-        self.schedule_cards_layout.setSpacing(10)
+        self.schedule_cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.schedule_cards_layout.setSpacing(0)
         self.schedule_scroll.setWidget(self.schedule_cards_host)
         self._schedule_cards: list[ScheduleCard] = []
         self._selected_schedule_id = ""
-        layout.addWidget(self.schedule_scroll, 1)
+        box.addWidget(self.schedule_scroll)
+        left.addWidget(panel, 1)
 
-        one_off_group = QGroupBox("一次性计划")
-        one_off_box = QVBoxLayout(one_off_group)
-        one_off_box.setContentsMargins(14, 6, 14, 10)
-        one_off_box.setSpacing(6)
-        one_off_head = QHBoxLayout()
-        one_off_head.setSpacing(8)
-        self.one_off_hint = QLabel(
-            "到点执行该游戏每日任务；当天主计划会跳过它。"
-        )
-        self.one_off_hint.setObjectName("hint")
-        self.one_off_hint.setWordWrap(True)
-        one_off_head.addWidget(self.one_off_hint, 1)
-        self.new_one_off_button = QPushButton("+ 新建")
-        self.new_one_off_button.setObjectName("ghost")
-        self.new_one_off_button.setFixedHeight(26)
-        self.new_one_off_button.setStyleSheet(
-            "QPushButton { padding: 2px 10px; font-size: 12px; }"
-        )
+        self.one_off_panel = once = QFrame()
+        once.setObjectName("paperPanel")
+        once.setFixedHeight(112)
+        box = QVBoxLayout(once)
+        box.setContentsMargins(20, 11, 20, 12)
+        box.setSpacing(6)
+        row = QHBoxLayout()
+        calendar = QLabel()
+        set_symbol(calendar, "calendar", 18)
+        row.addWidget(calendar)
+        title = QLabel("一次性计划")
+        title.setObjectName("planTitle")
+        row.addWidget(title)
+        row.addStretch()
+        self.new_one_off_button = QPushButton("新建")
+        set_symbol(self.new_one_off_button, "plus")
+        self.new_one_off_button.setObjectName("paperLink")
         self.new_one_off_button.clicked.connect(self.create_one_off)
-        one_off_head.addWidget(self.new_one_off_button, 0, Qt.AlignTop)
-        one_off_box.addLayout(one_off_head)
+        row.addWidget(self.new_one_off_button)
+        box.addLayout(row)
+        self.one_off_hint = QLabel("暂无一次性计划。添加后，当天的常规计划将跳过对应游戏。")
+        self.one_off_hint.setObjectName("paperHint")
+        self.one_off_hint.setWordWrap(True)
+        box.addWidget(self.one_off_hint, 1)
         self.one_off_scroll = QScrollArea()
         self.one_off_scroll.setWidgetResizable(True)
         self.one_off_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.one_off_scroll.setMaximumHeight(110)
         self.one_off_host = QWidget()
         self.one_off_rows_layout = QVBoxLayout(self.one_off_host)
         self.one_off_rows_layout.setContentsMargins(0, 0, 6, 0)
         self.one_off_rows_layout.setSpacing(5)
         self.one_off_scroll.setWidget(self.one_off_host)
-        one_off_box.addWidget(self.one_off_scroll)
-        one_off_group.setMaximumHeight(220)
-        self._one_off_rows: list[QWidget] = []
+        self.one_off_scroll.hide()
+        box.addWidget(self.one_off_scroll, 1)
+        left.addWidget(once)
 
-        progress = QGroupBox("运行进度")
-        progress_layout = QVBoxLayout(progress)
-        progress_layout.setContentsMargins(14, 6, 14, 10)
-        progress_layout.setSpacing(6)
-        status_row = QHBoxLayout()
-        self.schedule_status = QLabel("当前步骤：空闲")
-        self.schedule_status.setObjectName("status")
-        status_row.addWidget(self.schedule_status)
-        status_row.addStretch(1)
-        clear_log = QPushButton("清空日志")
-        clear_log.setObjectName("ghost")
-        clear_log.setFixedHeight(26)
-        clear_log.setStyleSheet("QPushButton { padding: 2px 10px; font-size: 12px; }")
-        status_row.addWidget(clear_log)
-        progress_layout.addLayout(status_row)
-        self.schedule_log = QPlainTextEdit()
-        self.schedule_log.setObjectName("log")
-        self.schedule_log.setReadOnly(True)
-        self.schedule_log.setMaximumBlockCount(800)
-        self.schedule_log.setMinimumHeight(80)
-        self.schedule_log.setMaximumHeight(110)
-        # 运行进度内置自动滚动，不提供配置项。
-        self.schedule_log._auto_scroll = True
-        self.schedule_log.setPlaceholderText(
-            "任务开始后，这里会显示计划模块、登录等待、当前步骤和关闭进度。"
+        bar = heading(right, "运行进度")
+        bar.addStretch()
+        self.progress_panel = ProgressPanel()
+        self.schedule_status = self.progress_panel.status
+        self.schedule_log = self.progress_panel.log
+        self.progress_panel.clear_button.clicked.connect(self._clear_schedule_log)
+        self.log_toggle = QPushButton("查看日志  →")
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.setObjectName("paperLink")
+        self.log_toggle.toggled.connect(self.progress_panel.show_log)
+        self.log_toggle.toggled.connect(
+            lambda checked: self.log_toggle.setText("返回进度" if checked else "查看日志  →")
         )
-        clear_log.clicked.connect(self._clear_schedule_log)
-        progress_layout.addWidget(self.schedule_log)
-        progress.setMaximumHeight(220)
-
-        bottom = QHBoxLayout()
-        bottom.setSpacing(12)
-        bottom.addWidget(one_off_group, 2)
-        bottom.addWidget(progress, 3)
-        layout.addLayout(bottom, 0)
+        bar.addWidget(self.log_toggle)
+        right.addWidget(self.progress_panel, 1)
         try:
             history = LOG_DIR / "schedule_progress.log"
             if history.is_file():
@@ -1224,6 +902,7 @@ class GardenWindow(QMainWindow):
             self.hotkey_settings, self.app_settings, self.serverchan_settings
         )
         page.apply_requested.connect(self._apply_hotkey_settings_from_ui)
+        page.theme_requested.connect(self._change_theme)
         page.recording_changed.connect(self._on_hotkey_recording)
         page.serverchan_test_requested.connect(self._test_serverchan)
         page.diagnostics_requested.connect(self.run_diagnostics)
@@ -1234,25 +913,70 @@ class GardenWindow(QMainWindow):
         self.settings_page = page
         return page
 
+    def _change_theme(self, key: str) -> None:
+        panel = self.settings_page.theme_panel
+        updated = replace(self.app_settings, theme=key)
+        if updated.theme != self.app_settings.theme:
+            try:
+                save_app_settings(updated)
+            except OSError as exc:
+                panel.set_current(self.app_settings.theme, error=f"保存主题失败：{exc}")
+                return
+            self.app_settings = updated
+            apply_theme(updated.theme)
+            if self._run_hud is not None:
+                self._run_hud._apply_palette()
+        panel.set_current(updated.theme)
+
     # --------------------------------------------------------------- helpers
+    def _on_nav_clicked(self, button_id: int) -> None:
+        if 0 <= button_id < len(self.nav_entries):
+            index = self._page_index.get(self.nav_entries[button_id][0])
+            if index is not None:
+                self.show_page(index)
+
+    def _check_nav_for_page(self, key: str) -> None:
+        """Check the rail item that owns *key*; game pages belong to the library."""
+        nav_key = "library" if key in self.game_modules else key
+        button = self._nav_buttons_by_key.get(nav_key)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
+
     def show_page(self, index: int) -> None:
         if not (0 <= index < len(self.page_keys)):
             return
         key = self.page_keys[index]
         self.pages.setCurrentIndex(index)
-        self.nav_buttons[index].setChecked(True)
+        self._check_nav_for_page(key)
+        self.new_plan_button.setVisible(key == "schedule")
+        self.page_meta.setVisible(key in ("schedule", "library"))
+        compact = key in ("schedule", "library")
+        self.header_row.setStretchFactor(self.header_titles, 0 if compact else 1)
+        self.page_subtitle.setVisible(not compact)
+        back = getattr(self, "back_to_library", None)
+        if back is not None:
+            back.setVisible(key in self.game_modules)
         if key in self.game_modules:
             module = self.game_modules[key]
             self._last_game_key = key
             self.page_title.setText(module.profile.name)
             self.page_subtitle.setText(module.profile.subtitle or "自动化任务。")
             return
-        if key == "schedule":
+        if key == "library":
+            self.page_title.setText("游戏库")
+            self.page_subtitle.setText("选择游戏进入每日任务、周常任务与模块设置。")
+            self._refresh_harvest()
+        elif key == "schedule":
             self.page_title.setText("计划任务")
             self.page_subtitle.setText(
                 "把任务挂到启动时间下面，按卡片顺序执行。"
             )
             self.refresh_schedules()
+        elif key == "test":
+            self.page_title.setText("测试页")
+            self.page_subtitle.setText(
+                "只跑单个模块的测试入口；涉及体力/精力/行程/活力的项目默认不消耗资源。"
+            )
         elif key == "reports":
             self.page_title.setText("运行报告")
             self.page_subtitle.setText("按天查看每次运行的结果、截图时间线、卡住判断和日志末尾。")
@@ -1263,21 +987,192 @@ class GardenWindow(QMainWindow):
         elif key == "settings":
             self.page_title.setText("设置")
             self.page_subtitle.setText(
-                "按功能分为快捷键、后台与启动、通知、运行维护四个分段。"
+                "管理快捷键、后台与启动、通知、运行维护和界面主题。"
             )
 
-    def _nav_index(self, label: str) -> int:
-        for index, button in enumerate(self.nav_buttons):
-            if button.text().strip() == label:
-                return index
-        return -1
+    def _show_game_page(self, key: str) -> None:
+        if key not in self.game_modules:
+            return
+        index = self._page_index.get(key)
+        if index is not None:
+            self.show_page(index)
+
+    def _nav_key(self, label: str) -> str:
+        """Resolve a rail label or game name to its page key."""
+        text = str(label or "").strip()
+        for key, nav_label in self.nav_entries:
+            if nav_label == text:
+                return key
+        for key, module in self.game_modules.items():
+            if module.profile.name == text:
+                return key
+        return ""
 
     def _show_nav(self, label: str) -> None:
-        index = self._nav_index(label)
-        if index < 0:
+        key = self._nav_key(label)
+        index = self._page_index.get(key) if key else None
+        if index is not None:
+            self.show_page(index)
+
+    def _build_test_page(self):
+        page = TestPage(test_center.specs_by_game())
+        page.test_requested.connect(self.start_test)
+        page.stop_requested.connect(self.stop_test)
+        self.test_page = page
+        return page
+
+    def start_test(self, test_key: str) -> None:
+        """测试页：单项测试（不写周常/计划标记、不触发通知）。"""
+        page = getattr(self, "test_page", None)
+        if self._any_run_active() or self._step is not None or self._parallel_run is not None:
+            self.append_log("当前已有任务、计划或测试正在运行，请等待结束或先停止。", page)
             return
-        self.nav_buttons[index].setChecked(True)
-        self.show_page(index)
+        if getattr(self, "_test_finalizing", False):
+            self.append_log("上一项测试的报告仍在保存，请稍候再运行。", page)
+            return
+        try:
+            spec = test_center.get_test_spec(str(test_key))
+        except KeyError:
+            self.append_log(f"未知测试项：{test_key}", page)
+            return
+        self._test_spec = spec
+        self._begin_test_report(spec)
+        worker = test_center.TestRunWorker(spec)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        self._test_worker = worker
+        self._test_thread = thread
+        thread.started.connect(worker.run)
+        worker.log.connect(self._on_test_log)
+        worker.status.connect(self._on_test_status)
+        worker.preview.connect(self._on_test_preview)
+        worker.finished.connect(self._on_test_finished, Qt.QueuedConnection)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_test_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        if page is not None:
+            page.set_running(spec.key)
+        for button in self.nav_buttons:
+            button.setEnabled(False)
+        self.append_log(f"开始测试：{spec.name}（{spec.resource or '常规'}）", page)
+        _append_runtime_log(f"test start key={spec.key} game={spec.game}")
+        self._refresh_run_indicators()
+        thread.start()
+
+    def stop_test(self) -> None:
+        worker = self._test_worker
+        page = getattr(self, "test_page", None)
+        if worker is None:
+            return
+        self.append_log("正在停止测试…", page)
+        if page is not None:
+            page.set_status("正在停止…")
+        try:
+            worker.stop()
+        except Exception:
+            pass
+
+    def _begin_test_report(self, spec) -> None:
+        old = self.report_recorder
+        if old is not None:
+            BackgroundTask(self).start(lambda _log: old.finish("stopped"))
+        label = f"测试：{spec.name}"
+        recorder = RunReportRecorder(label, [], [spec.game], kind="test")
+        recorder.start()
+        page = getattr(self, "test_page", None)
+        self._test_evidence_source = None
+        if spec.record_clips and (page is None or page.record_clips_checked()):
+            try:
+                source = evidence_mod.WindowFrameSource(spec.game)
+                evidence = evidence_mod.EvidenceRecorder(
+                    recorder.folder / "evidence",
+                    label=label,
+                    game_key=spec.game,
+                    frame_source=source,
+                )
+                recorder.attach_evidence(evidence)
+                evidence.start()
+                self._test_evidence_source = source
+            except Exception as exc:  # noqa: BLE001 - 取证失败不能挡住测试
+                self.append_log(f"取证录制未启用：{exc}", page)
+        self.report_recorder = recorder
+        self._run_failed = False
+        self._last_run_error = ""
+
+    @Slot(str)
+    def _on_test_log(self, message: str) -> None:
+        page = getattr(self, "test_page", None)
+        self.append_log(message, page)
+        if self.report_recorder is not None:
+            self.report_recorder.log(message)
+
+    @Slot(str)
+    def _on_test_status(self, message: str) -> None:
+        page = getattr(self, "test_page", None)
+        if page is not None:
+            page.set_status(message)
+        if self.report_recorder is not None:
+            self.report_recorder.stage(message)
+
+    @Slot(object)
+    def _on_test_preview(self, frame) -> None:
+        if self.report_recorder is not None:
+            self.report_recorder.frame(frame)
+        page = getattr(self, "test_page", None)
+        if page is not None:
+            page.show_frame(frame)
+
+    @Slot(dict)
+    def _on_test_finished(self, outcome: dict) -> None:
+        page = getattr(self, "test_page", None)
+        spec = self._test_spec
+        row = dict(outcome.get("row") or {})
+        stopped = bool(outcome.get("stopped")) or outcome.get("outcome") == "stopped"
+        ok = bool(outcome.get("ok")) and not stopped
+        error = str(outcome.get("error") or "")
+        recorder = self.report_recorder
+        self.report_recorder = None
+        if recorder is not None:
+            if row:
+                recorder.results = [row]
+            if stopped:
+                recorder.add_issue("已停止", "用户停止")
+            elif not ok:
+                recorder.add_issue("运行失败", error or "测试未通过")
+        if page is not None:
+            page.apply_result(spec.key if spec is not None else str(outcome.get("spec") or ""), outcome)
+        outcome_label = "已停止" if stopped else ("已完成" if ok else "失败")
+        self.append_log(f"测试结束：{getattr(spec, 'name', '测试')} · {outcome_label}", page)
+        _append_runtime_log(
+            f"test finished key={getattr(spec, 'key', '')} ok={ok} stopped={stopped}"
+        )
+
+        def done(summary) -> None:
+            self._test_finalizing = False
+            if page is not None and summary is not None:
+                report_path = str(summary.get("report_path") or "")
+                if report_path:
+                    page.status_label.setToolTip(report_path)
+                self.append_log(f"测试报告已保存：{report_path or '（无）'}", page)
+
+        outcome_name = "stopped" if stopped else ("success" if ok else "failed")
+        self._test_finalizing = recorder is not None
+        self._finish_report_recorder(recorder, outcome_name, error, on_done=done)
+
+    @Slot()
+    def _on_test_thread_finished(self) -> None:
+        self._test_worker = None
+        self._test_thread = None
+        self._test_spec = None
+        # 取证帧源由 EvidenceRecorder.stop() 在采样线程退出后关闭，这里只清引用。
+        self._test_evidence_source = None
+        for button in self.nav_buttons:
+            button.setEnabled(True)
+        page = getattr(self, "test_page", None)
+        if page is not None:
+            page.set_running(None)
+        self._refresh_run_indicators()
 
     # ----------------------------------------------------------- run reports
     def _ensure_reports_page(self):
@@ -1325,14 +1220,49 @@ class GardenWindow(QMainWindow):
 
         BackgroundTask(self).start(work, on_result=done)
 
+    def _attach_report_evidence(self, recorder, game_keys) -> None:
+        """给运行报告挂上事件取证（低帧率环形缓冲，只在出错/警告/停止时落盘）。"""
+        game_key = next((str(key) for key in game_keys if key), "")
+        if not game_key:
+            return
+        try:
+            source = evidence_mod.WindowFrameSource(game_key)
+            evidence = evidence_mod.EvidenceRecorder(
+                recorder.folder / "evidence",
+                label=recorder.label,
+                game_key=game_key,
+                frame_source=source,
+            )
+            recorder.attach_evidence(evidence)
+            evidence.start()
+        except Exception as exc:  # noqa: BLE001 - 取证失败不能挡住运行
+            self.append_log(f"取证录制未启用：{exc}")
+
     def _begin_report(self, label: str, task_keys, game_keys) -> None:
         old = self.report_recorder
         if old is not None:
             BackgroundTask(self).start(lambda _log: old.finish("stopped"))
         self.report_recorder = RunReportRecorder(label, list(task_keys), list(game_keys))
         self.report_recorder.start()
+        self._attach_report_evidence(self.report_recorder, game_keys)
         self._run_failed = False
         self._last_run_error = ""
+
+    def _unstarted_report(self, keys, message, *, scheduled=False):
+        games = list(dict.fromkeys(get_spec(key).game for key in keys))
+        recorder = RunReportRecorder(report_task_label(keys) or task_names(keys), keys, games)
+        recorder.start(capture=False)
+        recorder.add_issue("未启动", message)
+        for key in keys:
+            recorder.results.append(task_result(key, "unstarted", message, attempts=0))
+            if scheduled:
+                REGISTRY.get(get_spec(key).game).defer_blocked(key, week_key(), launch_failed=True)
+        return recorder
+
+    def _report_start_failure(self, keys, message):
+        auto = self._auto_sequence_active
+        self.report_recorder = self._unstarted_report(keys, message, scheduled=auto)
+        self._finish_report("failed", message, blocking=True)
 
     def _finish_report_recorder(
         self,
@@ -1347,38 +1277,7 @@ class GardenWindow(QMainWindow):
             if on_done is not None:
                 on_done(None)
             return
-        summary = {
-            "label": recorder.label,
-            "outcome": outcome,
-            "issues": recorder.issue_count,
-            "frames": recorder.frame_count,
-            "seconds": recorder.duration_seconds,
-            "started_at": recorder.started.strftime("%Y-%m-%d %H:%M:%S"),
-            "tasks": [notification_task_label(recorder.task_keys) or recorder.label],
-            "error": str(error or ""),
-            "report_path": "",
-        }
-        game_names: list[str] = []
-        for game_key in recorder.game_keys:
-            try:
-                game_name = get_game(str(game_key)).name
-            except Exception:
-                continue
-            if game_name and game_name not in game_names:
-                game_names.append(game_name)
-        module_label = notification_task_label(recorder.task_keys) or recorder.label
-        summary["game"] = "、".join(game_names)
-        summary["module"] = module_label
-        if outcome == "failed":
-            summary["flow"] = _notification_failure_flows(summary["error"], module_label)
-        summary["task_results"] = [
-            {
-                "name": module_label,
-                "outcome": outcome,
-                "flow": str(summary.get("flow") or ""),
-                "error": str(summary.get("error") or "").strip(),
-            }
-        ]
+        summary = orch_summary.recorder_summary(recorder, outcome, error)
         reset_hour = int(getattr(self.app_settings, "daily_reset_hour", 5))
         is_daily = outcome == "success" and bool(
             set(str(key) for key in recorder.task_keys) & DAILY_TASK_KEYS
@@ -1521,12 +1420,8 @@ class GardenWindow(QMainWindow):
 
     def _refresh_task_statuses(self) -> None:
         boards = list(self.boards.values())
-        nte_page = getattr(self, "nte_page", None)
-        if nte_page is not None:
-            boards.extend(nte_page.panels)
-        dna_page = getattr(self, "dna_page", None)
-        if dna_page is not None:
-            boards.extend(dna_page.panels)
+        for page in self.game_pages.values():
+            boards.extend(getattr(page, "panels", None) or [])
         seen: set[int] = set()
         for board in boards:
             if board is None or id(board) in seen:
@@ -1539,16 +1434,10 @@ class GardenWindow(QMainWindow):
     def _current_board(self) -> TaskBoard | None:
         if self.run_board is not None:
             return self.run_board
-        if self._last_game_key == "nte":
-            nte_page = getattr(self, "nte_page", None)
-            return (
-                nte_page.current_board if nte_page is not None else None
-            ) or self.boards.get("nte")
-        if self._last_game_key == "dna":
-            dna_page = getattr(self, "dna_page", None)
-            return (
-                dna_page.current_board if dna_page is not None else None
-            ) or self.boards.get("dna")
+        page = self.game_pages.get(self._last_game_key)
+        current = getattr(page, "current_board", None)
+        if current is not None:
+            return current or self.boards.get(self._last_game_key)
         return self.boards.get(self._last_game_key)
 
     # --------------------------------------------------------------- hotkeys
@@ -1568,12 +1457,14 @@ class GardenWindow(QMainWindow):
         show_action.triggered.connect(self.show_main_window)
         menu.addAction(show_action)
         menu.addSeparator()
-        daily_action = QAction("运行鸣潮每日", menu)
-        daily_action.triggered.connect(self._tray_run_ww_daily)
-        menu.addAction(daily_action)
-        nte_action = QAction("运行异环每日", menu)
-        nte_action.triggered.connect(self._tray_run_nte)
-        menu.addAction(nte_action)
+        for module in REGISTRY.modules:
+            if not getattr(module, "tray_enabled", False):
+                continue
+            action = QAction(f"运行{module.daily_label()}", menu)
+            action.triggered.connect(
+                lambda _checked=False, target=module: self._tray_run_module_daily(target)
+            )
+            menu.addAction(action)
         stop_action = QAction("停止当前任务", menu)
         stop_action.triggered.connect(self._tray_stop)
         menu.addAction(stop_action)
@@ -1605,37 +1496,29 @@ class GardenWindow(QMainWindow):
                 pass
         self._show_nav("运行报告")
 
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt API
+        if (message and bytes(event_type) == b"windows_generic_MSG"
+                and wintypes.MSG.from_address(int(message)).message == SHOW_MAIN_WINDOW):
+            self.show_main_window()
+            return True, 1
+        return False, 0  # 其他原生消息由 Qt 正常处理。
+
     def show_main_window(self) -> None:
-        self.showNormal()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
         self.raise_()
         self.activateWindow()
 
-    def _tray_run_ww_daily(self) -> None:
+    def _tray_run_module_daily(self, module) -> None:
         if self.is_busy():
             self.append_log("托盘：已有任务在运行。")
             return
-        self.show_main_window()
-        self._show_nav("鸣潮")
-        self.ww_page.show_tab(0)
-        self.start_ww_daily()
-
-    def _tray_run_nte(self) -> None:
-        if self.is_busy():
-            self.append_log("托盘：已有任务在运行。")
-            return
-        nte_page = getattr(self, "nte_page", None)
-        panels = nte_page.panels if nte_page is not None else None
-        if not panels:
-            return
-        panel = panels[0]
-        keys = panel.selected_keys()
-        if not keys:
-            self.append_log("托盘：异环每日没有选中模块。")
-            return
-        self.show_main_window()
-        self._show_nav("异环")
-        nte_page.show_tab(0)
-        self.start(panel, keys=keys)
+        try:
+            module.start_daily(self)
+        except Exception as exc:  # noqa: BLE001 - tray action must never crash
+            self.append_log(f"托盘：启动{module.daily_label()}失败：{exc}")
 
     def _tray_stop(self) -> None:
         self.stop()
@@ -1653,8 +1536,7 @@ class GardenWindow(QMainWindow):
         QTimer.singleShot(1200, self._sync_schedule_bootstrap)
         if self.app_settings.autostart_enabled:
             def check_logon(_log):
-                if not self.scheduler.has_task(AUTOSTART_TASK_NAME):
-                    self.scheduler.create_logon_task()
+                self.scheduler.ensure_logon_task()
                 return True
 
             def logon_failed(message: str) -> None:
@@ -1717,7 +1599,8 @@ class GardenWindow(QMainWindow):
         today_text = datetime.now().date().isoformat()
         entries = self._wake_entries(plans, one_offs, today_text)
         enabled = bool(self.app_settings.background_schedule)
-        signature = (enabled, tuple(entries))
+        wake_to_run = bool(getattr(self.app_settings, "wake_for_plans", True))
+        signature = (enabled, wake_to_run, tuple(entries))
         if signature == self._wake_signature:
             return
         need_legacy = not self._legacy_tasks_checked
@@ -1731,7 +1614,9 @@ class GardenWindow(QMainWindow):
         )
 
         def work(_log):
-            synced = self.scheduler.sync_wake_task(entries, enabled=enabled)
+            synced = self.scheduler.sync_wake_task(
+                entries, enabled=enabled, wake_to_run=wake_to_run
+            )
             if not synced:
                 raise SchedulerError("计划唤醒任务未能更新")
             cleaned: list[str] = []
@@ -1757,8 +1642,9 @@ class GardenWindow(QMainWindow):
                     + "、".join(cleaned)
                 )
             if entries and enabled:
+                wake_note = "（到点自动唤醒睡眠/休眠）" if wake_to_run else ""
                 self._append_schedule_log(
-                    "计划唤醒已同步：" + "、".join(dict.fromkeys(synced_times))
+                    "计划唤醒已同步" + wake_note + "：" + "、".join(dict.fromkeys(synced_times))
                 )
             if self._wake_sync_dirty:
                 self._wake_sync_dirty = False
@@ -1789,14 +1675,14 @@ class GardenWindow(QMainWindow):
             on_error=lambda message: self.append_log(f"{fail_label}：{message}"),
         )
 
-    def _plan_marker_path(self, keys) -> Path:
+    def _plan_marker_path(self, keys, *, started_at="") -> Path:
         if isinstance(keys, (list, tuple, set)):
             raw = "_".join(str(key) for key in keys if key)
         else:
             raw = str(keys or "")
         token = raw
         token = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in token)[:140]
-        now = datetime.now()
+        now = datetime.fromisoformat(started_at) if started_at else datetime.now()
         reset_hour = max(0, min(23, int(getattr(self.app_settings, "daily_reset_hour", 5))))
         logical = now - timedelta(days=1) if now.hour < reset_hour else now
         return LOG_DIR / f"plan_{logical.strftime('%Y%m%d')}_{token}.done"
@@ -1827,7 +1713,8 @@ class GardenWindow(QMainWindow):
             markers.append(key_token)
         for marker in markers:
             try:
-                path = self._plan_marker_path(marker)
+                started = self._auto_started_at if self._auto_sequence_active else ""
+                path = self._plan_marker_path(marker, started_at=started)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
             except Exception:
@@ -1842,6 +1729,10 @@ class GardenWindow(QMainWindow):
                         path.unlink(missing_ok=True)
                 except OSError:
                     continue
+        except Exception:
+            pass
+        try:
+            prune_weekly_markers()
         except Exception:
             pass
 
@@ -1924,6 +1815,7 @@ class GardenWindow(QMainWindow):
         else:
             signature = (
                 bool(self.app_settings.background_schedule),
+                bool(getattr(self.app_settings, "wake_for_plans", True)),
                 tuple(
                     self._wake_entries(plans, one_offs, now.date().isoformat())
                 ),
@@ -1961,16 +1853,20 @@ class GardenWindow(QMainWindow):
 
     def _pump_schedule_queue(self) -> None:
         """Start queued due plans one at a time after the current run ends."""
-        if not self.app_settings.background_schedule or not self._schedule_queue:
+        if not self.app_settings.background_schedule:
             return
         if (
             self._background_run_active
             or self._auto_sequence_active
             or self._parallel_run is not None
-            or self.worker is not None
-            or self.ww_engine_worker is not None
-            or self.nte_launch_worker is not None
+            or self._step is not None
         ):
+            return
+        if not self._schedule_queue:
+            pending = orch_plan.pending_group()
+            if pending:
+                keys = pending[0][1]
+                self._start_background_plan(keys, "延后执行 " + task_names(keys))
             return
         try:
             current = {plan.id: plan for plan in load_plans()}
@@ -2073,12 +1969,13 @@ class GardenWindow(QMainWindow):
     def _apply_background_settings_from_ui(self, values: dict, source: str) -> None:
         # 通知开关属于「通知」分段，这里保留已保存的值，不顺手改动。
         ok, message = self._apply_app_settings(
-            AppSettings(
+            replace(
+                self.app_settings,
                 close_action=str(values.get("close_action", "ask")),
                 autostart_enabled=bool(values.get("autostart_enabled", False)),
                 background_schedule=bool(values.get("background_schedule", True)),
+                wake_for_plans=bool(values.get("wake_for_plans", True)),
                 catch_up_minutes=int(values.get("catch_up_minutes", 10)),
-                notify_on_finish=bool(self.app_settings.notify_on_finish),
                 daily_reset_hour=int(values.get("daily_reset_hour", 5)),
             )
         )
@@ -2106,14 +2003,8 @@ class GardenWindow(QMainWindow):
             return
         self.serverchan_settings = serverchan_settings
         # 托盘通知属于 AppSettings，只更新 notify_on_finish，不动后台与启动字段。
-        current = self.app_settings
-        updated = AppSettings(
-            close_action=current.close_action,
-            autostart_enabled=current.autostart_enabled,
-            background_schedule=current.background_schedule,
-            catch_up_minutes=current.catch_up_minutes,
-            notify_on_finish=bool(values.get("notify_on_finish", True)),
-            daily_reset_hour=current.daily_reset_hour,
+        updated = replace(
+            self.app_settings, notify_on_finish=bool(values.get("notify_on_finish", True))
         )
         try:
             save_app_settings(updated)
@@ -2409,8 +2300,9 @@ class GardenWindow(QMainWindow):
         return self._any_run_active()
 
     def _hotkey_log(self, message: str) -> None:
-        if self.ww_engine_worker is not None and self.active_ww_engine_log is not None:
-            self._append_ww_engine_log(message, self.active_ww_engine_log)
+        step = self._step
+        if step is not None and getattr(step, "kind", "") == "engine":
+            step.write_notice(message)
             return
         self.append_log(message, self.run_board)
 
@@ -2427,9 +2319,10 @@ class GardenWindow(QMainWindow):
         ):
             self.stop_all()
             return
-        if self.ww_engine_worker is not None:
-            self.stop_ww_engine()
-        if self.worker is not None or self.nte_launch_worker is not None:
+        if getattr(self, "_test_thread", None) is not None:
+            self.stop_test()
+            return
+        if self._step is not None:
             self.stop(self.run_board)
 
     def _hotkey_toggle(self) -> None:
@@ -2438,34 +2331,17 @@ class GardenWindow(QMainWindow):
             return
         page = self.pages.currentIndex()
         key = self.page_keys[page] if 0 <= page < len(self.page_keys) else ""
+        if key == "test":
+            self.append_log("快捷键：测试页请在页面中点击具体测试项的「运行测试」。")
+            return
         if key not in self.game_modules:
             key = self._last_game_key
             if key in self._page_index:
                 self.show_page(self._page_index[key])
-        if key == "wuthering":
-            if self.ww_page.current_index() == 0:
-                self._append_ww_engine_log("快捷键：启动鸣潮每日流程", self.ww_page.daily.log_view)
-                self.start_ww_daily()
-            else:
-                self._hotkey_start_board(self.boards.get("wuthering"))
-            return
-        if key == "nte":
-            nte_page = self.nte_page
-            index = nte_page.current_index()
-            panels = nte_page.panels
-            if 0 <= index < len(panels):
-                panel = panels[index]
-                if index == 2 and not self._gift_ready(panel):
-                    return
-                self._hotkey_start_board(panel)
-            elif index == 3:
-                panel = nte_page.current_board or panels[0]
-                if panel is panels[2] and not self._gift_ready(panel):
-                    return
-                self._hotkey_start_board(panel)
-            return
-        if key == "dna":
-            self._hotkey_start_board(self._current_board())
+        module = self.game_modules.get(key)
+        page_widget = self.game_pages.get(key)
+        if module is not None and page_widget is not None:
+            module.start_hotkey(self, page_widget)
             return
         board = self.boards.get(key)
         if board is not None:
@@ -2492,8 +2368,8 @@ class GardenWindow(QMainWindow):
             return
         module = self.game_modules.get(getattr(target, "game_key", ""))
         if (
-            getattr(target, "game_key", "") != "nte"
-            and not getattr(module, "owns_game_session", False)
+            not getattr(module, "owns_game_session", False)
+            and not getattr(module, "launchable_without_window", False)
         ):
             game = get_game(target.game_key)
             if find_game_window(game) is None:
@@ -2512,9 +2388,11 @@ class GardenWindow(QMainWindow):
             width, height = window.client_rect()
             parts.append(f"{game.name} {width}x{height}")
         if parts:
-            self.window_label.setText("游戏窗口：" + " · ".join(parts))
+            self.window_label.setText(parts[0] if len(parts) == 1 else f"已检测到 {len(parts)} 个游戏窗口")
+            self.window_label.setToolTip("\n".join(parts))
         else:
-            self.window_label.setText("游戏窗口：未运行")
+            self.window_label.setText("未检测到游戏窗口")
+            self.window_label.setToolTip("")
 
     def _write_auto_log(self, message: str) -> None:
         if not self.auto_mode:
@@ -2560,11 +2438,9 @@ class GardenWindow(QMainWindow):
             target.append_log(message)
         if hasattr(self, "logs_page"):
             game_key = getattr(target, "game_key", "") if target is not None else ""
-            source = {
-                "wuthering": "鸣潮",
-                "nte": "异环",
-                "dna": "二重螺旋",
-            }.get(game_key, "任务")
+            module = self.game_modules.get(game_key) if game_key else None
+            profile = getattr(module, "profile", None)
+            source = str(getattr(profile, "name", "") or "任务")
             known = {value for _label, value in LOG_SOURCES}
             if source not in known:
                 source = "任务"
@@ -2658,16 +2534,13 @@ class GardenWindow(QMainWindow):
             return
         if target is None:
             target = self.boards.get(get_spec(keys[0]).game)
-        if any(get_spec(key).game == "dna" for key in keys):
-            from garden_pilot.dna.tasks import set_close_on_finish
-
-            set_close_on_finish(
-                bool(self._auto_sequence_active or self._background_run_active)
-            )
+        auto_run = bool(self._auto_sequence_active or self._background_run_active)
         missing = []
         missing_keys = []
+        precheck_keys = []
         for game_key in dict.fromkeys(get_spec(key).game for key in keys):
             module = REGISTRY.get(game_key)
+            module.prepare_run(keys, auto=auto_run)
             if getattr(module, "owns_game_session", False):
                 continue
             game = get_game(game_key)
@@ -2676,13 +2549,22 @@ class GardenWindow(QMainWindow):
                 missing.append(game.name)
                 missing_keys.append(game_key)
                 continue
-            if game_key in ("nte", "wuthering"):
+            if (
+                allow_launch
+                and self._step is None
+                and getattr(module, "launch_checks_existing_window", False)
+            ):
+                precheck_keys.append(game_key)
+            if getattr(module, "keeps_window_size", False):
                 ensure_game_window_size(game, lambda message, t=target: self.append_log(message, t))
+        launch_keys = [*missing_keys, *precheck_keys]
+        if launch_keys and allow_launch and self._step is None:
+            for game_key in launch_keys:
+                if self._start_launch_step(target, keys, game_key):
+                    return
         if missing:
-            if allow_launch and "nte" in missing_keys and self.nte_launch_worker is None:
-                self._start_nte_launch(target, keys)
-                return
             message = f"没有找到{'、'.join(missing)}窗口，请先启动游戏并进入大世界"
+            self._report_start_failure(keys, message)
             if self.auto_mode:
                 self.append_log("自动模式：" + message, target)
                 if self._auto_sequence_active:
@@ -2697,31 +2579,31 @@ class GardenWindow(QMainWindow):
                 QMessageBox.warning(self, "GardenPilot", message)
             return
         exit_check = getattr(target, "exit_after_check", None)
-        self._run_exit_game = bool(exit_check is not None and exit_check.isChecked())
+        self._run_exit_game = bool(
+            exit_check is not None and exit_check.isChecked()
+            and not (auto_run and orch_plan.continues_same_game(keys, self._auto_plans))
+        )
         self._last_schedule_status = ""
         self.run_board = target
         use_ocr = bool(target.ocr_check.isChecked()) if target is not None else True
         foreground = bool(target.foreground_check.isChecked()) if target is not None else False
         game_keys = list(dict.fromkeys(get_spec(key).game for key in keys))
-        run_label = report_task_label(keys) or task_names(keys)
-        self._begin_report(run_label, keys, game_keys)
-        thread = QThread(self)
-        worker = Worker(keys, use_ocr, foreground)
-        self.thread = thread
-        self.worker = worker
-        self._active_worker_target = target
-        self._launch_worker(
-            thread,
-            worker,
-            connections=(
-                (worker.log, self._on_worker_log),
-                (worker.status, self._on_worker_status),
-                (worker.preview, self._on_worker_preview),
-                (worker.failed, self._on_worker_failed),
-                (worker.finished, self._on_worker_finished),
-            ),
-            on_thread_finished=lambda th=thread: self._clear_worker_thread(th),
-        )
+        recorded_keys = orch_plan.report_keys(keys, self.auto_keys if auto_run else (), target)
+        run_label = report_task_label(recorded_keys) or task_names(keys)
+        self._begin_report(run_label, recorded_keys, game_keys)
+        executor = WorkerStepExecutor(self, keys, use_ocr, foreground)
+        executor.scheduled = auto_run
+        executor.following_client = auto_run and orch_plan.has_following_client(keys, self._auto_plans)
+        self.report_recorder.results = getattr(executor, "results", [])
+        self._step = executor
+        self._active_step_target = target
+        executor.log.connect(self._on_worker_log)
+        executor.status.connect(self._on_worker_status)
+        executor.preview.connect(self._on_worker_preview)
+        executor.failed.connect(self._on_worker_failed)
+        executor.finished.connect(self._on_worker_finished)
+        executor.closed.connect(self._on_step_closed)
+        executor.start()
         if target is not None:
             target.set_running(True)
             self.set_status("运行中", target)
@@ -2733,58 +2615,67 @@ class GardenWindow(QMainWindow):
         self._refresh_run_indicators()
         _append_runtime_log(f"worker start keys={keys} game={getattr(target, 'game_key', '?')}")
 
-    def _start_nte_launch(self, target, keys) -> None:
-        if self._parallel_run is not None or self.nte_launch_worker is not None:
-            return
-        self.append_log("未找到异环窗口，正在启动游戏…", target)
-        if not is_admin():
-            self.append_log("提示：自动启动异环需要管理员权限，请以管理员身份运行 GardenPilot。", target)
+    # --------------------------------------------------- unified step runners
+    def _start_launch_step(self, target, keys, game_key: str) -> bool:
+        """Ask the game module for its launcher executor and start the pre-step."""
+        if self._step is not None:
+            return False
+        try:
+            module = REGISTRY.get(game_key)
+            executor = module.launch_executor(self, keys)
+        except Exception:  # noqa: BLE001 - fall back to the missing-window warning
+            return False
+        if executor is None:
+            return False
+        self._step = executor
+        self._active_step_target = target
+        self._nte_launch_keys = list(keys)
+        for notice in executor.launch_notices:
+            self.append_log(notice, target)
         if target is not None:
             target.set_running(True)
-            target.set_status("正在启动异环…")
+            target.set_status(executor.start_status or "正在启动…")
         for button in self.nav_buttons:
             button.setEnabled(False)
-
-        def bind(thread: QThread, worker: NteLaunchWorker) -> None:
-            self.nte_launch_thread = thread
-            self.nte_launch_worker = worker
-            self._nte_launch_target = target
-            self._nte_launch_keys = list(keys)
-            self._refresh_run_indicators()
-
-        launch_nte_thread(
-            self,
-            log_targets=(self._on_nte_launch_log,),
-            finished_targets=(self._on_nte_launch_finished_queued,),
-            thread_finished=self._clear_nte_launch_thread,
-            bind=bind,
-        )
-
-    def _clear_nte_launch_thread(self) -> None:
-        self.nte_launch_thread = None
-        self.nte_launch_worker = None
-        self._nte_launch_target = None
-        self._nte_launch_keys = []
+        executor.log.connect(self._on_launch_step_log)
+        executor.finished.connect(self._on_launch_step_finished)
+        executor.closed.connect(self._on_step_closed)
+        executor.start()
+        self._refresh_run_indicators()
+        return True
 
     @Slot(str)
-    def _on_nte_launch_log(self, message: str) -> None:
-        self.append_log(message, self._nte_launch_target)
-        if not message.startswith("正在等待异环启动器"):
+    def _on_launch_step_log(self, message: str) -> None:
+        executor = self._step
+        target = self._active_step_target
+        self.append_log(message, target)
+        if executor is None or not executor.is_chatter(message):
             self._append_schedule_log(message)
 
-    @Slot(bool)
-    def _on_nte_launch_finished_queued(self, ok: bool) -> None:
-        self._on_nte_launch_finished(ok, self._nte_launch_target, self._nte_launch_keys)
-
-    def _on_nte_launch_finished(self, ok: bool, target, keys) -> None:
-        cancelled = self.nte_launch_worker is not None and self.nte_launch_worker.stop_event.is_set()
+    @Slot()
+    def _on_launch_step_finished(self) -> None:
+        executor = self._step
+        if executor is None:
+            return
+        target = self._active_step_target
+        keys = list(executor.task_keys)
+        game_key = executor.game_key
+        try:
+            game_name = get_game(game_key).name
+        except KeyError:
+            game_name = game_key
+        cancelled = bool(executor.cancelled or executor.stop_requested)
+        ok = bool(executor.ok) and not cancelled
         if not ok and not cancelled:
-            self._auto_error = "异环启动失败。"
+            self._auto_error = f"{game_name}启动失败。"
             self._auto_run_failed = True
-        _append_runtime_log(f"nte launch finished ok={ok} cancelled={cancelled} keys={keys}")
+            self._report_start_failure(keys, self._auto_error)
+        _append_runtime_log(
+            f"launch finished game={game_key} ok={ok} cancelled={cancelled} keys={keys}"
+        )
         self._append_schedule_log(
-            "异环启动完成，开始执行任务。" if ok else
-            ("异环启动已停止。" if cancelled else "异环启动失败。")
+            f"{game_name}启动完成，开始执行任务。" if ok else
+            (f"{game_name}启动已停止。" if cancelled else f"{game_name}启动失败。")
         )
         if target is not None:
             target.set_running(False)
@@ -2794,6 +2685,12 @@ class GardenWindow(QMainWindow):
         if ok:
             if target is not None:
                 target.set_status("启动完成")
+            if self._auto_sequence_active:
+                keys = orch_plan.current_actions(keys, self._auto_started_at)
+                if not keys:
+                    self._append_schedule_log("启动期间任务过期或关闭，跳过执行。")
+                    self._auto_plan_step_finished()
+                    return
             self.start(target, keys=keys, allow_launch=False, internal=True)
         elif cancelled:
             if target is not None:
@@ -2808,50 +2705,66 @@ class GardenWindow(QMainWindow):
             if target is not None:
                 target.set_status("启动失败")
             if self.auto_mode and self._auto_sequence_active:
-                self.append_log("自动模式：未能启动异环，跳过本项。", target)
+                self.append_log(f"自动模式：未能启动{game_name}，跳过本项。", target)
                 self._auto_plan_step_finished()
                 return
             if self.auto_mode:
                 self._release_auto_lock()
-                self.append_log("自动模式：未能启动异环", target)
+                self.append_log(f"自动模式：未能启动{game_name}", target)
                 if self.auto_exit:
                     QTimer.singleShot(600, self._request_quit)
             else:
-                QMessageBox.warning(self, "GardenPilot", "未能自动启动异环，请手动打开游戏后重试。")
+                QMessageBox.warning(
+                    self,
+                    "GardenPilot",
+                    f"未能自动启动{game_name}，请手动打开游戏后重试。",
+                )
+
+    @Slot(object)
+    def _on_step_closed(self, executor) -> None:
+        if self._step is not executor:
+            return
+        self._step = None
+        self._active_step_target = None
+        self._nte_launch_keys = []
+        self._refresh_run_indicators()
+
+    def _cancel_pending(self) -> None:
+        for module in REGISTRY.modules:
+            try:
+                module.cancel_pending()
+            except OSError as exc:
+                self.append_log(f"撤销{module.profile.name}待办失败：{exc}")
 
     def stop(self, board: TaskBoard | None = None) -> None:
+        self._cancel_pending()
         self._run_hud_stop_requested = True
+        if getattr(self, "_test_thread", None) is not None:
+            self.stop_test()
+            return
         if self._parallel_run is not None:
             self._abort_parallel_run()
             return
-        if (
-            self._auto_sequence_active
-            and self.worker is None
-            and self.ww_engine_worker is None
-            and self.nte_launch_worker is None
-        ):
+        if self._auto_sequence_active and self._step is None:
             self._abort_auto_sequence()
-        if self.nte_launch_worker is not None:
-            target = board or self.run_board
-            if target is not None:
-                target.stop_button.setEnabled(False)
-                target.set_status("正在停止…")
-            self.nte_launch_worker.stop()
-        if self.worker is not None:
-            target = board or self.run_board
-            if target is not None:
-                target.stop_button.setEnabled(False)
-                target.set_status("正在停止…")
-            self.worker.stop()
+        step = self._step
+        if step is not None:
+            target = board or self.run_board or self._active_step_target
+            if target is None:
+                target = self.boards.get(getattr(step, "game_key", ""))
+            try:
+                step.mark_stopping(target)
+            except Exception:  # noqa: BLE001 - stop must never fail
+                pass
+            step.stop()
 
     def _any_run_active(self) -> bool:
         return bool(
-            self.worker is not None
-            or self.ww_engine_worker is not None
-            or self.nte_launch_worker is not None
+            self._step is not None
             or self._parallel_run is not None
             or self._auto_sequence_active
             or self._background_run_active
+            or getattr(self, "_test_thread", None) is not None
         )
 
     def _refresh_run_indicators(self) -> None:
@@ -2860,6 +2773,7 @@ class GardenWindow(QMainWindow):
         button = getattr(self, "stop_all_button", None)
         if button is not None and button.isEnabled() != active:
             button.setEnabled(active)
+            button.setVisible(active)
         marker = self._background_marker if self._background_run_active else ""
         for card in getattr(self, "_schedule_cards", []):
             try:
@@ -2867,6 +2781,46 @@ class GardenWindow(QMainWindow):
             except Exception:
                 pass
         self._sync_run_hud()
+        if hasattr(self, "progress_panel"):
+            self._update_progress_panel(active)
+            running = self._running_daily_keys() if active else set()
+            if running != getattr(self, "_harvest_running", set()):
+                self._refresh_harvest()
+
+    def _running_daily_keys(self) -> set[str]:
+        keys = set(getattr(self._step, "task_keys", ()))
+        if self._parallel_run is not None:
+            for lane in self._parallel_run.lanes.values():
+                if not lane.done:
+                    keys.update(lane.current_keys)
+        return keys.intersection(entry for _, entry in REGISTRY.daily_entries())
+
+    def _update_progress_panel(self, active: bool) -> None:
+        now = datetime.now()
+        if self.pages.currentIndex() == self._page_index["schedule"]:
+            day = "一二三四五六日"[now.weekday()]
+            self.page_meta.setText(f"{now.month} 月 {now.day} 日　星期{day}")
+        if active:
+            title = self._background_plan_name if self._background_run_active else "任务"
+            detail = getattr(self, "_last_schedule_status", "")
+            if not detail:
+                rows = (getattr(self, "_run_hud_last_snapshot", None) or {}).get("rows", ())
+                detail = " · ".join(r.detail or r.title for r in rows if r.state == "running")
+            detail = detail or "正在准备任务。"
+            if self.schedule_status.text().endswith("正在停止…"):
+                detail = "正在停止…"
+            self.progress_panel.set_summary("running", f"{title or '计划'}运行中", detail)
+        elif (
+            (getattr(self, "_run_hud_final", None) or {}).get("caption") == "failed"
+            and time.monotonic() < self._run_hud_linger_until
+        ):
+            name = self._run_hud_final["title"]
+            self.progress_panel.set_summary("failed", f"{name}失败", "请查看日志中的失败原因。")
+        else:
+            hint = "后台计划已关闭，仍可手动运行。"
+            if self.app_settings.background_schedule:
+                hint = next_plan_hint(self.plans, getattr(self, "one_off_plans", ()), now)
+            self.progress_panel.set_summary("pending", "当前空闲", hint)
 
     # ------------------------------------------------------------- run HUD
     _HUD_LINGER_SECONDS = 8.0
@@ -2895,154 +2849,32 @@ class GardenWindow(QMainWindow):
 
     @staticmethod
     def _hud_short(text: str, limit: int = 64) -> str:
-        text = " ".join(str(text or "").split())
-        return text if len(text) <= limit else text[: limit - 1] + "…"
+        return orch_hud.hud_short(text, limit)
 
     @staticmethod
     def _hud_worker_keys(keys) -> list[str]:
-        """Worker execution order, matching the game grouping inside Worker.run()."""
-        ordered: list[str] = []
-        for _game_key, group in group_by_game(list(keys or [])):
-            ordered.extend(group)
-        return ordered
+        return orch_hud.worker_keys(keys)
 
-    def _hud_queued_rows(self) -> list[HudRow]:
-        rows: list[HudRow] = []
-        for plan in list(getattr(self, "_schedule_queue", []) or []):
-            label = str(getattr(plan, "name", "") or "").strip()
-            if not label:
-                label = (
-                    schedule_plan_name(getattr(plan, "active_task_keys", []) or [])
-                    or "计划任务"
-                )
-            rows.append(HudRow(label, "", "pending", ""))
-        return rows
+    def _hud_queued_rows(self):
+        return orch_hud.queued_rows(getattr(self, "_schedule_queue", []) or [])
 
     def _hud_parallel_snapshot(self, run) -> dict:
-        title = str(run.plan_name or self._background_plan_name or "")
-        rows: list[HudRow] = []
-        order = {key: index for index, key in enumerate(run.auto_keys)}
-
-        def lane_rank(lane) -> int:
-            positions = [order[key] for key in lane.task_keys if key in order]
-            return min(positions) if positions else len(order)
-
-        release_pending = getattr(self, "_lane_release_pending", set())
-        for lane in sorted(run.lanes.values(), key=lane_rank):
-            if lane.done:
-                continue
-            detail = str(lane.last_status or "")
-            if lane.stopping:
-                detail = "正在停止…"
-            elif lane.active_kind == "nte_launch":
-                detail = "正在启动游戏…"
-            elif lane.lane_id in release_pending:
-                detail = "等待游戏退出…"
-            if lane.active_kind or lane.current_kind or lane.current_keys:
-                kind = lane.current_kind or "worker"
-                current_key = str(getattr(lane.worker, "current_key", "") or "")
-                rows.extend(
-                    hud_group_rows(
-                        kind,
-                        list(lane.current_keys),
-                        state="running",
-                        current_key=current_key,
-                        detail=detail,
-                    )
-                )
-            if lane.stopping:
-                continue
-            for group_kind, group_keys in lane.groups:
-                rows.extend(hud_group_rows(group_kind, group_keys, state="pending"))
-        rows.extend(self._hud_queued_rows())
-        final_title = title or schedule_plan_name(run.auto_keys) or "计划任务"
-        return {
-            "caption": "running",
-            "title": title,
-            "final_title": final_title,
-            "rows": rows,
-            "failed": any(lane.failed for lane in run.lanes.values()),
-        }
+        return orch_hud.parallel_snapshot(
+            run,
+            background_plan_name=str(getattr(self, "_background_plan_name", "") or ""),
+            release_pending=getattr(self, "_lane_release_pending", set()),
+            schedule_queue=getattr(self, "_schedule_queue", []) or [],
+        )
 
     def _hud_running_snapshot(self) -> dict:
-        run = self._parallel_run
-        if run is not None:
-            return self._hud_parallel_snapshot(run)
-        title = str(self._background_plan_name or "")
-        rows: list[HudRow] = []
-        run_label = ""
-        if self.ww_engine_worker is not None:
-            label = self._active_ww_engine_label or "鸣潮每日"
-            run_label = label
-            status_label = self.active_ww_engine_status_label
-            detail = status_label.text() if status_label is not None else ""
-            if label == "鸣潮每日":
-                rows.extend(
-                    hud_group_rows("engine", ["daily"], state="running", detail=detail)
-                )
-            else:
-                rows.append(HudRow(label, "", "running", "stop"))
-        elif self.nte_launch_worker is not None:
-            keys = self._hud_worker_keys(self._nte_launch_keys)
-            run_label = schedule_plan_name(keys) or task_names(keys)
-            rows.extend(
-                hud_group_rows(
-                    "worker", keys, state="running", detail="正在启动游戏…"
-                )
-            )
-        elif self.worker is not None:
-            keys = self._hud_worker_keys(self.worker.task_keys)
-            run_label = str(getattr(self, "_active_run_label", "") or "") or (
-                schedule_plan_name(keys) or task_names(keys)
-            )
-            rows.extend(
-                hud_group_rows(
-                    "worker",
-                    keys,
-                    state="running",
-                    current_key=str(getattr(self.worker, "current_key", "") or ""),
-                    detail=str(getattr(self, "_last_schedule_status", "") or ""),
-                )
-            )
-        elif self._auto_sequence_active and self._active_auto_step is not None:
-            kind, keys = self._active_auto_step
-            run_label = schedule_plan_name(keys) or task_names(keys)
-            detail = "等待游戏退出…" if self._auto_release_pending else ""
-            rows.extend(hud_group_rows(kind, keys, state="running", detail=detail))
-        if self._auto_sequence_active:
-            for kind, keys in self._auto_plans:
-                rows.extend(hud_group_rows(kind, keys, state="pending"))
-        rows.extend(self._hud_queued_rows())
-        final_title = title or run_label or "任务"
-        failed = bool(getattr(self, "_run_failed", False)) or (
-            bool(self._auto_sequence_active) and bool(getattr(self, "_auto_run_failed", False))
-        )
-        return {
-            "caption": "running",
-            "title": title,
-            "final_title": final_title,
-            "rows": rows,
-            "failed": failed,
-        }
+        return orch_hud.running_snapshot(self)
 
     def _hud_final_snapshot(self, snapshot: dict) -> dict:
-        title = str(
-            snapshot.get("final_title") or snapshot.get("title") or "任务"
+        return orch_hud.final_snapshot(
+            snapshot,
+            last_status=str(getattr(self, "_last_schedule_status", "") or ""),
+            stop_requested=bool(getattr(self, "_run_hud_stop_requested", False)),
         )
-        rows = snapshot.get("rows") or []
-        status = str(self._last_schedule_status or "")
-        snapshot_failed = bool(snapshot.get("failed"))
-        lanes_failed = any(getattr(row, "state", "") == "failed" for row in rows)
-        if self._run_hud_stop_requested or "停止" in status:
-            caption, detail = "stopped", "已停止"
-        elif snapshot_failed or lanes_failed or "失败" in status:
-            caption, detail = "failed", self._hud_short(
-                status if "失败" in status else "运行失败", 32
-            )
-        else:
-            caption, detail = "done", "已完成"
-        rows = [HudRow("本次运行", detail, caption, "run")]
-        return {"caption": caption, "title": title, "rows": rows}
 
     def _hud_overlaps_game(self, hud: RunHud) -> bool:
         """True when the card sits on top of any game window of this desktop."""
@@ -3141,6 +2973,7 @@ class GardenWindow(QMainWindow):
 
     def stop_all(self) -> None:
         """Stop every running task, engine run and queued plan step."""
+        self._cancel_pending()
         if not self._any_run_active():
             self.append_log("全部停止：当前没有正在运行的任务。")
             self._append_schedule_log("全部停止：当前没有正在运行的任务。")
@@ -3150,6 +2983,8 @@ class GardenWindow(QMainWindow):
         self._run_hud_stop_requested = True
         self._append_schedule_log("全部停止：正在停止所有任务…")
         self._schedule_queue.clear()
+        if getattr(self, "_test_thread", None) is not None:
+            self.stop_test()
         parallel_was_active = self._parallel_run is not None
         if self._parallel_run is not None:
             self._abort_parallel_run()
@@ -3161,141 +2996,96 @@ class GardenWindow(QMainWindow):
             self._background_marker = ""
             if hasattr(self, "schedule_hint"):
                 self.refresh_schedules()
-        if self.nte_launch_worker is not None:
-            self.nte_launch_worker.stop()
-        if self.ww_engine_worker is not None:
-            self.ww_page.daily.stop_button.setEnabled(False)
-            board = self.boards.get("wuthering")
-            if board is not None:
-                board.set_status("正在停止…")
-            self.ww_engine_controller.stop()
-        if self.worker is not None:
-            target = self.run_board or self._active_worker_target
-            if target is not None:
-                stop_button = getattr(target, "stop_button", None)
-                if stop_button is not None:
-                    stop_button.setEnabled(False)
-                target.set_status("正在停止…")
-            self.worker.stop()
+        step = self._step
+        if step is not None:
+            target = (
+                self.run_board
+                or self._active_step_target
+                or self.boards.get(getattr(step, "game_key", ""))
+            )
+            try:
+                step.mark_stopping(target)
+            except Exception:  # noqa: BLE001 - stop must never fail
+                pass
+            step.stop()
         if hasattr(self, "schedule_status") and (
             not parallel_was_active or self._parallel_run is not None
         ):
             self.schedule_status.setText("当前步骤：正在停止…")
         self._refresh_run_indicators()
 
-    # ---------------------------------------------------------- daily engine
+    # --------------------------------------------------- unified step runners
     def start_ww_daily(self, auto: bool = False) -> None:
-        if self._parallel_run is not None:
-            self._append_ww_engine_log(
-                "当前有并行计划正在运行，请等待结束或先停止并行计划。",
-                self.ww_page.daily.log_view,
-            )
-            return
-        launching = find_game_window("wuthering") is None
-        if launching:
-            self._append_ww_engine_log("未找到鸣潮窗口，正在启动游戏…", self.ww_page.daily.log_view)
-            if not is_admin():
-                self._append_ww_engine_log(
-                    "提示：自动启动游戏需要管理员权限，请以管理员身份运行 GardenPilot。",
-                    self.ww_page.daily.log_view,
-                )
-        settings = self.ww_page.daily.settings()
-        save_daily_settings(settings)
-        self._start_ww_engine(
-            "daily",
-            settings,
-            self.ww_page.daily.log_view,
-            self.ww_page.daily.status_label,
-            start_status="正在启动游戏…" if launching else None,
-        )
+        """兼容入口：启动鸣潮每日引擎步骤（每日页 / 托盘 / 快捷键使用）。"""
+        self.start_engine(["daily"])
 
-    def _start_ww_engine(
-        self, mode: str, settings: dict, log_view, status_label, start_status: str | None = None
-    ) -> None:
+    def start_engine(self, keys: list[str]) -> None:
+        """用模块声明的引擎执行器运行一个 engine 步骤（每日 / 角色循环共用）。"""
+        game_key = orch_plan.plan_target_game(orch_plan.ENGINE_STEP, keys)
+        try:
+            module = REGISTRY.get(game_key)
+        except KeyError:
+            return
+        executor = module.engine_executor(self, keys)
+        if executor is None:
+            return
         if self._parallel_run is not None:
+            executor.write_notice("当前有并行计划正在运行，请等待结束或先停止并行计划。")
             return
-        if self.ww_engine_thread is not None and self.ww_engine_thread.isRunning():
+        if self._step is not None:
             return
-        report_label = "鸣潮每日" if mode == "daily" else "角色循环"
-        report_keys = ["daily"] if mode == "daily" else ["character"]
+        for notice in executor.launch_notices:
+            executor.write_notice(notice)
+        self._step = executor
+        self._active_engine_keys = list(executor.task_keys or keys)
         self._last_schedule_status = ""
-        self._active_ww_engine_label = report_label
-        self._begin_report(report_label, report_keys, ["wuthering"])
-        self.active_ww_engine_log = log_view
-        self.active_ww_engine_status_label = status_label
-        status_label.setText(start_status or "启动鸣潮每日流程…")
-        self.ww_engine_controller.start(
-            mode,
-            settings,
-            on_log=self._on_ww_engine_log,
-            on_finished=self._on_ww_engine_finished_queued,
+        self._active_ww_engine_label = executor.report_label
+        self.active_ww_engine_status_label = executor.status_label
+        self._begin_report(
+            executor.report_label, executor.report_keys or keys, [executor.game_key]
         )
-        self._set_ww_engine_running(True)
+        self.report_recorder.results = getattr(executor, "results", [])
+        executor.log.connect(self._on_engine_step_log)
+        executor.finished.connect(self._on_engine_step_finished)
+        executor.closed.connect(self._on_step_closed)
+        executor.start()
+        self._refresh_run_indicators()
+
+    def _auto_start_engine(self, keys: list[str]) -> None:
+        if self._auto_sequence_active:
+            self.start_engine(list(keys))
 
     @Slot(str)
-    def _on_ww_engine_log(self, message: str) -> None:
-        log_view = self.active_ww_engine_log
-        if log_view is not None:
-            self._append_ww_engine_log(message, log_view)
+    def _on_engine_step_log(self, message: str) -> None:
         if self.report_recorder is not None:
             self.report_recorder.log(message)
 
-    @Slot(bool)
-    def _on_ww_engine_finished_queued(self, ok: bool) -> None:
-        self._on_ww_engine_finished(ok, self.active_ww_engine_status_label)
-
-    def stop_ww_engine(self) -> None:
-        if self.ww_engine_worker is not None:
-            self.ww_page.daily.stop_button.setEnabled(False)
-            self.ww_engine_controller.stop()
-
-    def _set_ww_engine_running(self, running: bool) -> None:
-        running = bool(running)
-        self.ww_page.daily.run_button.setEnabled(not running)
-        self.ww_page.daily.run_button.setText("运行中…" if running else "运行任务")
-        self.ww_page.daily.run_button.setProperty("running", running)
-        _repolish(self.ww_page.daily.run_button)
-        self.ww_page.daily.stop_button.setEnabled(running)
-        try:
-            self.ww_page.daily.set_running(running)
-        except Exception as exc:  # noqa: BLE001 - the flow view must never stall a run
-            _append_runtime_log(f"ww daily flow view: {exc}")
-        for board in self.boards.values():
-            button = getattr(board, "start_button", None)
-            if button is None:
-                button = getattr(board, "run_button", None)
-            if button is not None:
-                button.setEnabled(not running)
-        self._refresh_run_indicators()
-
-    def _append_ww_engine_log(self, message: str, log_view) -> None:
-        append_log_line(log_view, message)
-        if hasattr(self, "logs_page") and not message.startswith("每日任务："):
-            self.logs_page.append("鸣潮每日", message)
-        self._write_auto_log(message)
-        if message.startswith("每日任务：") and "剩余约" not in message:
-            self._append_schedule_log(message)
-
-    def _on_ww_engine_finished(self, ok: bool, status_label) -> None:
-        stopped = bool(
-            self.ww_engine_worker is not None and self.ww_engine_worker.stop_event.is_set()
-        )
+    @Slot()
+    def _on_engine_step_finished(self) -> None:
+        executor = self._step
+        if executor is None:
+            return
+        stopped = executor.stop_requested
+        ok = bool(executor.ok)
         outcome = "stopped" if stopped else ("success" if ok else "failed")
         error = "" if ok or stopped else "每日任务引擎返回失败"
-        _append_runtime_log(f"daily engine finished ok={ok} stopped={stopped}")
+        label = executor.report_label or "每日任务"
+        board = self.boards.get(executor.game_key)
+        _append_runtime_log(
+            f"engine step finished label={label} ok={ok} stopped={stopped}"
+        )
         if not ok and not stopped:
             self._auto_run_failed = True
-        ww_engine_state = "已停止" if stopped else ("已完成" if ok else "运行失败")
+        state_text = "已停止" if stopped else ("已完成" if ok else "运行失败")
         try:
-            self._set_ww_engine_running(False)
-            if status_label is not None:
-                status_label.setText("已完成" if ok else "运行失败")
-            self.set_status(ww_engine_state, self.boards.get("wuthering"))
-            self._append_schedule_log("鸣潮每日：" + ww_engine_state)
+            executor.set_ui_running(False)
+            executor.set_status_text("已完成" if ok else "运行失败")
+            self.set_status(state_text, board)
+            executor.show_results(board)
+            self._append_schedule_log(f"{label}：" + state_text)
         except Exception as exc:  # noqa: BLE001 - UI refresh must not block the next plan
             self.append_log(f"刷新每日任务状态失败：{exc}")
         finally:
-            self.active_ww_engine_log = None
             self.active_ww_engine_status_label = None
 
         def after_report() -> None:
@@ -3322,6 +3112,11 @@ class GardenWindow(QMainWindow):
             self.append_log(f"保存每日任务报告失败：{exc}")
             after_report()
 
+    def stop_ww_engine(self) -> None:
+        step = self._step
+        if step is not None and getattr(step, "kind", "") == "engine":
+            step.stop()
+
     def on_failed(self, message: str, board: TaskBoard | None = None) -> None:
         if self.auto_mode and self._auto_sequence_active:
             self._auto_error = str(message)
@@ -3346,7 +3141,7 @@ class GardenWindow(QMainWindow):
 
     @Slot(str)
     def _on_worker_log(self, message: str) -> None:
-        self.append_log(message, self._active_worker_target)
+        self.append_log(message, self._active_step_target)
         if self.report_recorder is not None:
             self.report_recorder.log(message)
         if str(message).startswith("开始任务："):
@@ -3354,13 +3149,15 @@ class GardenWindow(QMainWindow):
 
     @Slot(str)
     def _on_worker_status(self, message: str) -> None:
-        self.set_status(message, self._active_worker_target)
+        self.set_status(message, self._active_step_target)
+        if self.report_recorder is not None:
+            self.report_recorder.stage(message)
 
     @Slot(object)
     def _on_worker_preview(self, frame) -> None:
         if self.report_recorder is not None:
             self.report_recorder.frame(frame)
-        self.show_frame(frame, self._active_worker_target)
+        self.show_frame(frame, self._active_step_target)
 
     @Slot(str)
     def _on_worker_failed(self, message: str) -> None:
@@ -3368,20 +3165,15 @@ class GardenWindow(QMainWindow):
         self._last_run_error = str(message)
         if self.report_recorder is not None:
             self.report_recorder.add_issue("运行失败", message)
-        self.on_failed(message, self._active_worker_target)
+        self.on_failed(message, self._active_step_target)
 
     @Slot()
     def _on_worker_finished(self) -> None:
-        target = self._active_worker_target
-        worker = self.worker
-        stopped = bool(worker is not None and worker.stop_requested)
-        self._active_worker_target = None
+        target = self._active_step_target
+        step = self._step
+        stopped = bool(step is not None and step.stop_requested)
+        self._active_step_target = None
         self.on_finished(target, stopped=stopped)
-
-    def _clear_worker_thread(self, thread) -> None:
-        if self.thread is thread:
-            self.thread = None
-            self.worker = None
 
     def on_finished(self, board: TaskBoard | None = None, stopped: bool = False) -> None:
         target = board or self.run_board
@@ -3401,6 +3193,8 @@ class GardenWindow(QMainWindow):
                 "已停止" if stopped else ("运行失败" if outcome == "failed" else "已完成"),
                 target,
             )
+            if self._step is not None:
+                self._step.show_results(target)
             self._append_schedule_log(
                 f"运行结束：{label}" + ("（有失败项）" if outcome == "failed" else "")
             )
@@ -3416,10 +3210,15 @@ class GardenWindow(QMainWindow):
             if exit_game and not stopped and outcome == "success":
                 game_key = str(getattr(target, "game_key", "") or "nte")
                 try:
-                    game_name = get_game(game_key).name
+                    module = REGISTRY.get(game_key)
                 except KeyError:
+                    module = None
+                if module is not None:
+                    game_name = module.profile.name
+                    launcher_note = module.close_note()
+                else:
                     game_name = game_key
-                launcher_note = "和启动器" if game_key == "nte" else ""
+                    launcher_note = ""
                 self.append_log(
                     f"任务结束，正在关闭{game_name}游戏{launcher_note}…", target
                 )
@@ -3437,9 +3236,9 @@ class GardenWindow(QMainWindow):
                     done(False)
 
                 def closer(emit) -> bool:
-                    if game_key == "nte":
-                        return bool(close_nte_session(emit))
-                    return bool(close_game_session(game_key, emit))
+                    if module is None:
+                        return bool(close_game_session(game_key, emit))
+                    return bool(module.close_after_run(emit))
 
                 self._close_session_async(closer, log_close, done, on_error=fail)
             self._when_closes_done(
@@ -3453,76 +3252,20 @@ class GardenWindow(QMainWindow):
             after_report()
 
     def _continue_after_worker_finished(self, stopped: bool, outcome: str) -> None:
-        if self.auto_mode and self._auto_sequence_active:
-            if stopped:
-                self._abort_auto_sequence()
-            else:
-                try:
-                    self._auto_plan_step_finished()
-                except Exception as exc:  # noqa: BLE001 - never leak the run lock
-                    self.append_log(f"自动计划衔接失败：{exc}")
-                    self._abort_auto_sequence()
-            return
-        if self.auto_mode:
-            self._release_auto_lock()
-        if self.auto_mode and self.auto_exit:
-            self.append_log("自动模式结束，准备退出。")
-            QTimer.singleShot(600, self._request_quit)
-        elif self.auto_mode:
-            self.append_log("自动任务完成，GardenPilot 保持运行。")
+        self.sequence.continue_after_worker(stopped, outcome)
 
     def _try_auto_lock(self, quiet: bool = False) -> bool:
-        """Acquire the cross-process lock or schedule a retry when waiting."""
-        try:
-            acquired = self._auto_lock.try_acquire()
-        except Exception as exc:  # noqa: BLE001 - do not block a scheduled run
-            self._auto_lock.release()
-            self.append_log(f"自动模式：运行锁初始化失败，继续执行：{exc}")
-            return True
-        if acquired:
-            if self._auto_waiting:
-                self._auto_waiting = False
-                self.append_log("自动模式：上一个任务已结束，开始本次任务。")
-                self._append_schedule_log("上一个任务已结束，开始本次计划。")
-            return True
-        self._auto_lock.release()
-        if not self.auto_wait_previous:
-            if not quiet:
-                self.append_log(
-                    "自动模式：另一个 GardenPilot 自动任务正在运行，本次跳过。"
-                    "如需排队执行，请新建计划并勾选「等待上一项任务完成」。"
-                )
-                self._append_schedule_log("另一个自动任务正在运行，本次计划跳过。")
-            if self.auto_exit:
-                QTimer.singleShot(600, self._request_quit)
-            return False
-        now = time.time()
-        if now - self._auto_wait_logged >= 30.0:
-            self.append_log("自动模式：等待上一个 GardenPilot 任务执行完毕…")
-            self._append_schedule_log("等待上一个 GardenPilot 任务执行完毕…")
-            self._auto_wait_logged = now
-            self._auto_waiting = True
-        if not self._auto_wait_scheduled:
-            self._auto_wait_scheduled = True
-            QTimer.singleShot(2000, self._auto_lock_retry)
-        return False
+        return self.sequence.try_auto_lock(quiet)
 
     def _auto_lock_retry(self) -> None:
-        self._auto_wait_scheduled = False
-        self.start_auto()
+        self.sequence.auto_lock_retry()
 
     def _release_auto_lock(self) -> None:
-        try:
-            self._auto_lock.release()
-        except Exception:
-            pass
+        self.sequence.release_auto_lock()
 
     @staticmethod
     def _plan_target_game(kind: str, keys: list[str]) -> str:
-        try:
-            return "wuthering" if kind == "engine" else get_spec(keys[0]).game
-        except Exception:
-            return ""
+        return orch_plan.plan_target_game(kind, keys)
 
     def _select_plan_board(self, keys: list[str], *, switch_ui: bool) -> TaskBoard | None:
         """Select the board and optional visible tab for one worker plan step."""
@@ -3535,370 +3278,59 @@ class GardenWindow(QMainWindow):
             self._show_nav(get_game(first_game).name)
         board = self._lane_board_for_keys(keys)
         if switch_ui:
-            if first_game == "wuthering":
-                self.ww_page.show_tab(1)
-            elif first_game == "dna":
-                dna_page = getattr(self, "dna_page", None)
-                if dna_page is not None and board in dna_page.panels:
-                    dna_page.show_tab(dna_page.panels.index(board))
-            elif first_game == "nte":
-                nte_page = getattr(self, "nte_page", None)
-                if nte_page is not None and board in nte_page.panels:
-                    nte_page.show_tab(nte_page.panels.index(board))
+            module = self.game_modules.get(first_game)
+            page = self.game_pages.get(first_game)
+            if module is not None and page is not None:
+                module.show_tab_for_board(page, board)
         return board
 
     def _build_auto_plans(self, keys: list[str]) -> list[tuple[str, list[str]]]:
-        """Turn the ordered schedule keys into executable plan groups."""
-        plans: list[tuple[str, list[str]]] = []
-        keys = group_task_keys(keys)
-        pending = set(keys)
-        seen: set[str] = set()
-        try:
-            extras = list(load_nte_settings().extra_tasks)
-        except Exception:
-            extras = []
-        for key in keys:
-            if not key or key in seen:
-                continue
-            if key == "daily":
-                plans.append(("engine", ["daily"]))
-                seen.add(key)
-                continue
-            if key == "nte_routine":
-                group = ["nte_routine"]
-                seen.add(key)
-                for extra in active_nte_extras(extras):
-                    if not extra or extra in seen or extra in pending:
-                        continue
-                    try:
-                        if get_spec(extra).game != "nte":
-                            continue
-                    except KeyError:
-                        continue
-                    group.append(extra)
-                    seen.add(extra)
-                plans.append(("worker", group))
-                continue
-            game = get_spec(key).game
-            previous = plans[-1] if plans else None
-            if (
-                previous is not None
-                and previous[0] == "worker"
-                and get_spec(previous[1][0]).game == game
-            ):
-                previous[1].append(key)
-            else:
-                plans.append(("worker", [key]))
-            seen.add(key)
-        return plans
+        return orch_plan.build_plan_groups(keys)
 
     def _run_next_auto_plan(self) -> None:
-        try:
-            self._run_next_auto_plan_inner()
-        except Exception as exc:  # noqa: BLE001 - release the run lock on any setup error
-            self.append_log(f"自动计划启动失败：{exc}")
-            self._abort_auto_sequence(mark_done=False)
+        self.sequence.run_next()
 
     def _run_next_auto_plan_inner(self) -> None:
-        if not self._auto_sequence_active:
-            return
-        if self._auto_release_pending:
-            return
-        if (
-            self.worker is not None
-            or self.ww_engine_worker is not None
-            or self.nte_launch_worker is not None
-        ):
-            self._schedule_auto_advance()
-            return
-        if not self._auto_plans:
-            self._finish_auto_sequence()
-            return
-        kind, keys = self._auto_plans.pop(0)
-        label = schedule_plan_name(keys)
-        self._active_auto_label = label
-        self._active_auto_step = (kind, list(keys))
-        target_game = self._plan_target_game(kind, keys)
-        if target_game and not self._release_auto_game_for_next(
-            target_game,
-            on_result=lambda ok, k=kind, ks=list(keys), lb=label: self._on_auto_release(
-                ok, k, ks, lb
-            ),
-        ):
-            return
-        self._launch_auto_plan(kind, list(keys), label)
+        self.sequence.run_next_inner()
 
     def _on_auto_release(self, ok: bool, kind: str, keys: list[str], label: str) -> None:
-        if not self._auto_sequence_active:
-            return
-        if not ok:
-            self._auto_plans.insert(0, (kind, list(keys)))
-            self._active_auto_label = None
-            self._active_auto_step = None
-            QTimer.singleShot(3000, self._run_next_auto_plan)
-            return
-        self._launch_auto_plan(kind, list(keys), label)
+        self.sequence.on_release(ok, kind, keys, label)
 
     def _launch_auto_plan(self, kind: str, keys: list[str], label: str) -> None:
-        if kind == "engine":
-            self._active_auto_game = "wuthering"
-            if not self._background_run_active:
-                self._show_nav("鸣潮")
-                self.ww_page.show_tab(0)
-            self.append_log("自动模式启动：" + label, self.boards.get("wuthering"))
-            self._append_schedule_log(f"开始模块：{label}")
-            QTimer.singleShot(300, self._auto_start_ww_daily)
-            return
-        first_game = get_spec(keys[0]).game
-        self._active_auto_game = first_game
-        board = self._select_plan_board(
-            keys, switch_ui=not self._background_run_active
-        )
-        self.append_log("自动模式启动：" + label, board)
-        self._append_schedule_log(f"开始模块：{label}")
-        self.start(board, keys=keys, internal=True)
+        self.sequence.launch_plan(kind, keys, label)
 
     def _release_auto_game_for_next(self, next_game: str, on_result=None) -> bool:
-        """Close the previous game before the next module.
-
-        Returns True when the caller may continue immediately; returns False
-        after starting a background close which reports through on_result.
-        """
-        previous = self._active_auto_game
-        if not previous or previous == next_game:
-            return True
-        try:
-            game_name = get_game(previous).name
-        except KeyError:
-            self._active_auto_game = ""
-            return True
-        module = REGISTRY.get(previous)
-        if module is None:
-            self._active_auto_game = ""
-            return True
-        if self._auto_release_pending:
-            return False
-        self.append_log(f"自动模式：关闭{game_name}后再继续下一个模块…")
-        self._append_schedule_log(f"等待{game_name}完全退出…")
-        self._auto_release_pending = True
-
-        def log(message: str) -> None:
-            self.append_log(message)
-            self._append_schedule_log(message)
-
-        def done(closed: bool) -> None:
-            self._auto_release_pending = False
-            if closed:
-                self._active_auto_game = ""
-                self._append_schedule_log(f"{game_name}已完全退出，继续下一个模块。")
-            else:
-                self._append_schedule_log(f"{game_name}仍在退出，暂不启动下一个模块。")
-                self.append_log(
-                    f"自动模式：{game_name}仍有进程未退出，3 秒后重试，避免前后模块同时操作。"
-                )
-            if on_result is not None:
-                on_result(bool(closed))
-
-        def fail(message: str) -> None:
-            log(f"关闭{game_name}失败：{message}")
-            done(False)
-
-        self._close_session_async(
-            lambda log_cb: bool(module.close_session(log_cb)),
-            log,
-            done,
-            on_error=fail,
-        )
-        return False
+        return self.sequence.release_game_for_next(next_game, on_result=on_result)
 
     def _auto_start_ww_daily(self) -> None:
-        if not self._auto_sequence_active:
-            return
-        self.start_ww_daily()
+        self._auto_start_engine(["daily"])
 
     def _auto_plan_step_finished(self) -> None:
-        if not self._auto_sequence_active:
-            return
-        label = getattr(self, "_active_auto_label", "当前模块")
-        self._active_auto_label = None
-        self._active_auto_step = None
-        if self._auto_plans:
-            self.append_log("自动模式：本项完成，等待上一模块完全退出后继续。")
-            self._append_schedule_log(f"完成模块：{label}，准备下一项。")
-        else:
-            self._append_schedule_log(f"完成模块：{label}")
-        self._schedule_auto_advance()
+        self.sequence.step_finished()
 
     def _schedule_auto_advance(self) -> None:
-        if not self._auto_sequence_active or self._auto_advance_pending:
-            return
-        self._auto_advance_pending = True
-        self._auto_advance_attempts = 0
-        self._auto_advance_logged = False
-        QTimer.singleShot(1200, self._auto_advance_when_idle)
+        self.sequence.schedule_advance()
 
     def _auto_advance_when_idle(self) -> None:
-        if not self._auto_sequence_active:
-            self._auto_advance_pending = False
-            return
-        busy = bool(
-            self.worker is not None
-            or self.ww_engine_worker is not None
-            or self.nte_launch_worker is not None
-            or self._auto_release_pending
-        )
-        if busy:
-            self._auto_advance_attempts += 1
-            if not self._auto_advance_logged and self._auto_advance_attempts >= 3:
-                self._auto_advance_logged = True
-                self.append_log("自动模式：等待上一模块的工作线程和游戏进程完全退出…")
-                self._append_schedule_log("等待上一模块完全退出…")
-            if self._auto_advance_attempts > 300:
-                self._auto_advance_pending = False
-                self.append_log("自动模式：上一模块超过 2 分钟仍未退出，停止后续模块。")
-                self._append_schedule_log("上一模块未退出，停止后续模块。")
-                self._abort_auto_sequence(mark_done=False)
-                return
-            QTimer.singleShot(400, self._auto_advance_when_idle)
-            return
-        self._auto_advance_pending = False
-        self._auto_advance_attempts = 0
-        self._auto_advance_logged = False
-        if not self._auto_plans:
-            self._finish_auto_sequence()
-            return
-        self._run_next_auto_plan()
+        self.sequence.advance_when_idle()
 
     def _finish_auto_sequence(self) -> None:
-        notification = self._aggregate_auto_summary()
-        background = self._background_run_active
-        if self.auto_keys and not self._auto_run_failed:
-            self._mark_plan_done(self.auto_keys)
-        elif self._auto_run_failed:
-            self.append_log("计划存在失败项，不写当日完成标记，便于补跑。")
-        self._auto_sequence_active = False
-        self._auto_plans = []
-        self._active_auto_label = None
-        self._active_auto_step = None
-        self._active_auto_game = ""
-        self._auto_advance_pending = False
-        self._auto_advance_attempts = 0
-        self._release_auto_lock()
-        self._append_schedule_log("全部计划模块已完成。")
-        if notification and (self._auto_summaries or self._auto_run_failed):
-            self._notify_run_finished(notification, is_auto=True)
-        self._auto_summaries = []
-        self._auto_started_at = ""
-        self._auto_error = ""
-
-        def finish_tail() -> None:
-            if background:
-                self._background_run_active = False
-                self._background_plan_name = ""
-                self._background_marker = ""
-                self._auto_started = False
-                self.auto_mode = False
-                self.auto_exit = False
-                self._refresh_run_indicators()
-                if hasattr(self, "schedule_hint"):
-                    self.refresh_schedules()
-                self.append_log("后台计划完成，GardenPilot 继续在托盘运行。")
-                self._append_schedule_log("后台计划完成，继续在托盘运行。")
-                QTimer.singleShot(1500, self._pump_schedule_queue)
-                return
-            if self.auto_exit:
-                if self._serverchan_pending:
-                    self._quit_after_notifications = True
-                    self.append_log("自动模式结束，等待 Server酱通知发送后退出。")
-                else:
-                    self.append_log("自动模式结束，准备退出。")
-                    QTimer.singleShot(600, self._request_quit)
-            else:
-                self.append_log("自动任务完成，GardenPilot 保持运行。")
-                QTimer.singleShot(1500, self._pump_schedule_queue)
-
-        self._when_closes_done(finish_tail)
+        self.sequence.finish_sequence()
 
     def _abort_auto_sequence(self, mark_done: bool = True) -> None:
-        if not self._auto_sequence_active:
-            return
-        notification = self._aggregate_auto_summary(
-            "failed" if self._auto_run_failed else "stopped"
-        )
-        background = self._background_run_active
-        if self.auto_keys and mark_done:
-            # A user stop also counts as today's attempt so the background
-            # dispatcher does not immediately restart the same plan.
-            self._mark_plan_done(self.auto_keys)
-        self._auto_sequence_active = False
-        self._auto_plans = []
-        self._active_auto_label = None
-        self._active_auto_step = None
-        self._active_auto_game = ""
-        self._auto_advance_pending = False
-        self._auto_advance_attempts = 0
-        self._schedule_queue.clear()
-        self._background_run_active = False
-        self._background_plan_name = ""
-        self._background_marker = ""
-        self._release_auto_lock()
-        self._refresh_run_indicators()
-        if hasattr(self, "schedule_hint"):
-            self.refresh_schedules()
-        self.append_log("自动模式已停止。")
-        self._append_schedule_log("自动计划已停止，GardenPilot 保持运行。")
-        if hasattr(self, "schedule_status"):
-            self.schedule_status.setText("当前步骤：已停止")
-        # A user stop must not inherit the schedule's -e exit flag.  Leaving
-        # auto_exit set would close the app after the next manual run too.
-        self.auto_mode = False
-        self.auto_exit = False
-        self._auto_started = False
-        if notification and (self._auto_summaries or self._auto_run_failed):
-            self._notify_run_finished(notification, is_auto=True)
-        self._auto_summaries = []
-        self._auto_started_at = ""
-        self._auto_error = ""
-        if background:
-            self.append_log("后台计划已停止，继续在托盘运行。")
+        self.sequence.abort_sequence(mark_done=mark_done)
 
     @staticmethod
     def _resolve_run_outcome(outcome: str | None, summaries: list[dict], failed: bool) -> str:
-        if outcome is not None:
-            return outcome
-        if failed or any(item.get("outcome") == "failed" for item in summaries):
-            return "failed"
-        if any(item.get("outcome") == "stopped" for item in summaries):
-            return "stopped"
-        return "success"
+        return orch_summary.resolve_run_outcome(outcome, summaries, failed)
 
     @staticmethod
     def _latest_summary_path(summaries: list[dict], key: str) -> str:
-        return next(
-            (
-                str(item.get(key) or "")
-                for item in reversed(summaries)
-                if item.get(key)
-            ),
-            "",
-        )
+        return orch_summary.latest_summary_path(summaries, key)
 
     @staticmethod
     def _summary_failures(summaries: list[dict]) -> list[dict]:
-        failures: list[dict] = []
-        for item in summaries:
-            if item.get("outcome") != "failed":
-                continue
-            module_label = str(item.get("module") or "").strip()
-            failures.append(
-                {
-                    "game": str(item.get("game") or "").strip(),
-                    "module": module_label,
-                    "flow": str(item.get("flow") or "").strip() or module_label,
-                    "error": str(item.get("error") or "").strip(),
-                }
-            )
-        return failures
+        return orch_summary.summary_failures(summaries)
 
     def _build_run_summary(
         self,
@@ -3913,143 +3345,26 @@ class GardenWindow(QMainWindow):
         failures: list[dict],
         task_results: list[dict] | None = None,
     ) -> dict:
-        return {
-            "label": label,
-            "outcome": outcome,
-            "issues": sum(int(item.get("issues") or 0) for item in summaries),
-            "seconds": seconds,
-            "tasks": tasks,
-            "task_results": list(task_results or []),
-            "started_at": started_at,
-            "error": "；".join(errors),
-            "failures": failures,
-            "report_path": self._latest_summary_path(summaries, "report_path"),
-            "daily_report_path": self._latest_summary_path(summaries, "daily_report_path"),
-        }
-
-    def _aggregate_auto_summary(self, outcome: str | None = None) -> dict:
-        summaries = list(self._auto_summaries)
-        label = self._background_plan_name or schedule_plan_name(self.auto_keys) or "计划任务"
-        outcome = self._resolve_run_outcome(outcome, summaries, self._auto_run_failed)
-        tasks: list[str] = []
-        for item in summaries:
-            for task in item.get("tasks") or []:
-                if task and task not in tasks:
-                    tasks.append(str(task))
-        compact = notification_task_label(self.auto_keys)
-        if compact:
-            tasks = [compact]
-        if not tasks:
-            tasks = [label]
-        errors: list[str] = [self._auto_error] if self._auto_error else []
-        for item in summaries:
-            error = str(item.get("error") or "").strip()
-            if error and error not in errors:
-                errors.append(error)
-        failures = self._summary_failures(summaries)
-        if not failures and self._auto_error:
-            failures.append(
-                {
-                    "game": "",
-                    "module": label,
-                    "flow": label,
-                    "error": str(self._auto_error).strip(),
-                }
-            )
-        task_results = [
-            entry
-            for entry in (_task_result_entry(item) for item in summaries)
-            if entry is not None
-        ]
-        if not task_results:
-            task_results.append(
-                {
-                    "name": label,
-                    "outcome": outcome,
-                    "flow": "",
-                    "error": str(self._auto_error).strip(),
-                }
-            )
-        elif outcome == "failed" and not any(
-            row["outcome"] == "failed" for row in task_results
-        ):
-            task_results.append(
-                {
-                    "name": self._active_auto_label or label,
-                    "outcome": "failed",
-                    "flow": label,
-                    "error": str(self._auto_error).strip(),
-                }
-            )
-        return self._build_run_summary(
+        return orch_summary.build_run_summary(
             label=label,
             outcome=outcome,
             summaries=summaries,
             tasks=tasks,
-            started_at=self._auto_started_at,
-            seconds=sum(int(item.get("seconds") or 0) for item in summaries),
+            started_at=started_at,
+            seconds=seconds,
             errors=errors,
             failures=failures,
             task_results=task_results,
         )
 
-    def _begin_auto_sequence(
-        self,
-        keys: list[str],
-        exit_after: bool,
-    ) -> None:
-        self.auto_keys = list(keys)
-        self.auto_exit = bool(exit_after)
-        self.auto_mode = True
-        self._active_auto_game = ""
-        self._active_auto_step = None
-        self._last_schedule_status = ""
-        self._auto_advance_pending = False
-        self._auto_advance_attempts = 0
-        self._auto_advance_logged = False
-        self._auto_run_failed = False
-        self._auto_summaries = []
-        self._auto_started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self._auto_error = ""
-        self._auto_plans = self._build_auto_plans(list(self.auto_keys))
-        if not self._auto_plans:
-            self.append_log("自动模式：没有可执行的每日任务，跳过。")
-            self._append_schedule_log("没有可执行的计划模块，跳过。")
-            self._finish_auto_sequence()
-            return
-        self._auto_sequence_active = True
-        sequence_text = " → ".join(
-            schedule_plan_name(keys) for _kind, keys in self._auto_plans
-        )
-        self.append_log("自动模式顺序：" + sequence_text)
-        self._append_schedule_log("计划顺序（按卡片依次执行）：" + sequence_text)
-        self._run_next_auto_plan()
+    def _aggregate_auto_summary(self, outcome: str | None = None) -> dict:
+        return self.sequence.aggregate_summary(outcome)
+
+    def _begin_auto_sequence(self, keys: list[str], exit_after: bool) -> None:
+        self.sequence.begin_sequence(keys, exit_after)
 
     def start_auto(self) -> None:
-        if self._auto_started:
-            return
-        if self.auto_keys:
-            filtered = self._apply_one_off_skips(self.auto_keys)
-            if not filtered:
-                message = "一次性计划接管：今天的任务由一次性计划执行，主计划跳过。"
-                self.append_log(message)
-                self._append_schedule_log(message)
-                if self.auto_exit:
-                    QTimer.singleShot(600, self._request_quit)
-                return
-            self.auto_keys = filtered
-        if self.auto_keys and self._plan_done_recently(self.auto_keys):
-            self.append_log("该计划刚执行过，跳过重复启动。")
-            self._append_schedule_log("该计划刚执行过，跳过重复启动。")
-            if self.auto_exit:
-                QTimer.singleShot(600, self._request_quit)
-            return
-        if not self._try_auto_lock():
-            return
-        self._auto_started = True
-        if not self.auto_keys:
-            self.auto_keys = list(DEFAULT_TASKS)
-        self._begin_auto_sequence(self.auto_keys, self.auto_exit)
+        self.sequence.start_auto()
 
     def _start_background_plan(
         self,
@@ -4057,48 +3372,7 @@ class GardenWindow(QMainWindow):
         name: str,
         marker: str | None = None,
     ) -> bool:
-        cloud_keys, client_keys = split_plan_lanes(keys)
-        if cloud_keys and client_keys:
-            return self._start_parallel_background_plan(
-                keys,
-                name,
-                cloud_keys=cloud_keys,
-                client_keys=client_keys,
-                marker=marker,
-            )
-        if (
-            self._background_run_active
-            or self._auto_sequence_active
-            or self._parallel_run is not None
-            or self.worker is not None
-            or self.ww_engine_worker is not None
-            or self.nte_launch_worker is not None
-        ):
-            return False
-        if not self._try_auto_lock(quiet=True):
-            now = time.time()
-            if now - self._schedule_skip_logged_at >= 60.0:
-                self._schedule_skip_logged_at = now
-                self.append_log("后台计划：另一个 GardenPilot 任务正在运行，稍后重试。")
-            return False
-        self._background_run_active = True
-        self._background_plan_name = name
-        self._background_marker = marker or "_".join(str(key) for key in keys)
-        self._auto_started = True
-        self.auto_wait_previous = False
-        self.append_log(f"后台计划触发：{name}（{task_names(keys)}）")
-        self._append_schedule_log(f"后台计划触发：{name}")
-        self._refresh_run_indicators()
-        try:
-            self._begin_auto_sequence(
-                keys,
-                exit_after=False,
-            )
-        except Exception as exc:  # noqa: BLE001 - never leave the background run stuck
-            self.append_log(f"后台计划启动失败：{exc}")
-            self._abort_auto_sequence(mark_done=False)
-            return False
-        return True
+        return self.sequence.start_background_plan(keys, name, marker=marker)
 
     # ------------------------------------------------ parallel plan lanes
     def _start_parallel_background_plan(
@@ -4109,70 +3383,13 @@ class GardenWindow(QMainWindow):
         client_keys: list[str],
         marker: str | None = None,
     ) -> bool:
-        if (
-            self._background_run_active
-            or self._auto_sequence_active
-            or self._parallel_run is not None
-            or self.worker is not None
-            or self.ww_engine_worker is not None
-            or self.nte_launch_worker is not None
-        ):
-            return False
-        if not self._try_auto_lock(quiet=True):
-            now = time.time()
-            if now - self._schedule_skip_logged_at >= 60.0:
-                self._schedule_skip_logged_at = now
-                self.append_log("后台计划：另一个 GardenPilot 任务正在运行，稍后重试。")
-            return False
-        lanes: list[AutoLaneState] = []
-        for lane_id, label, lane_keys in (
-            ("cloud", "云游戏轨", list(cloud_keys)),
-            ("client", "客户端轨", list(client_keys)),
-        ):
-            groups = self._build_auto_plans(lane_keys)
-            if not groups:
-                continue
-            lanes.append(
-                AutoLaneState(
-                    lane_id,
-                    label,
-                    lane_keys,
-                    groups,
-                )
-            )
-        if not lanes:
-            self._release_auto_lock()
-            return False
-        self._background_run_active = True
-        self._background_plan_name = name
-        self._background_marker = marker or "_".join(str(key) for key in keys)
-        self._auto_started = True
-        self.auto_wait_previous = False
-        self.auto_mode = True
-        self.auto_exit = False
-        self.auto_keys = list(keys)
-        self._auto_sequence_active = True
-        self._auto_error = ""
-        self._auto_run_failed = False
-        self._auto_summaries = []
-        self._auto_started_at = time.strftime("%Y-%m-%d %H:%M:%S")
-        self._parallel_statuses = {}
-        self._last_schedule_status = ""
-        run = ParallelAutoRun(name, self._background_marker, list(keys), lanes)
-        self._parallel_run = run
-        self.append_log(f"后台计划触发：{name}（{task_names(keys)}）")
-        self._append_schedule_log(f"后台计划触发：{name}")
-        lane_text = "；".join(
-            f"{lane.label}：{schedule_plan_name(lane.task_keys)}" for lane in lanes
+        return self.lanes.start_background_plan(
+            keys,
+            name,
+            cloud_keys=cloud_keys,
+            client_keys=client_keys,
+            marker=marker,
         )
-        self.append_log("并行计划轨道：" + lane_text)
-        self._append_schedule_log("并行计划轨道：" + lane_text)
-        self._refresh_run_indicators()
-        for lane in lanes:
-            QTimer.singleShot(
-                0, lambda lane_id=lane.lane_id: self._advance_parallel_lane(lane_id)
-            )
-        return True
 
     def _lane_callbacks(self, lane: AutoLaneState) -> AutoLaneCallbacks:
         if lane.callbacks is None:
@@ -4184,55 +3401,27 @@ class GardenWindow(QMainWindow):
             first_game = get_spec(keys[0]).game
         except Exception:
             return None
-        if first_game == "nte":
-            return self._nte_board_for_keys(keys)
-        if first_game == "dna":
-            return self._dna_board_for_keys(keys)
+        module = self.game_modules.get(first_game)
+        page = self.game_pages.get(first_game)
+        if module is not None and page is not None:
+            original = self.auto_keys if self._auto_sequence_active else ()
+            board = module.board_for_keys(page, orch_plan.report_keys(keys, original))
+            if board is not None:
+                return board
         return self.boards.get(first_game)
 
     def _format_parallel_status(self) -> str:
-        parts: list[str] = []
-        order: list[str] = []
-        run = self._parallel_run
-        if run is not None:
-            order = list(run.lanes.keys())
-        for lane_id in order or list(self._parallel_statuses.keys()):
-            text = self._parallel_statuses.get(lane_id, "")
-            if text:
-                parts.append(text)
-        return " ｜ ".join(parts)
+        return self.lanes.format_status()
 
     def _set_lane_status(
         self, lane: AutoLaneState, message: str, board: TaskBoard | None = None
     ) -> None:
-        if board is not None:
-            board.set_status(message)
-        text_value = str(message or "").strip()
-        if not text_value:
-            return
-        if lane.last_status == text_value:
-            return
-        lane.last_status = text_value
-        self._parallel_statuses[lane.lane_id] = f"{lane.label}：{text_value}"
-        combined = self._format_parallel_status()
-        if combined:
-            self._last_schedule_status = combined
-            if hasattr(self, "schedule_status"):
-                self.schedule_status.setText("当前步骤：" + combined)
-            tray = getattr(self, "tray", None)
-            if tray is not None:
-                tray.setToolTip("GardenPilot · " + combined)
-        self._append_schedule_log(f"{lane.label}：{text_value}")
-        self._sync_run_hud(update_passthrough=False)
+        self.lanes.set_lane_status(lane, message, board)
 
     def _begin_lane_report(
         self, lane: AutoLaneState, label: str, task_keys, game_keys
     ) -> None:
-        old = lane.recorder
-        if old is not None:
-            BackgroundTask(self).start(lambda _log: old.finish("stopped"))
-        lane.recorder = RunReportRecorder(label, list(task_keys), list(game_keys))
-        lane.recorder.start()
+        self.lanes.begin_lane_report(lane, label, task_keys, game_keys)
 
     def _finish_lane_report(
         self,
@@ -4242,983 +3431,77 @@ class GardenWindow(QMainWindow):
         on_done=None,
         blocking: bool = False,
     ) -> None:
-        recorder = lane.recorder
-        lane.recorder = None
-        if recorder is None:
-            if on_done is not None:
-                on_done()
-            return
-        if blocking:
-            # 停止/退出路径需要同步拿到摘要，避免聚合时缺项。
-            def record(summary) -> None:
-                if summary is not None:
-                    lane.summaries.append(summary)
-
-            self._finish_report_recorder(
-                recorder, outcome, error, on_done=record, blocking=True
-            )
-            if on_done is not None:
-                on_done()
-            return
-
-        def complete(summary) -> None:
-            if summary is not None:
-                lane.summaries.append(summary)
-            if on_done is not None:
-                on_done()
-
-        try:
-            self._finish_report_recorder(recorder, outcome, error, on_done=complete)
-        except Exception as exc:  # noqa: BLE001 - reporting must not stall a lane
-            self.append_log(f"保存运行报告失败：{exc}")
-            if on_done is not None:
-                on_done()
+        self.lanes.finish_lane_report(
+            lane, outcome, error, on_done=on_done, blocking=blocking
+        )
 
     def _advance_parallel_lane(self, lane_id: str) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
-        if lane_id in self._lane_release_pending:
-            return
-        if lane.active_kind or lane.thread is not None or lane.worker is not None:
-            return
-        if not lane.groups:
-            self._finish_parallel_lane(lane_id)
-            return
-        kind, keys = lane.groups.pop(0)
-        keys = list(keys)
-        lane.current_kind = kind
-        lane.current_keys = list(keys)
-        lane.step_failed = False
-        lane.step_error = ""
-        target_game = self._plan_target_game(kind, keys)
-        if target_game and not self._release_lane_game_for_next(
-            lane,
-            target_game,
-            on_result=lambda ok, lid=lane_id: self._resume_parallel_lane_release(lid, ok),
-        ):
-            return
-        self._start_parallel_lane_step(lane_id, lane, kind, keys)
+        self.lanes.advance_lane(lane_id)
 
     def _resume_parallel_lane_release(self, lane_id: str, ok: bool) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
-        kind = lane.current_kind
-        keys = list(lane.current_keys)
-        if not ok:
-            if kind and keys:
-                lane.groups.insert(0, (kind, keys))
-            lane.current_kind = ""
-            lane.current_keys = []
-            QTimer.singleShot(
-                3000, lambda lid=lane_id: self._advance_parallel_lane(lid)
-            )
-            return
-        self._start_parallel_lane_step(lane_id, lane, kind, keys)
+        self.lanes.resume_lane_release(lane_id, ok)
 
     def _start_parallel_lane_step(
         self, lane_id: str, lane: AutoLaneState, kind: str, keys: list[str]
     ) -> None:
-        if kind == "engine":
-            lane.active_game = "wuthering"
-            lane.active_label = schedule_plan_name(keys) or "鸣潮每日"
-            lane.active_kind = "ww_starting"
-            board = self.boards.get("wuthering")
-            self.append_log(
-                "自动模式启动：" + lane.active_label + f"（{lane.label}）", board
-            )
-            self._append_schedule_log(
-                f"开始模块（{lane.label}）：{lane.active_label}"
-            )
-            QTimer.singleShot(
-                300, lambda lid=lane_id, group=keys: self._start_lane_ww_engine(lid, group)
-            )
-            return
-        lane.active_game = self._plan_target_game(kind, keys)
-        lane.active_label = schedule_plan_name(keys) or task_names(keys)
-        lane.active_kind = "worker_starting"
-        board = self._select_plan_board(keys, switch_ui=False)
-        self.append_log(
-            "自动模式启动：" + lane.active_label + f"（{lane.label}）", board
-        )
-        self._append_schedule_log(f"开始模块（{lane.label}）：{lane.active_label}")
-        QTimer.singleShot(
-            0,
-            lambda lid=lane_id, group=keys: self._start_lane_worker_group(
-                lid, group, True
-            ),
-        )
+        self.lanes.start_lane_step(lane_id, lane, kind, keys)
 
-    def _start_lane_ww_engine(self, lane_id: str, keys: list[str]) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.active_kind != "ww_starting":
-            return
-        launching = find_game_window("wuthering") is None
-        if launching:
-            self._append_ww_engine_log("未找到鸣潮窗口，正在启动游戏…", self.ww_page.daily.log_view)
-            if not is_admin():
-                self._append_ww_engine_log(
-                    "提示：自动启动游戏需要管理员权限，请以管理员身份运行 GardenPilot。",
-                    self.ww_page.daily.log_view,
-                )
-        settings = self.ww_page.daily.settings()
-        save_daily_settings(settings)
-        self._begin_lane_report(lane, "鸣潮每日", ["daily"], ["wuthering"])
-        status_label = self.ww_page.daily.status_label
-        if status_label is not None:
-            status_label.setText(
-                "正在启动游戏…" if launching else "启动鸣潮每日流程…"
-            )
-        callbacks = self._lane_callbacks(lane)
+    def _on_lane_step_log(self, lane_id: str, message: str) -> None:
+        self.lanes.on_executor_log(lane_id, message)
 
-        def bind(thread: QThread, worker) -> None:
-            lane.thread = thread
-            lane.worker = worker
-            lane.active_kind = "ww_engine"
-            lane.target = self.boards.get("wuthering")
+    def _on_lane_step_status(self, lane_id: str, message: str) -> None:
+        self.lanes.on_executor_status(lane_id, message)
 
-        launch_ww_engine(
-            self,
-            "daily",
-            settings,
-            log_targets=(callbacks.ww_log,),
-            finished_targets=(callbacks.ww_finished,),
-            thread_finished=lambda th, lid=lane_id: self._clear_lane_thread(lid, th),
-            bind=bind,
-        )
-        self._set_ww_engine_running(True)
+    def _on_lane_step_preview(self, lane_id: str, frame) -> None:
+        self.lanes.on_executor_preview(lane_id, frame)
 
-    def _on_lane_ww_log(self, lane_id: str, message: str) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        if self.ww_page.daily.log_view is not None:
-            self._append_ww_engine_log(message, self.ww_page.daily.log_view)
-        if lane.recorder is not None:
-            lane.recorder.log(message)
+    def _on_lane_step_failed(self, lane_id: str, message: str) -> None:
+        self.lanes.on_executor_failed(lane_id, message)
 
-    def _on_lane_ww_finished(self, lane_id: str, ok: bool) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
-        worker = lane.worker
-        stopped = bool(
-            run.aborted
-            or lane.stopping
-            or (
-                worker is not None
-                and getattr(worker, "stop_event", None) is not None
-                and worker.stop_event.is_set()
-            )
-        )
-        outcome = "stopped" if stopped else ("success" if ok else "failed")
-        error = "" if ok or stopped else "每日任务引擎返回失败"
-        _append_runtime_log(
-            f"parallel ww finished lane={lane_id} ok={ok} stopped={stopped}"
-        )
-        if not ok and not stopped:
-            lane.failed = True
-            lane.error = error
-        state_text = "已停止" if stopped else ("已完成" if ok else "运行失败")
-        try:
-            self._set_ww_engine_running(False)
-            if self.ww_page.daily.status_label is not None:
-                self.ww_page.daily.status_label.setText(state_text)
-            self._set_lane_status(
-                lane, state_text, self.boards.get("wuthering")
-            )
-            self._append_schedule_log(f"鸣潮每日（{lane.label}）：" + state_text)
-        except Exception as exc:  # noqa: BLE001 - UI refresh must not stall the lane
-            self.append_log(f"刷新每日任务状态失败：{exc}")
+    def _on_lane_step_finished(self, lane_id: str) -> None:
+        self.lanes.on_executor_finished(lane_id)
 
-        def after_report() -> None:
-            lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
-            if run.aborted or stopped:
-                lane.done = True
-                self._maybe_finalize_aborted_parallel_run()
-                return
-            self._schedule_parallel_lane_advance(lane_id, 500)
-
-        self._finish_lane_report(lane, outcome, error, on_done=after_report)
-
-    def _start_lane_worker_group(
-        self, lane_id: str, keys: list[str], allow_launch: bool = True
-    ) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done or lane.active_kind != "worker_starting":
-            return
-        try:
-            first_game = get_spec(keys[0]).game
-        except Exception as exc:  # noqa: BLE001 - surfaced on the lane
-            lane.failed = True
-            lane.error = str(exc)
-            lane.active_kind = ""
-            self._append_schedule_log(f"{lane.label}启动失败：{exc}")
-            self._schedule_parallel_lane_advance(lane_id, 0)
-            return
-        if (
-            first_game == "nte"
-            and allow_launch
-            and find_game_window(get_game("nte")) is None
-        ):
-            self._start_lane_nte_launch(lane_id, keys)
-            return
-        module = REGISTRY.get(first_game)
-        if not getattr(module, "owns_game_session", False):
-            game = get_game(first_game)
-            if find_game_window(game) is None:
-                message = f"没有找到{game.name}窗口，请先启动游戏并进入大世界"
-                self.append_log("自动模式：" + message, lane.target)
-                lane.failed = True
-                lane.step_failed = True
-                lane.error = message
-                lane.step_error = message
-                lane.active_kind = ""
-                lane.current_kind = ""
-                lane.current_keys = []
-                self._set_lane_status(lane, "运行失败", lane.target)
-                self._append_schedule_log(f"{lane.label}失败：{message}")
-                self._schedule_parallel_lane_advance(lane_id, 0)
-                return
-        target = self._lane_board_for_keys(keys)
-        if first_game in ("nte", "wuthering"):
-            ensure_game_window_size(
-                get_game(first_game),
-                lambda message, t=target: self.append_log(message, t),
-            )
-        if not getattr(lane, "active_game", ""):
-            lane.active_game = first_game
-        game_keys = list(dict.fromkeys(get_spec(key).game for key in keys))
-        run_label = report_task_label(keys) or task_names(keys)
-        self._begin_lane_report(lane, run_label, keys, game_keys)
-        if "dna" in game_keys:
-            from garden_pilot.dna.tasks import set_close_on_finish
-
-            set_close_on_finish(True)
-        use_ocr = bool(target.ocr_check.isChecked()) if target is not None else True
-        foreground = (
-            bool(target.foreground_check.isChecked()) if target is not None else False
-        )
-        thread = QThread(self)
-        worker = Worker(keys, use_ocr, foreground)
-        callbacks = self._lane_callbacks(lane)
-        lane.thread = thread
-        lane.worker = worker
-        lane.active_kind = "worker"
-        lane.target = target
-        lane.run_exit_game = bool(
-            target is not None
-            and getattr(target, "exit_after_check", None) is not None
-            and target.exit_after_check.isChecked()
-        )
-        self._launch_worker(
-            thread,
-            worker,
-            connections=(
-                (worker.log, callbacks.worker_log),
-                (worker.status, callbacks.worker_status),
-                (worker.preview, callbacks.worker_preview),
-                (worker.failed, callbacks.worker_failed),
-                (worker.finished, callbacks.worker_finished),
-            ),
-            on_thread_finished=lambda th=thread, lid=lane_id: self._clear_lane_thread(lid, th),
-        )
-        if target is not None:
-            target.set_running(True)
-            self._set_lane_status(lane, "运行中", target)
-        self.append_log(f"开始运行：{run_label}（{lane.label}）", target)
-        self._append_schedule_log(f"开始运行（{lane.label}）：{run_label}")
-        self._refresh_run_indicators()
-        _append_runtime_log(
-            f"parallel worker start lane={lane_id} keys={keys} game={first_game}"
-        )
-
-    def _start_lane_nte_launch(self, lane_id: str, keys: list[str]) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.active_kind != "worker_starting":
-            return
-        target = self._lane_board_for_keys(keys)
-        lane.target = target
-        self.append_log("未找到异环窗口，正在启动游戏…", target)
-        if not is_admin():
-            self.append_log(
-                "提示：自动启动异环需要管理员权限，请以管理员身份运行 GardenPilot。",
-                target,
-            )
-        if target is not None:
-            target.set_running(True)
-            target.set_status("正在启动异环…")
-        callbacks = self._lane_callbacks(lane)
-        launched: dict[str, QThread] = {}
-
-        def bind(thread: QThread, worker: NteLaunchWorker) -> None:
-            launched["thread"] = thread
-            lane.thread = thread
-            lane.worker = worker
-            lane.active_kind = "nte_launch"
-
-        def on_thread_finished() -> None:
-            self._clear_lane_thread(lane_id, launched["thread"])
-
-        launch_nte_thread(
-            self,
-            log_targets=(callbacks.launch_log,),
-            finished_targets=(callbacks.launch_finished,),
-            thread_finished=on_thread_finished,
-            bind=bind,
-        )
-
-    def _on_lane_launch_log(self, lane_id: str, message: str) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        self.append_log(message, lane.target)
-        if not message.startswith("正在等待异环启动器"):
-            self._append_schedule_log(f"{lane.label}：{message}")
-
-    def _on_lane_launch_finished(self, lane_id: str, ok: bool) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
-        worker = lane.worker
-        cancelled = bool(
-            run.aborted
-            or lane.stopping
-            or (
-                worker is not None
-                and getattr(worker, "stop_event", None) is not None
-                and worker.stop_event.is_set()
-            )
-        )
-        if not ok and not cancelled:
-            lane.failed = True
-            lane.error = "异环启动失败。"
-        _append_runtime_log(
-            f"parallel nte launch finished lane={lane_id} ok={ok} cancelled={cancelled}"
-        )
-        self._append_schedule_log(
-            "异环启动完成，开始执行任务。"
-            if ok
-            else ("异环启动已停止。" if cancelled else "异环启动失败。")
-        )
-        if lane.target is not None:
-            lane.target.set_running(False)
-        if run.aborted or cancelled:
-            lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
-            lane.done = True
-            self._maybe_finalize_aborted_parallel_run()
-            return
-        if ok:
-            if lane.target is not None:
-                lane.target.set_status("启动完成")
-            QTimer.singleShot(
-                0, lambda lid=lane_id: self._wait_lane_launch_then_worker(lid, 0)
-            )
-            return
-        if lane.target is not None:
-            lane.target.set_status("启动失败")
-        self.append_log("自动模式：未能启动异环，跳过本项。", lane.target)
-        lane.active_kind = ""
-        lane.current_kind = ""
-        lane.current_keys = []
-        self._schedule_parallel_lane_advance(lane_id, 0)
-
-    def _wait_lane_launch_then_worker(self, lane_id: str, attempts: int = 0) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done or lane.active_kind != "nte_launch":
-            return
-        if lane.thread is not None or lane.worker is not None:
-            if attempts > 300:
-                lane.failed = True
-                lane.error = "异环启动线程未及时退出。"
-                self._abort_parallel_run(mark_done=False)
-                return
-            QTimer.singleShot(
-                200, lambda: self._wait_lane_launch_then_worker(lane_id, attempts + 1)
-            )
-            return
-        lane.active_kind = "worker_starting"
-        self._start_lane_worker_group(lane_id, list(lane.current_keys), False)
-
-    def _on_lane_worker_log(self, lane_id: str, message: str) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        self.append_log(message, lane.target)
-        if lane.recorder is not None:
-            lane.recorder.log(message)
-        if str(message).startswith("开始任务："):
-            self._sync_run_hud(update_passthrough=False)
-
-    def _on_lane_worker_status(self, lane_id: str, message: str) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        self._set_lane_status(lane, message, lane.target)
-
-    def _on_lane_worker_preview(self, lane_id: str, frame) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        if lane.recorder is not None:
-            lane.recorder.frame(frame)
-        self.show_frame(frame, lane.target)
-
-    def _on_lane_worker_failed(self, lane_id: str, message: str) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        text_value = str(message)
-        lane.step_failed = True
-        lane.step_error = text_value
-        lane.failed = True
-        lane.error = text_value
-        if lane.recorder is not None:
-            lane.recorder.add_issue("运行失败", text_value)
-        self._set_lane_status(lane, "运行失败", lane.target)
-        self._append_schedule_log(f"失败（{lane.label}）：" + text_value)
-
-    def _on_lane_worker_finished(self, lane_id: str) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
-        worker = lane.worker
-        stopped = bool(
-            run.aborted
-            or lane.stopping
-            or (worker is not None and getattr(worker, "stop_requested", False))
-        )
-        outcome = "stopped" if stopped else (
-            "failed" if lane.step_failed else "success"
-        )
-        label = lane.active_label or schedule_plan_name(lane.current_keys) or "任务"
-        error = lane.step_error if outcome == "failed" else ""
-        _append_runtime_log(
-            f"parallel worker finished lane={lane_id} outcome={outcome} "
-            f"target={type(lane.target).__name__ if lane.target else '?'}"
-        )
-        target = lane.target
-        try:
-            if target is not None:
-                target.set_running(False)
-            state_text = {
-                "stopped": "已停止",
-                "failed": "运行失败",
-            }.get(outcome, "已完成")
-            self._set_lane_status(lane, state_text, target)
-            self._append_schedule_log(
-                f"运行结束（{lane.label}）：{label}"
-                + ("（有失败项）" if outcome == "failed" else "")
-            )
-        except Exception as exc:  # noqa: BLE001 - UI refresh must not stall a lane
-            self.append_log(f"刷新任务状态失败：{exc}")
-        exit_game = lane.run_exit_game
-        lane.run_exit_game = False
-
-        def advance() -> None:
-            if run.aborted or stopped:
-                lane.done = True
-                self._maybe_finalize_aborted_parallel_run()
-                return
-            self._schedule_parallel_lane_advance(lane_id, 600)
-
-        def after_report() -> None:
-            lane.step_failed = False
-            lane.step_error = ""
-            lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
-            if exit_game and not stopped and outcome == "success":
-                self._close_lane_target_game(lane, target, on_done=lambda _ok: advance())
-                return
-            advance()
-
-        self._finish_lane_report(lane, outcome, error, on_done=after_report)
-
-    def _clear_lane_thread(self, lane_id: str, thread) -> None:
-        run = self._parallel_run
-        if run is None:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None:
-            return
-        if lane.thread is thread:
-            lane.thread = None
-            lane.worker = None
-        if run.aborted:
-            self._maybe_finalize_aborted_parallel_run()
+    def _on_lane_step_closed(self, lane_id: str, executor) -> None:
+        self.lanes.on_executor_closed(lane_id, executor)
 
     def _schedule_parallel_lane_advance(self, lane_id: str, delay: int = 600) -> None:
-        QTimer.singleShot(
-            int(delay), lambda lid=lane_id: self._wait_and_advance_parallel_lane(lid, 0)
-        )
+        self.lanes.schedule_lane_advance(lane_id, delay)
 
     def _wait_and_advance_parallel_lane(
         self, lane_id: str, attempts: int = 0
     ) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
-        if lane.thread is not None or lane.worker is not None or lane.active_kind:
-            if attempts > 300:
-                lane.failed = True
-                lane.error = "上一模块超过 60 秒仍未退出，已停止并行计划。"
-                self.append_log(
-                    f"{lane.label}：上一模块超过 60 秒仍未退出，停止后续模块。"
-                )
-                self._append_schedule_log(
-                    f"{lane.label}：上一模块未退出，停止后续模块。"
-                )
-                self._abort_parallel_run(mark_done=False)
-                return
-            QTimer.singleShot(
-                200,
-                lambda: self._wait_and_advance_parallel_lane(lane_id, attempts + 1),
-            )
-            return
-        self._advance_parallel_lane(lane_id)
+        self.lanes.wait_and_advance_lane(lane_id, attempts)
 
     def _release_lane_game_for_next(
         self, lane: AutoLaneState, next_game: str, on_result=None
     ) -> bool:
-        previous = lane.active_game
-        if not previous or previous == next_game:
-            return True
-        try:
-            game_name = get_game(previous).name
-        except KeyError:
-            lane.active_game = ""
-            return True
-        module = REGISTRY.get(previous)
-        if module is None:
-            lane.active_game = ""
-            return True
-        if lane.lane_id in self._lane_release_pending:
-            return False
-        self._lane_release_pending.add(lane.lane_id)
-        self.append_log(
-            f"自动模式（{lane.label}）：关闭{game_name}后再继续下一个模块…"
-        )
-        self._append_schedule_log(f"{lane.label}：等待{game_name}完全退出…")
+        return self.lanes.release_lane_game(lane, next_game, on_result=on_result)
 
-        def log(message: str) -> None:
-            self.append_log(message)
-            self._append_schedule_log(message)
-
-        def done(closed: bool) -> None:
-            self._lane_release_pending.discard(lane.lane_id)
-            if closed:
-                lane.active_game = ""
-                self._append_schedule_log(
-                    f"{lane.label}：{game_name}已完全退出，继续下一个模块。"
-                )
-            else:
-                self._append_schedule_log(
-                    f"{lane.label}：{game_name}仍在退出，暂不启动下一个模块。"
-                )
-                self.append_log(
-                    f"自动模式（{lane.label}）：{game_name}仍有进程未退出，3 秒后重试，"
-                    "避免前后模块同时操作。"
-                )
-            if on_result is not None:
-                on_result(bool(closed))
-
-        def fail(message: str) -> None:
-            log(f"关闭{game_name}失败：{message}")
-            done(False)
-
-        self._close_session_async(
-            lambda log_cb: bool(module.close_session(log_cb)),
-            log,
-            done,
-            on_error=fail,
-        )
-        return False
-
-    def _close_lane_target_game(self, lane: AutoLaneState, target, on_done=None) -> None:
-        if target is None:
-            if on_done is not None:
-                on_done(False)
-            return
-        game_key = str(getattr(target, "game_key", "") or "")
-        if not game_key:
-            if on_done is not None:
-                on_done(False)
-            return
-        try:
-            game_name = get_game(game_key).name
-        except KeyError:
-            if on_done is not None:
-                on_done(False)
-            return
-        launcher_note = "和启动器" if game_key == "nte" else ""
-        self.append_log(
-            f"任务结束，正在关闭{game_name}游戏{launcher_note}…", target
-        )
-
-        def log_close(message: str) -> None:
-            self.append_log(message, target)
-            self._append_schedule_log(message)
-
-        def done(close_ok: bool) -> None:
-            if close_ok and lane.active_game == game_key:
-                lane.active_game = ""
-            if on_done is not None:
-                on_done(bool(close_ok))
-
-        def fail(message: str) -> None:
-            self.append_log(f"关闭{game_name}游戏失败：{message}", target)
-            done(False)
-
-        def closer(emit) -> bool:
-            if game_key == "nte":
-                return bool(close_nte_session(emit))
-            return bool(close_game_session(game_key, emit))
-
-        self._close_session_async(closer, log_close, done, on_error=fail)
+    def _close_lane_target_game(
+        self, lane: AutoLaneState, target, on_done=None
+    ) -> None:
+        self.lanes.close_lane_target_game(lane, target, on_done=on_done)
 
     def _finish_parallel_lane(self, lane_id: str) -> None:
-        run = self._parallel_run
-        if run is None or run.aborted or run.finished:
-            return
-        lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
-            return
+        self.lanes.finish_lane(lane_id)
 
-        def complete() -> None:
-            if lane.recorder is not None:
-                self._finish_lane_report(lane, "stopped", "任务未开始", blocking=True)
-            lane.done = True
-            lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
-            state_text = "运行失败" if lane.failed else "已完成"
-            self._set_lane_status(lane, state_text, lane.target)
-            self._append_schedule_log(f"{lane.label}完成（{state_text}）。")
-            self._maybe_finish_parallel_run()
-
-        complete()
-
-    def _aggregate_parallel_summary(
-        self, run: ParallelAutoRun, outcome: str | None = None
-    ) -> dict:
-        summaries: list[dict] = []
-        for lane in run.lanes.values():
-            summaries.extend(lane.summaries)
-        outcome = self._resolve_run_outcome(
-            outcome, summaries, any(lane.failed for lane in run.lanes.values())
-        )
-        lane_parts: list[str] = []
-        for lane in run.lanes.values():
-            lane_label = schedule_plan_name(lane.task_keys) or lane.label
-            lane_parts.append(f"{lane.label}：{lane_label}")
-        errors: list[str] = []
-        for summary in summaries:
-            error_text = str(summary.get("error") or "").strip()
-            if error_text and error_text not in errors:
-                errors.append(error_text)
-        for lane in run.lanes.values():
-            error_text = str(lane.error or "").strip()
-            if error_text and error_text not in errors:
-                errors.append(error_text)
-        failures = self._summary_failures(summaries)
-        failed_games = {item.get("game") for item in failures}
-        for lane in run.lanes.values():
-            if not lane.failed or not lane.error:
-                continue
-            game_name = ""
-            try:
-                game_name = get_game(get_spec(lane.task_keys[0]).game).name
-            except Exception:
-                pass
-            if game_name and game_name in failed_games:
-                continue
-            failures.append(
-                {
-                    "game": game_name,
-                    "module": lane.label,
-                    "flow": lane.label,
-                    "error": str(lane.error),
-                }
-            )
-            failed_games.add(game_name)
-        label = run.plan_name or schedule_plan_name(run.auto_keys) or "计划任务"
-        task_results: list[dict] = []
-        for lane in run.lanes.values():
-            lane_entries = [
-                entry
-                for entry in (_task_result_entry(item) for item in lane.summaries)
-                if entry is not None
-            ]
-            if lane.failed and not any(
-                row["outcome"] == "failed" for row in lane_entries
-            ):
-                lane_entries.append(
-                    {
-                        "name": schedule_plan_name(lane.task_keys) or lane.label,
-                        "outcome": "failed",
-                        "flow": lane.label,
-                        "error": str(lane.error or "").strip(),
-                    }
-                )
-            task_results.extend(lane_entries)
-        if not task_results:
-            task_results.append(
-                {
-                    "name": label,
-                    "outcome": outcome,
-                    "flow": "",
-                    "error": "",
-                }
-            )
-        return self._build_run_summary(
-            label=label,
-            outcome=outcome,
-            summaries=summaries,
-            tasks=["；".join(lane_parts)],
-            started_at=run.started_at,
-            seconds=max(0, int((datetime.now() - run.started_dt).total_seconds())),
-            errors=errors,
-            failures=failures,
-            task_results=task_results,
-        )
+    def _aggregate_parallel_summary(self, run, outcome: str | None = None) -> dict:
+        return orch_summary.aggregate_parallel_summary(run, outcome)
 
     def _maybe_finish_parallel_run(self) -> None:
-        run = self._parallel_run
-        if run is None or run.finished or run.aborted:
-            return
-        if not all(
-            lane.done and lane.thread is None and lane.worker is None
-            for lane in run.lanes.values()
-        ):
-            return
-        run.finished = True
-        outcome = (
-            "failed" if any(lane.failed for lane in run.lanes.values()) else "success"
-        )
-        if outcome == "success" and self.auto_keys:
-            self._mark_plan_done(self.auto_keys)
-        elif outcome == "failed":
-            self.append_log("计划存在失败项，不写当日完成标记，便于补跑。")
-        notification = self._aggregate_parallel_summary(run, outcome)
-        self._parallel_run = None
-        self._parallel_statuses = {}
-        self._auto_sequence_active = False
-        self._background_run_active = False
-        self._background_plan_name = ""
-        self._background_marker = ""
-        self._auto_started = False
-        self.auto_mode = False
-        self.auto_exit = False
-        self._release_auto_lock()
-        self._append_schedule_log(
-            "全部计划模块已完成。" if outcome == "success" else "并行计划结束（有失败项）。"
-        )
-        self._last_schedule_status = "已完成" if outcome == "success" else "有失败项"
-        if hasattr(self, "schedule_status"):
-            self.schedule_status.setText("当前步骤：" + self._last_schedule_status)
-        self._refresh_run_indicators()
-        if notification and (notification.get("tasks") or outcome == "failed"):
-            self._notify_run_finished(notification, is_auto=True)
-        self._auto_summaries = []
-        self._auto_started_at = ""
-        self._auto_error = ""
-        self._auto_run_failed = outcome == "failed"
-        if hasattr(self, "refresh_schedules"):
-            self.refresh_schedules()
-        self.append_log(
-            "并行计划完成，GardenPilot 继续在托盘运行。"
-            if outcome == "success"
-            else "并行计划结束，存在失败项，GardenPilot 继续在托盘运行。"
-        )
-        QTimer.singleShot(1500, self._pump_schedule_queue)
+        self.lanes.maybe_finish_run()
 
     def _abort_parallel_run(self, mark_done: bool = True) -> None:
-        run = self._parallel_run
-        if run is None or run.finalized:
-            return
-        if not run.aborted:
-            run.aborted = True
-            if mark_done and self.auto_keys:
-                self._mark_plan_done(self.auto_keys)
-            self._schedule_queue.clear()
-            for lane in run.lanes.values():
-                lane.stopping = True
-                worker = lane.worker
-                if worker is not None:
-                    try:
-                        worker.stop()
-                    except Exception:
-                        pass
-                elif lane.thread is None:
-                    lane.active_kind = ""
-                    lane.done = True
-                if lane.target is not None:
-                    try:
-                        stop_button = getattr(lane.target, "stop_button", None)
-                        if stop_button is not None:
-                            stop_button.setEnabled(False)
-                        self._set_lane_status(lane, "正在停止…", lane.target)
-                    except Exception:
-                        pass
-            self._append_schedule_log("并行计划正在停止…")
-            if hasattr(self, "schedule_status"):
-                self.schedule_status.setText("当前步骤：正在停止…")
-            self._refresh_run_indicators()
-        self._maybe_finalize_aborted_parallel_run()
+        self.lanes.abort_run(mark_done=mark_done)
 
     def _maybe_finalize_aborted_parallel_run(self) -> None:
-        run = self._parallel_run
-        if run is None or not run.aborted or run.finalized:
-            return
-        for lane in run.lanes.values():
-            if lane.thread is not None or lane.worker is not None:
-                return
-        for lane in run.lanes.values():
-            if lane.recorder is not None:
-                self._finish_lane_report(lane, "stopped", "", blocking=True)
-            lane.active_kind = ""
-            lane.done = True
-        self._finalize_parallel_abort()
+        self.lanes.maybe_finalize_aborted_run()
 
     def _finalize_parallel_abort(self) -> None:
-        run = self._parallel_run
-        if run is None or run.finalized:
-            return
-        run.finalized = True
-        notification = self._aggregate_parallel_summary(run, "stopped")
-        self._parallel_run = None
-        self._parallel_statuses = {}
-        self._auto_sequence_active = False
-        self._background_run_active = False
-        self._background_plan_name = ""
-        self._background_marker = ""
-        self._auto_started = False
-        self.auto_mode = False
-        self.auto_exit = False
-        self._release_auto_lock()
-        self._schedule_queue.clear()
-        self._refresh_run_indicators()
-        self._last_schedule_status = "已停止"
-        if hasattr(self, "schedule_status"):
-            self.schedule_status.setText("当前步骤：已停止")
-        self._append_schedule_log("并行计划已停止，GardenPilot 保持运行。")
-        if notification and (notification.get("tasks") or notification.get("error")):
-            self._notify_run_finished(notification, is_auto=True)
-        self._auto_summaries = []
-        self._auto_started_at = ""
-        self._auto_error = ""
-        self._auto_run_failed = False
-        if hasattr(self, "refresh_schedules"):
-            self.refresh_schedules()
+        self.lanes.finalize_abort()
 
     def _shutdown_parallel_run_for_exit(self) -> bool:
-        run = self._parallel_run
-        if run is None:
-            return True
-        run.aborted = True
-        for lane in run.lanes.values():
-            lane.stopping = True
-            worker = lane.worker
-            if worker is not None:
-                try:
-                    worker.stop()
-                except Exception:
-                    pass
-            if lane.recorder is not None:
-                self._finish_lane_report(lane, "stopped", "GardenPilot 已退出", blocking=True)
-        for lane in run.lanes.values():
-            thread = lane.thread
-            if thread is None:
-                continue
-            try:
-                thread.quit()
-            except Exception:
-                pass
-            if not thread.wait(15000):
-                _append_runtime_log(
-                    f"parallel lane thread did not stop within 15s lane={lane.lane_id}"
-                )
-                return False
-        run.finalized = True
-        self._parallel_run = None
-        self._parallel_statuses = {}
-        self._auto_sequence_active = False
-        self._background_run_active = False
-        self._background_plan_name = ""
-        self._background_marker = ""
-        self._auto_started = False
-        self.auto_mode = False
-        self.auto_exit = False
-        self._release_auto_lock()
-        self._refresh_run_indicators()
-        return True
-
-    def _nte_board_for_keys(self, keys) -> QWidget | None:
-        nte_page = getattr(self, "nte_page", None)
-        panels = nte_page.panels if nte_page is not None else None
-        if not panels:
-            return self.boards.get("nte")
-        if "nte_routine" in keys or any(
-            key in NTE_DAILY_STEPS for key in keys if key != "nte_gift"
-        ):
-            return panels[0]
-        if "nte_gift" in keys:
-            return panels[2]
-        return panels[1]
+        return self.lanes.shutdown_for_exit()
 
     def relaunch_as_admin(self) -> None:
         import ctypes
@@ -5312,25 +3595,12 @@ class GardenWindow(QMainWindow):
                 return
         self._release_auto_lock()
         self._finish_report("stopped", blocking=True)
-        if self.worker is not None:
-            self.worker.stop()
-        if self.thread is not None:
-            self.thread.quit()
-            if not self.thread.wait(15000):
-                _append_runtime_log("worker thread did not stop within 15s")
-                event.ignore()
-                return
-        if self.ww_engine_worker is not None or self.ww_engine_thread is not None:
-            if not self.ww_engine_controller.shutdown(15000):
-                _append_runtime_log("engine thread did not stop within 15s")
-                event.ignore()
-                return
-        if self.nte_launch_worker is not None:
-            self.nte_launch_worker.stop()
-        if self.nte_launch_thread is not None:
-            self.nte_launch_thread.quit()
-            if not self.nte_launch_thread.wait(15000):
-                _append_runtime_log("launcher thread did not stop within 15s")
+        step = self._step
+        if step is not None:
+            if not step.shutdown(15000):
+                _append_runtime_log(
+                    f"step thread did not stop within 15s kind={getattr(step, 'kind', '?')}"
+                )
                 event.ignore()
                 return
         if self.diagnostics_thread is not None:
@@ -5414,6 +3684,7 @@ class GardenWindow(QMainWindow):
     def _rebuild_schedule_cards(self, plans: list[Plan]) -> None:
         self._clear_layout(self.schedule_cards_layout)
         self._schedule_cards = []
+        self.plan_count.setText(f"共 {len(plans)} 项")
         selected = getattr(self, "_selected_schedule_id", "")
         if not plans:
             empty = QFrame()
@@ -5431,10 +3702,12 @@ class GardenWindow(QMainWindow):
             self.schedule_cards_layout.addWidget(empty)
         else:
             ordered = self._sorted_plans(plans)
-            header = QLabel(f"计划 · {len(ordered)}")
-            header.setObjectName("scheduleSection")
-            self.schedule_cards_layout.addWidget(header)
-            for plan in ordered:
+            for index, plan in enumerate(ordered):
+                if index:
+                    rule = QFrame()
+                    rule.setObjectName("paperRule")
+                    rule.setFixedHeight(1)
+                    self.schedule_cards_layout.addWidget(rule)
                 running = bool(
                     self._background_run_active
                     and getattr(self, "_background_marker", "") == plan.id
@@ -5466,18 +3739,18 @@ class GardenWindow(QMainWindow):
                 )
                 card.selected.connect(self._select_schedule_card)
                 card.set_selected(plan.id == selected)
-                self.schedule_cards_layout.addWidget(card)
+                self.schedule_cards_layout.addWidget(card, 1)
                 self._schedule_cards.append(card)
-        self.schedule_cards_layout.addStretch(1)
+        if len(plans) < 2:
+            self.schedule_cards_layout.addStretch(1)
 
     def _rebuild_one_off_list(self, one_offs: list[OneOffPlan]) -> None:
         self._clear_layout(self.one_off_rows_layout)
         self._one_off_rows = []
+        self.one_off_panel.setFixedHeight(142 if len(one_offs) > 1 else 112)
+        self.one_off_hint.setVisible(not one_offs)
+        self.one_off_scroll.setVisible(bool(one_offs))
         if not one_offs:
-            empty = QLabel("暂无一次性计划。")
-            empty.setObjectName("hint")
-            self.one_off_rows_layout.addWidget(empty)
-            self.one_off_rows_layout.addStretch(1)
             return
         today_text = datetime.now().date().isoformat()
         for item in one_offs:
@@ -5604,7 +3877,8 @@ class GardenWindow(QMainWindow):
     def _refresh_harvest(self) -> None:
         """按逻辑日汇总今日每日任务的完成状态与其他已完成任务。"""
         card = getattr(self, "harvest_card", None)
-        if card is None:
+        library = getattr(self, "library_page", None)
+        if card is None and library is None:
             return
         reset_hour = int(getattr(self.app_settings, "daily_reset_hour", 5))
         today = logical_day(reset_hour)
@@ -5623,7 +3897,8 @@ class GardenWindow(QMainWindow):
             return f"{clock} {suffix}".strip()
 
         states: dict[str, tuple[str, str]] = {}
-        for task_key in ("daily", "nte_routine", "dna_daily"):
+        daily_keys = [entry for _game, entry in REGISTRY.daily_entries()]
+        for task_key in daily_keys:
             matches = [
                 entry
                 for entry in today_entries
@@ -5652,13 +3927,22 @@ class GardenWindow(QMainWindow):
             else:
                 states[task_key] = ("running", stamp_time(entry, "运行中"))
 
+        self._harvest_running = self._running_daily_keys()
+        for task_key in self._harvest_running:
+            if states[task_key][0] != "done":
+                states[task_key] = ("running", "每日任务正在执行。")
         done_count = sum(1 for state, _detail in states.values() if state == "done")
         summary = (
-            f"今日已领 {done_count} / 3 项每日任务。"
+            f"今日已领 {done_count} / {len(daily_keys)} 项每日任务。"
             if done_count
             else "今日尚未盖章。"
         )
-        card.set_harvest(states, summary)
+        if card is not None:
+            card.set_harvest(states, summary)
+        if library is not None:
+            library.set_states(states)
+            if self.pages.currentWidget() is library:
+                self.page_meta.setText(f"{len(library.cards)} 款游戏 · 今日已领 {done_count} 款")
 
     def _select_schedule_card(self, plan: Plan) -> None:
         self._selected_schedule_id = plan.id
@@ -5811,15 +4095,14 @@ class GardenWindow(QMainWindow):
         if dialog.exec() != QDialog.Accepted:
             return
         values = dialog.values()
-        if "daily" in values["tasks"]:
-            save_daily_settings(self.ww_page.daily.settings())
-        if "nte_routine" in values["tasks"]:
-            nte_page = getattr(self, "nte_page", None)
-            routine_page = nte_page.panels[0] if nte_page is not None else None
-            try:
-                routine_page._save()
-            except Exception:
-                pass
+        tasks = list(values["tasks"])
+        for module in REGISTRY.modules:
+            entry = module.daily_entry()
+            if entry and entry in tasks:
+                try:
+                    module.sync_page_settings(self)
+                except Exception:  # noqa: BLE001 - saving page settings must not block
+                    pass
         plans = load_plans()
         values["name"] = unique_plan_name(plans, values["name"])
         plan = Plan(
@@ -6041,7 +4324,7 @@ def _register_notification_identity() -> None:
 
 def _launch_restarted_instance() -> bool:
     executable = sys.executable
-    args = [arg for arg in sys.argv[1:] if arg != "--wait-instance"]
+    args = [arg for arg in sys.argv[1:] if arg not in {"--wait-instance", "--background", "--tray"}]
     if getattr(sys, "frozen", False):
         workdir = str(Path(executable).resolve().parent)
     else:
@@ -6066,7 +4349,7 @@ def main() -> int:
         wait_ms = 30000 if "--wait-instance" in sys.argv else 0
         if not instance.acquire(wait_ms=wait_ms):
             _append_runtime_log("another GardenPilot instance is already running")
-            if not auto and not background:
+            if not auto and not background and not instance.show_existing_window():
                 import ctypes
 
                 ctypes.windll.user32.MessageBoxW(
@@ -6095,7 +4378,6 @@ def main() -> int:
     app.setApplicationName("GardenPilot")
     font = QFont("Microsoft YaHei UI", 10)
     app.setFont(font)
-    app.setStyleSheet(STYLE)
     window = GardenWindow()
     if auto:
         keys = _reconcile_plan_keys(keys)
@@ -6104,11 +4386,12 @@ def main() -> int:
     window.auto_wait_previous = wait_previous
     window.auto_keys = keys
     if background and window.tray is not None:
+        window.winId()  # 即使未显示也让桌面快捷方式能找到并唤出主窗口。
         window._hotkeys_ready = True
         QTimer.singleShot(0, window._apply_saved_hotkeys)
         _append_runtime_log("startup in background/tray mode")
     else:
-        window.show()
+        window.show_main_window()
     if auto:
         QTimer.singleShot(1200, window.start_auto)
     try:

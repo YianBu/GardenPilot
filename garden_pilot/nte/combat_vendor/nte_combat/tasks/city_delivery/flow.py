@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 import time
 
 from nte_combat.Labels import Labels
@@ -53,11 +54,31 @@ DISPATCH_NEED_SELF = "need_self"
 DISPATCH_TIMEOUT = "timeout"
 
 
+def has_weekly_cap(words):
+    text = "".join(str(word.name) for word in words)
+    return "本周都市活力消耗已达上限" in "".join(unicodedata.normalize("NFKC", text).split())
+
+
 class CityDeliveryMixin:
+    def _cd_check_cap(self):
+        from garden_pilot.nte import energy
+
+        try:
+            words = self.ocr(box=self.box_of_screen(0.695, 0.54, 0.97, 0.65))
+            if words and has_weekly_cap(words):
+                day = energy.note_cap()
+                self._cd_log(f"{day} 已达本周都市活力消耗上限，今天继续派遣，本周次日起改用排球")
+        except (ValueError, OSError) as error:
+            self._cd_log(f"记录活力上限失败，继续派遣，后续订单再核对。{error}")
+
     # ---------------------------------------------------------------- 主流程
 
     def run_city_delivery(self, daily_limit: int = DAILY_LIMIT) -> bool:
+        from garden_pilot.action_log import DailyActions
+
+        self._cd_records = DailyActions("nte_dispatch")
         self._cd_delivered = 0
+        self._cd_failed = False
         self._cd_skip: set[str] = set()
         self._cd_scrolled = False
         self._cd_refresh_used = 0
@@ -68,16 +89,30 @@ class CityDeliveryMixin:
             if not self.enter_city_delivery():
                 return False
             self.settle_deliveries()
-            for seq in range(1, daily_limit + 1):
+            if self._cd_failed:
+                return False
+            # 单次派遣中断后，只认订单列表中同名订单变为占用的回执。
+            records = self._cd_records
+            for name in list(records.entries):
+                if records.pending(name):
+                    if not any(row.taken and row.name == name for row in self.read_orders()):
+                        return self._cd_fail("cd_pending", f"{name} 上次派遣待核验，未重复派单")
+                    records.finish([name], "占用")
+            confirmed = sum(row["after"] in ("占用", "派遣中") for row in records.entries.values())
+            self._cd_skip.update(records.entries)
+            if confirmed >= daily_limit:
+                self._cd_log(f"今日已确认派遣 {confirmed} 单")
+                return True
+            for seq in range(confirmed + 1, daily_limit + 1):
                 while True:
                     outcome = self.dispatch_one(seq)
                     if outcome == DISPATCH_OK:
                         break
                     if outcome != DISPATCH_SKIP:
                         self._cd_log(f"派出 {self._cd_delivered} 单")
-                        return self._cd_delivered > 0
+                        return not self._cd_failed and self._cd_delivered > 0
             self._cd_log(f"派出 {self._cd_delivered} 单")
-            return self._cd_delivered > 0
+            return not self._cd_failed and self._cd_delivered > 0
         finally:
             self.leave_delivery_panel()
             self.finish_rounds()
@@ -94,14 +129,34 @@ class CityDeliveryMixin:
         if not self._cd_open_pastime_panel():
             return self._cd_fail("cd_no_pastime_entry", "地图上找不到「都市闲趣」入口")
 
-        if not self.wait_click_ocr(match=TXT_DELIVERY, time_out=12, after_sleep=2):
+        if not self._cd_click_delivery_card():
             self.screenshot("cd_no_delivery_card")
-            return self._cd_fail("cd_no_delivery_card", "都市闲趣里没找到「同城派送」")
-        if not self.wait_ocr(match=TXT_ORDER_TITLE, time_out=15):
-            return self._cd_fail("cd_no_order_panel", "进「同城派送」后没看到「今日派送」列表")
+            return self._cd_fail("cd_no_delivery_card", "都市闲趣里没找到或打不开「同城派送」")
         self._cd_log("进入同城派送")
         self.scroll_to_top()
         return True
+
+    def _cd_click_delivery_card(self) -> bool:
+        """点「同城派送」卡片并确认出现「今日派送」列表；点击被吞/只选中时重试。
+
+        2560x1440 那一局里点卡片右下角的文字只把卡片标成选中态，面板没打开，
+        原流程只点一次就干等 15 秒报错。这里改成：先点 OCR 到的文字，没反应就点
+        第一张卡片的图区中心，最多 5 次。
+        """
+        for attempt in range(1, 6):
+            if self.ocr(match=TXT_ORDER_TITLE):
+                return True
+            boxes = self.ocr(match=TXT_DELIVERY)
+            if boxes and attempt % 2 == 1:
+                self.operate_click(boxes[0], after_sleep=2.0)
+            else:
+                x0, y0, x1, y1 = POS.panel_card1
+                self.operate_click((x0 + x1) / 2, (y0 + y1) / 2, after_sleep=2.0)
+            if self.wait_ocr(match=TXT_ORDER_TITLE, time_out=6):
+                return True
+            self._cd_log(f"点「同城派送」第 {attempt}/5 次未打开今日派送列表")
+            self.sleep(0.8)
+        return bool(self.ocr(match=TXT_ORDER_TITLE))
 
     def _cd_pastime_panel_open(self) -> bool:
         """都市闲趣活动列表是否已打开: 标题模板或第一张卡片「同城派送」。"""
@@ -203,7 +258,8 @@ class CityDeliveryMixin:
             return DISPATCH_STOP
         self._cd_log(f"第 {seq} 单 {row.name} {row.stars}星")
 
-        if not self._cd_select_row(row):
+        row = self._cd_select_row(row)
+        if not row:
             return self._cd_stop("cd_row_unselectable", "连续点了几行都换不了详情")
         if self._cd_is_special_order():
             return self._cd_skip_row(row, "特殊订单")
@@ -218,12 +274,18 @@ class CityDeliveryMixin:
             self.screenshot("cd_no_driver_slot")
             return self._cd_stop("cd_no_driver_slot", "点加号后没出现司机列表")
 
-        self.wait_click_ocr(
-            box=self.box_of_screen(*POS.main_button_area), match=TXT_DISPATCH, time_out=10, after_sleep=0.6
+        self._cd_check_cap()
+        button = self.wait_ocr(
+            box=self.box_of_screen(*POS.main_button_area), match=TXT_DISPATCH, time_out=10
         )
+        if not button:
+            return self._cd_stop("cd_no_dispatch", "未识别派遣按钮，取消派单")
+        self._cd_records.begin({row.name: row.stars})
+        self.click_box(button, after_sleep=0.6)
         outcome = self._cd_wait_dispatch_result(time_out=20)
         if outcome == DISPATCH_NEED_SELF:
             # 兜底: 预检没认出标签时, 点「派遣」让游戏自己拦。
+            self._cd_records.finish([row.name], "需亲自派送")
             self._cd_skip_row(row, "需亲自派送")
             if not self._cd_back_to_list(wait=1):
                 return self._cd_stop("cd_stuck_in_driver", "关不掉司机面板")
@@ -231,6 +293,8 @@ class CityDeliveryMixin:
         if outcome != DISPATCH_OK:
             return self._cd_stop("cd_dispatch_unconfirmed", "点「派遣」后没出现「派遣中」")
 
+        self._cd_records.finish([row.name], "派遣中")
+        self._cd_skip.add(row.name)
         self._cd_delivered += 1
         self.add_success()
         self._cd_log("派遣成功")
@@ -281,19 +345,19 @@ class CityDeliveryMixin:
         self._cd_debug("已不在派送界面, 重走入城")
         return self.enter_city_delivery()
 
-    def _cd_select_row(self, row: OrderRow) -> bool:
+    def _cd_select_row(self, row: OrderRow) -> OrderRow | None:
         """点行并核对详情标题; 点不动(已派遣/已完成)就换下一行。"""
         for _ in range(CLICK_RETRY):
             self.operate_click(row.cx, row.cy, after_sleep=1.6)
             title = self.read_detail_title()
-            if not title or same_order(title, row.name):
-                return True
+            if title and same_order(title, row.name):
+                return row
             self._cd_skip.add(row.name)
             self._cd_log(f"跳过 {row.name}（点不动）")
             row = self._cd_pick()
             if row is None:
-                return False
-        return False
+                return None
+        return None
 
     def _cd_pick(self) -> OrderRow | None:
         rows = self.read_orders()
@@ -325,7 +389,7 @@ class CityDeliveryMixin:
             self._cd_refresh_used += 1
             self._cd_log("刷新")
             # 列表换新, 跳过号与滚动状态作废。
-            self._cd_skip.clear()
+            self._cd_skip = set(self._cd_records.entries)
             self._cd_scrolled = False
             if not self.wait_ocr(match=TXT_ORDER_TITLE, time_out=8):
                 self.screenshot("cd_refresh_stuck")
@@ -378,6 +442,7 @@ class CityDeliveryMixin:
         self.log_debug(f"[运通全城] {message}")
 
     def _cd_fail(self, tag: str, message: str) -> bool:
+        self._cd_failed = True
         self.screenshot(tag)
         self.log_error(f"[运通全城] {message}")
         self.add_failed(message)

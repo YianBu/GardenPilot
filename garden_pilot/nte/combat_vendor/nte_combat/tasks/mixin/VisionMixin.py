@@ -5,10 +5,11 @@ import cv2
 import numpy as np
 from gpcore import BaseTask, Box
 from gpcore.feature.Feature import Feature
-from gpcore.feature.FeatureSet import read_from_json
+from gpcore.feature.FeatureSet import TemplateFormatError, read_feature_crops
 
 from nte_combat.Labels import Labels
 from nte_combat.utils import clock
+from nte_combat.utils import image_utils as iu
 
 
 class RotatedTemplateCacheKey(NamedTuple):
@@ -35,7 +36,7 @@ type SiftTemplateCacheValue = tuple[tuple[cv2.KeyPoint, ...], np.ndarray | None]
 
 
 class OriginalFeatureCacheKey(NamedTuple):
-    coco_json: str
+    template_folder: str
     feature_name: object
 
 
@@ -58,8 +59,164 @@ class VisionMixin(BaseTask):
     # feature/template fingerprint/SIFT options -> (template keypoints, template descriptors)
     _sift_template_cache: dict[SiftTemplateCacheKey, SiftTemplateCacheValue] = {}
 
-    # coco json path/feature name -> original, unscaled feature
+    # template folder/feature name -> original, unscaled feature
     _original_feature_cache: dict[OriginalFeatureCacheKey, Feature] = {}
+
+    @staticmethod
+    def _build_scale_factors(
+        scale_range: tuple[float, float],
+        scale_step: float,
+        scales: tuple[float, ...] | list[float] | None = None,
+    ) -> list[float]:
+        if scales is not None:
+            factors: list[float] = []
+            for raw_scale in scales:
+                scale = float(raw_scale)
+                if scale <= 0:
+                    raise ValueError(f"scale must be positive, got {raw_scale}")
+                if not any(math.isclose(scale, existing, abs_tol=1e-6) for existing in factors):
+                    factors.append(scale)
+            return factors
+
+        min_scale, max_scale = scale_range
+        if min_scale <= 0 or max_scale < min_scale:
+            raise ValueError(f"invalid scale_range: {scale_range}")
+        if scale_step <= 0:
+            raise ValueError(f"scale_step must be positive, got {scale_step}")
+
+        steps = int(math.floor((max_scale - min_scale) / scale_step + 1e-9))
+        factors = [round(min_scale + i * scale_step, 6) for i in range(steps + 1)]
+        if max_scale - factors[-1] > 1e-6:
+            factors.append(round(max_scale, 6))
+        if min_scale <= 1.0 <= max_scale and not any(
+            math.isclose(s, 1.0, abs_tol=1e-6) for s in factors
+        ):
+            factors.append(1.0)
+            factors.sort()
+        return factors
+
+    def find_one_scaled(
+        self,
+        feature_name=None,
+        scale_range: tuple[float, float] = (0.7, 1.3),
+        scale_step: float = 0.05,
+        scales: tuple[float, ...] | list[float] | None = None,
+        horizontal_variance=0,
+        vertical_variance=0,
+        threshold=0,
+        use_gray_scale=False,
+        box: Box | str | None = None,
+        canny_lower=0,
+        canny_higher=0,
+        frame_processor=None,
+        template: np.ndarray | None = None,
+        mask_function=None,
+        frame: np.ndarray | None = None,
+        match_method=cv2.TM_CCOEFF_NORMED,
+        screenshot=False,
+        target_height=0,
+    ) -> Box | None:
+        """
+        Wrap BaseTask.find_one to perform multi-scale template matching.
+
+        Scales the template over the given range/step and returns the highest-
+        confidence matched Box (with `.scale` attached), or None if no scale passes.
+        """
+        frame = self.frame if frame is None else frame
+        if frame is None:
+            return None
+
+        if template is None:
+            if feature_name is None:
+                raise ValueError("Either feature_name or template must be provided")
+            feature_set = getattr(getattr(self, "executor", None), "feature_set", None)
+            if feature_set is not None:
+                feature = feature_set.get_feature_by_name(frame, feature_name)
+            else:
+                feature = self.get_feature_by_name(feature_name)
+            if feature is None:
+                return None
+            base_template = feature.mat
+        else:
+            feature = None
+            base_template = template
+
+        if base_template is None or base_template.size == 0:
+            return None
+
+        frame_height, frame_width = frame.shape[:2]
+        if isinstance(box, str):
+            search_box = self.get_box_by_name(box)
+        elif box is None and feature is not None and (horizontal_variance > 0 or vertical_variance > 0):
+            x_offset = frame_width * horizontal_variance
+            y_offset = frame_height * vertical_variance
+            x1 = max(0, round(feature.x - x_offset))
+            y1 = max(0, round(feature.y - y_offset))
+            x2 = min(frame_width, round(feature.x + feature.width + x_offset))
+            y2 = min(frame_height, round(feature.y + feature.height + y_offset))
+            search_box = Box(x1, y1, x2 - x1, y2 - y1)
+        else:
+            search_box = box
+
+        if search_box is not None:
+            x1 = max(search_box.x, 0)
+            y1 = max(search_box.y, 0)
+            x2 = min(search_box.x + search_box.width, frame_width)
+            y2 = min(search_box.y + search_box.height, frame_height)
+            search_width = x2 - x1
+            search_height = y2 - y1
+        else:
+            x1, y1 = 0, 0
+            search_width, search_height = frame_width, frame_height
+
+        if search_width <= 0 or search_height <= 0:
+            return None
+
+        display_name = feature_name.value if isinstance(feature_name, Labels) else feature_name
+        if search_box is not None and display_name:
+            self.draw_boxes(
+                boxes=Box(x1, y1, search_width, search_height, name=f"search_{display_name}"),
+                color="blue",
+            )
+
+        scale_factors = self._build_scale_factors(scale_range, scale_step, scales)
+        tried_shapes: set[tuple[int, int]] = set()
+        best_box: Box | None = None
+
+        for scale in scale_factors:
+            scaled_template = iu.scale_image(base_template, scale)
+            th, tw = scaled_template.shape[:2]
+            if (th, tw) in tried_shapes:
+                continue
+            tried_shapes.add((th, tw))
+            if tw > search_width or th > search_height:
+                continue
+
+            matched = self.find_one(
+                feature_name=None,
+                threshold=threshold,
+                use_gray_scale=use_gray_scale,
+                box=search_box,
+                canny_lower=canny_lower,
+                canny_higher=canny_higher,
+                frame_processor=frame_processor,
+                template=scaled_template,
+                mask_function=mask_function,
+                frame=frame,
+                match_method=match_method,
+                screenshot=screenshot,
+                target_height=target_height,
+            )
+            if matched is not None and (best_box is None or matched.confidence > best_box.confidence):
+                best_box = matched
+                best_box.scale = round(scale, 4)
+
+        if best_box is not None:
+            if display_name:
+                best_box.name = display_name
+            self.draw_boxes(boxes=best_box, color="red")
+
+        return best_box
 
     def find_sift_feature(
         self,
@@ -77,7 +234,7 @@ class VisionMixin(BaseTask):
         trim_template=-1.0,
     ) -> Box | None:
         """
-        使用 SIFT 在指定区域内查找原始 COCO crop 特征，适合模板和画面存在缩放差异的场景。
+        使用 SIFT 在指定区域内查找原尺寸 PNG 模板, 适合模板和画面存在缩放差异的场景。
 
         :param feature_name: ok feature 名称。
         :param box: 搜索区域；None 表示整张图，也可传 box 名称。
@@ -93,6 +250,9 @@ class VisionMixin(BaseTask):
         :param trim_template: >= 0 时按该比例裁掉模板外圈背景；-1 表示不裁剪。
         :return: 匹配到的 Box；未找到时返回 None。Box 上额外带有 scale/match_count/inlier_count。
         """
+        if isinstance(feature_name, Labels):
+            feature_name = feature_name.value
+
         start_time = self.clock.now()
         diagnostics = {}
 
@@ -130,8 +290,6 @@ class VisionMixin(BaseTask):
         else:
             search_x, search_y = box.x, box.y
             scene = box.crop_frame(frame)
-            if isinstance(feature_name, Labels):
-                feature_name = feature_name.name
             box.name = "search_" + feature_name
             self.draw_boxes(boxes=box, color="blue")
 
@@ -315,28 +473,25 @@ class VisionMixin(BaseTask):
         return finish(None, last_reason)
 
     def get_original_feature_by_name(self, feature_name) -> Feature | None:
-        """读取 COCO 标注中的原始 crop，不按当前游戏分辨率缩放。"""
-        feature_set = getattr(getattr(self, "executor", None), "feature_set", None)
-        coco_json = getattr(feature_set, "coco_json", None)
-        if not coco_json:
+        """读取原尺寸的 PNG 模板。"""
+        feature_set = self.executor.feature_set
+        if feature_set is None or not feature_set.template_folder:
             return None
+        template_folder = feature_set.template_folder
 
-        cache_key = OriginalFeatureCacheKey(coco_json=coco_json, feature_name=feature_name)
+        cache_key = OriginalFeatureCacheKey(template_folder, feature_name)
         cached = self._original_feature_cache.get(cache_key)
         if cached is not None:
             return cached
 
         try:
-            features, _, _, load_success, _ = read_from_json(
-                coco_json,
+            features, _, _, _, _ = read_feature_crops(
+                template_folder,
                 adjust=False,
                 target_category_name=feature_name,
             )
-        except Exception as e:
+        except (OSError, TemplateFormatError) as e:
             self.log_debug(f"load original feature {feature_name} failed: {e}")
-            return None
-
-        if not load_success:
             return None
 
         feature = features.get(feature_name)

@@ -1,0 +1,98 @@
+"""纯视觉测试配置，按 ok-script 3.0.26 接口构造。"""
+import os
+import re
+
+from sp_engine.vision import private_screenshot
+
+VERSION = 'v0.0.33'
+# 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
+MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
+
+# 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
+GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
+GAME_CLASS = 'UnrealWindow'
+GAME_TITLE_RE = re.compile(r'^\s*SilverPalace\s*\Z')
+
+
+def game_window(windows, class_name, *, allow_missing=False):
+    matches = [(hwnd, title, exe, path) for hwnd, title, exe, path in windows
+               if exe.casefold() == GAME_EXE.casefold() and title.strip() == 'SilverPalace'
+               and class_name(hwnd) == GAME_CLASS]
+    if not matches and allow_missing:
+        return None
+    if not matches:
+        if allow_missing:
+            return None
+        raise RuntimeError('未找到白银之城。请打开游戏并保持窗口可见，然后重试连接。')
+    if len(matches) != 1:
+        raise RuntimeError('检测到多个游戏窗口。请只保留一个客户端，然后重试连接。')
+    return matches[0]
+
+
+def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *, diagnostics=False, child_session=None) -> dict:
+    exe = exe.strip()
+    if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+\.exe', exe, re.I):
+        raise ValueError('请填写任务管理器中的实际进程文件名（含 .exe），不要填写路径。')
+    windows = {
+        'exe': [exe],
+        'start_exe': False,
+        'capture_method': ['WGC', 'BitBlt_RenderFull', 'BitBlt'],
+        'require_bg': False,
+    }
+    if hwnd_class.strip():
+        windows['hwnd_class'] = hwnd_class.strip()
+    if title:
+        if not isinstance(title, (str, re.Pattern)):
+            raise ValueError('窗口标题必须是字符串或正则表达式。')
+        windows['title'] = title
+    return {
+        'gui': {'type': 'qt', 'window_size': {'width': 1200, 'height': 800, 'min_width': 900, 'min_height': 560}},
+        'gui_title': 'ok-sp助手',
+        'gui_icon': 'assets/ok-sp.ico',
+        'version': VERSION,
+        'mirrorchyan_rid': MIRRORCHYAN_RID,
+        'debug': False,
+        'custom_tasks': False,
+        'mcp': {'enabled': False},
+        'config_folder': 'configs',
+        'screenshots_folder': 'screenshots',
+        'screenshot_processor': private_screenshot,
+        'windows': windows,
+        'my_app': ['sp_engine.preview', 'Preview'],
+        'locale': 'zh_CN',
+        'ocr': {'auto_simplify': True, 'default': {'lib': 'onnxocr', 'params': {'use_openvino': True}}},
+        'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
+        'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
+        'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
+        'onetime_tasks': [['sp_engine.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
+                          ['sp_engine.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
+                          ['sp_engine.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
+                          ['sp_engine.tasks.PreviewTask', 'PreviewTask'], ['sp_engine.tasks.ScreenReadTask', 'ScreenReadTask'],
+                          ['sp_engine.tasks.DailyReadTask', 'DailyReadTask'],
+                          ['sp_engine.tasks.DailyRoundTask', 'DailyRoundTask'],
+                          ['sp_engine.tasks.SignInTask', 'SignInTask'],
+                          ['sp_engine.tasks.MailReadTask', 'MailReadTask'],
+                          ['sp_engine.tasks.TrainingReadTask', 'TrainingReadTask'],
+                          ['sp_engine.tasks.DailyInspectionTask', 'DailyInspectionTask'],
+                          ['sp_engine.tasks.EstateTask', 'EstateTask']],
+        'trigger_tasks': [],
+        **({'child_session': child_session} if child_session is not None else {}),
+    }
+
+
+def child_session_config(resolution=(1920, 1080)) -> dict:
+    """Opt-in configuration enabling ok-script's child-session capture and agent."""
+    if not (isinstance(resolution, (tuple, list)) and len(resolution) == 2
+            and all(type(n) is int for n in resolution) and resolution in ((1920, 1080),)):
+        raise ValueError('子会话当前仅开放已核对的 1920×1080 分辨率')
+    return {'resolution': tuple(resolution)}
+
+
+def host_input_ready(device_manager) -> bool:
+    """GardenPilot 兼容区：未启用上游子会话/截图方式切换，宿主键鼠始终可用。"""
+    return True
+
+
+def config_from_env() -> dict:
+    return build_config(os.getenv('OK_SP_GAME_EXE', ''), os.getenv('OK_SP_WINDOW_CLASS', ''),
+                        os.getenv('OK_SP_WINDOW_TITLE', ''), diagnostics=True)

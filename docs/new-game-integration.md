@@ -97,6 +97,7 @@ EXAMPLE = GameProfile(
     screen=(1920, 1080),
     foreground_default=False,
     template_prefix="example_",
+    signal_color="#7C3AED",            # 侧栏圆点与收获印章的信号色，可选
 )
 
 GAMES = (WW, NTE, EXAMPLE)
@@ -109,6 +110,7 @@ GAMES = (WW, NTE, EXAMPLE)
 - `window_classes` 不对就留空元组，靠进程名和标题也能找到。
 - `screen` 是模板和截图缩放基准；非 16:9 游戏要单独确认坐标逻辑。
 - `foreground_default=True` 只给“所有任务都必须前台”的游戏；默认应保持 `False`。
+- `signal_color` 会进入 `ui_theme.GAME_SIGNAL`，用于侧栏圆点和每日收获印章；留空时使用主题交互色。
 - 新 key 不要和现有任务 key 冲突。
 
 ## 5. 第二步：设置文件
@@ -136,7 +138,8 @@ class ExampleSettings:
 
 ### TaskSpec
 
-`garden_pilot/tasks/spec.py` 定义：
+`garden_pilot/task_spec.py` 定义（`garden_pilot/tasks/spec.py` 保留为兼容转发；游戏模块请从
+`..task_spec` 导入，见下节说明）：
 
 ```python
 TaskSpec(
@@ -149,8 +152,21 @@ TaskSpec(
     requires_foreground=False,
     game="example",
     kind="task",
+    weekly=False,       # 每周任务：成功后按逻辑周（周一重置）记录本周完成
+    weekly_day=None,    # 固定执行日 0=周一 … 6=周日；None 表示本周任意一天
+    factory="garden_pilot.example.tasks:ExampleDailyTask",  # 任务类，延迟导入
 )
 ```
+
+- `group` 必须是受控分组之一：`garden_pilot.task_spec.TASK_GROUPS`（每日任务 / 周常任务 /
+  钓鱼 / 赠礼 / 其他），ModuleRegistry 会拒绝未知分组。
+- `factory` 是任务清单的唯一事实来源：模块 `build_task()` 用 `self.task_class(key)` 解析它，
+  不需要再维护第二份 key → 任务类映射；写成 `"包.模块:类名"` 字符串可保持延迟导入。
+
+周常声明由 `garden_pilot/weekly.py` 统一解释：`weekly=True` 的任务成功后写入
+`logs/weekly_<周一日期>_<task key>.done`（失败/停止不写，下次运行即补跑），
+下周一自动进入新的一周；`weekly_day` 供每日流程按星期过滤（如排球之星只在周一随
+异环每日执行）。周常任务卡片/周常列表行在当天没有运行记录时会显示「本周已完成」。
 
 规则：
 
@@ -211,12 +227,12 @@ class ExampleDailyTask(PilotTask):
 
 ## 7. 第四步：GameModule
 
-新建 `garden_pilot/modules/<game>.py`：
+新建 `garden_pilot/modules/<game>.py`，继承 `BaseGameModule`：
 
 ```python
 from ..games import EXAMPLE
-from ..tasks.spec import TaskSpec
-from .base import RunContext
+from ..task_spec import TaskSpec
+from .base import BaseGameModule, RunContext
 
 
 TASKS = (
@@ -229,11 +245,12 @@ TASKS = (
         requires_ocr=True,
         requires_foreground=False,
         game="example",
+        factory="garden_pilot.example.tasks:ExampleDailyTask",
     ),
 )
 
 
-class ExampleModule:
+class ExampleModule(BaseGameModule):
     key = "example"
     profile = EXAMPLE
 
@@ -245,12 +262,12 @@ class ExampleModule:
         return (("example_daily", "示例每日", "示例每日：登录、领取与战斗。"),)
 
     def build_task(self, key: str, ctx: RunContext):
-        if key != "example_daily":
+        task_class = self.task_class(key)
+        if task_class is None:
             raise KeyError(f"unknown example task: {key}")
         from ..example.settings import load_settings
-        from ..example.tasks import ExampleDailyTask
 
-        return ExampleDailyTask(
+        return task_class(
             ctx.capture,
             ctx.input,
             ocr=ctx.ocr,
@@ -272,35 +289,101 @@ class ExampleModule:
 ```python
 from .example import ExampleModule
 
-REGISTRY = ModuleRegistry((WwModule(), NteModule(), ExampleModule()))
+REGISTRY = ModuleRegistry((WwModule(), NteModule(), DnaModule(), ExampleModule()))
 ```
 
 `TaskSpec.game`、`GameModule.key`、`GameProfile.key` 三者必须一致。
+
+> 导入注意：游戏模块必须从 `..task_spec` 导入 `TaskSpec`（不是 `..tasks.spec`）。
+> `garden_pilot.tasks` 包初始化时会反向导入 `modules.registry`，在模块文件里导入
+> `tasks.spec` 会把包初始化拉进来形成循环导入。
+
+### 可选能力（`BaseGameModule` 默认值）
+
+共享层（计划、报告、导航、HUD、运行器）不再判断具体游戏 key，只查询这些声明：
+
+| 声明 | 默认 | 说明 |
+| --- | --- | --- |
+| `plan_lane` | `"client"` | 计划固定行：`"client"` 客户端行或 `"cloud"` 云游戏行（二重螺旋为 `"cloud"`） |
+| `owns_game_session` | `False` | 模块自己管理游戏会话，运行器不找游戏窗口 |
+| `daily_entry()` | `schedule_modules()` 第一项 | 每日计划模块 key；进入一次性计划和每日报告 |
+| `daily_label()` | 每日入口的显示名 | 计划/通知/报告/收获印章/HUD 折叠使用的名字 |
+| `daily_task_keys()` | `{daily_entry()}` | 参与每日完成报告与今日收获的 key |
+| `daily_group_keys()` | 同 `daily_task_keys()` | 显示时归并到每日名下的子任务（异环每日声明 12 个） |
+| `daily_expansion(key)` | `[]` | 计划编译时每日入口附带执行的子任务（异环每日读取附加任务配置） |
+| `collapses_daily_labels()` | 有子任务时为 `True` | 报告/通知/HUD 是否把子任务折叠成每日名 |
+| `hoists_daily_label()` | `False` | 通知/报告里每日标签是否排在最前（鸣潮/异环为 `True`） |
+| `keeps_window_size` | `False` | 运行前把窗口调到档案基准尺寸并全程看守（鸣潮/异环/蓝色星原/白银之城为 `True`） |
+| `launchable_without_window` | `False` | 没有窗口时允许启动器自动拉起（异环为 `True`） |
+| `prepare_run(keys, auto=...)` | 无操作 | 运行前钩子；二重螺旋用它同步云游戏结束关闭开关 |
+| `capture_backend_warning(backend)` | `""` | 抓图后端不是首选时的提醒日志（异环提示管理员权限） |
+| `load_templates(template_root, screen)` | 加载 `assets/templates/<game>/`，缺失返回 `None` | 模板集构建；鸣潮用共享模板根目录并带中心对齐特征 |
+| `settings_schema()` | `()` | 用 `SettingField(key, label, kind, default, hint, minimum, maximum, step, choices)` 声明模块设置；`GenericGamePage` 自动生成表单并读写 `config/<game>.json` |
+| `load_settings() / save_settings(values)` | 读写默认 `config/<game>.json` 并做类型/范围收敛 | 需要自定义格式时可重写；`build_task()` 里 `self.load_settings()` 取配置 |
+| `diagnostics()` | `[]` | 返回本模块的 `diagnostics.CheckResult` 列表，合并进运行环境自检 |
+| `tray_enabled` + `start_daily(window)` | `False` / 不支持 | 托盘「运行<每日模块>」快捷入口（鸣潮、异环启用） |
+| `sync_page_settings(window)` | 无操作 | 创建计划前把页面上未保存的设置写回配置文件 |
+| `close_note() / close_after_run(on_log)` | `""` / 同 `close_session` | 运行成功后「完成后退出」的提示后缀（异环「和启动器」）与实际关闭实现 |
+| `selftest_path` + `garden_pilot/<game>/selftest.py` 的 `run()` | `""` | 模块自带离线自检套件，`selftest.py` 通过 `REGISTRY` 依次运行 |
+| `bundle_dirs()` | `()` | PyInstaller datas：`(相对 garden_pilot 的目录, 包内目标目录)`，目录不存在自动跳过 |
+| `bundle_hidden_imports()` | `()` | 延迟导入 / 引擎子进程入口需要的隐式模块（二重螺旋的 `garden_pilot.dna.*`） |
+| `bundle_collect_packages()` | `()` | 需要 `collect_all` 的随附包（异环声明 `nte_combat`） |
+| `bundle_pathex()` | `()` | 需要加入 `sys.path` / `pathex` 的随附包源码根（异环 `nte/combat_vendor`） |
+| `engine_executor(window, keys)` | `None` | 为 `kind="engine"` 的计划步骤返回执行器（见下节）；没有引擎步骤的模块不用实现 |
+| `launch_executor(window, keys)` | `None` | 窗口缺失时用于自动拉起游戏的执行器（见下节）；不支持自动启动时返回 `None` |
+
+### 引擎 / 启动器执行器（统一执行器）
+
+单次运行、自动序列与并行轨道都通过 `garden_pilot/orchestration/steps.py` 的统一执行器运行，
+不再有按游戏分支的执行路径：
+
+- `StepExecutor`（`QObject`）：信号 `log(str)` / `status(str)` / `preview(object)` / `failed(str)` /
+  `finished()` / `closed(object)`（都在 GUI 线程发射，`closed` 表示后台线程已退出）；
+  属性 `task_keys`、`game_key`、`report_label`、`report_keys`、`start_status`、`launch_notices`、
+  `ok`、`cancelled`、`thread`、`worker`、`stop_requested`；方法 `start()`、`stop()`、
+  `shutdown(timeout_ms)`、`mark_stopping(target)`、`write_notice(message)`、`is_chatter(message)`、
+  `set_ui_running(running)`、`set_status_text(text)`。
+- `WorkerStepExecutor`：通用任务线程（`QThread + Worker`），所有 `kind="task"` 步骤自动使用。
+- 引擎步骤：模块的 `engine_executor(window, keys)` 返回执行器，例如鸣潮的
+  `WwEngineExecutor`（`garden_pilot/ww/runtime.py`）负责读取/保存每日页设置、启动引擎线程、
+  写回页面日志并同步按钮状态；模块自己决定 `report_label` / `report_keys` 与 `ok`。
+- 启动器前置步骤：窗口缺失时共享层调用模块的 `launch_executor(window, keys)`（异环的
+  `NteLaunchExecutor` 在 `garden_pilot/nte/runtime.py`）；执行器成功后共享层自动重新进入
+  任务线程步骤（`allow_launch=False`），失败或取消按统一规则记入计划结果。
+- 新游戏的引擎任务只需要实现一个 `StepExecutor` 子类并从 `engine_executor()` 返回，不需要改
+  `garden_app.py` 或编排控制器。
 
 ## 8. 第五步：界面
 
 ### 通用页面
 
-新模块如果不写专属页面，GardenPilot 会按 `TaskSpec.group` 自动生成「每日任务 / 周常任务」
-分段页面，与异环板块的结构一致：
+新模块如果不写专属页面（`build_page()` 使用默认实现返回 `None`），GardenPilot 会用
+`garden_pilot.ui_common.GenericGamePage` 按 `TaskSpec.group` 自动生成分段页面：
 
-- 顶部按 `TaskSpec.group` 生成分段，默认打开「每日任务」；
+- 顶部按 `TaskSpec.group` 生成分段，默认打开「每日任务」，其余分组按首次出现顺序排列；
 - 每个分段使用一个 `TaskBoard`，左侧任务卡片来自该分组中 `kind != "engine"` 的条目；
 - 中间实时预览，右侧运行设置和开始/停止，底部运行日志；
-- 没有「每日任务 / 周常任务」分组时，才回退到单个任务列表。
+- 没有分组信息时回退到单个任务列表。
 
 这适合先跑通，不需要改 `garden_app.py`。
 
 ### 自定义页面
 
-需要特殊设置或引擎按钮时，在 `GardenWindow._build_ui` 增加页面构建分支，例如：
+需要特殊设置或引擎按钮时，在模块里重写 `build_page(window)`，直接返回页面并接好信号，
+不要再改 `garden_app.py`：
 
 ```python
-elif key == "example":
-    page = self._build_example_page()
+def build_page(self, window):
+    from ..example.ui import ExamplePage
+
+    page = ExamplePage()
+    page.run_requested.connect(window.start)
+    page.stop_requested.connect(window.stop)
+    page.snapshot_requested.connect(window.snapshot)
+    return page
 ```
 
-自定义页面至少要实现这些接口：
+自定义页面至少要实现这些接口（与 `GenericGamePage` 一致）：
 
 - `selected_keys() -> list[str]`；
 - `run_requested = Signal(object)`；
@@ -310,7 +393,15 @@ elif key == "example":
 - `set_status(message)`；
 - `show_frame(frame)`；
 - `set_running(running)`；
-- `refresh_task_statuses()`。
+- `refresh_task_statuses()`；
+- `panels`（分段任务板列表）、`primary_board`（代表该游戏的主任务板）；
+- `show_tab(index)` / `current_index()`；有多个面板时用 `current_board` 记录当前任务板。
+
+窗口通过模块接口选择任务板和页签，需要时可重写：
+
+- `board_for_keys(page, keys)`：按任务 keys 选任务板（异环每日 / 赠礼 / 周常分别对应不同面板）；
+- `show_tab_for_board(page, board)` / `show_daily_tab(page)`：切换到对应分段；
+- `start_hotkey(window, page)`：全局快捷键启动入口（鸣潮每日分段启动引擎，异环赠礼先检查档案）。
 
 如果页面包含额外的设置控件，确保改动后调用 `save_settings()`，并在 `selected_keys()` 里返回
 本次要执行的 key。一个页面可以返回多个 key，Worker 会按 `TaskSpec.game` 分组执行。
@@ -394,15 +485,18 @@ assets/templates/<game>/
 
 ## 13. 第十步：打包
 
-在 `GardenPilot.spec` 里收集新游戏资源：
+不需要手改 `GardenPilot.spec`：在游戏模块里声明资源即可，spec 通过
+`garden_pilot/build_manifest.py` 的 `module_bundle_entries()` 汇总全部模块声明：
 
-- 模板、模型、图标、翻译、音频目录加入 `datas`；
-- 如果引擎是独立包，加入 `pathex` 并使用 `collect_all()`；
+- `bundle_dirs()`：模板、模型、图标、翻译、音频目录 `(相对 garden_pilot 的目录, 包内目标目录)`；
+- `bundle_hidden_imports()`：延迟 import 的模块（如引擎子进程入口）；
+- `bundle_pathex()` / `bundle_collect_packages()`：随附独立包加入 `sys.path` / `pathex` 并 `collect_all()`；
 - 大型引擎使用延迟 import；
 - 不要打包上游的安装器、更新器、账号体系或遥测；
-- 新模块的资源路径在源码和 PyInstaller 下都要能解析。
+- 新模块的资源路径在源码和 PyInstaller 下都要能解析（用 `paths.py` 的 `RESOURCE_DIR`）。
 
-先不要主动打包 exe；只有用户明确要求时才运行 PyInstaller。
+打包清单只依赖模块注册表与标准库，离线自检会调用 `module_bundle_entries()` 检查目录存在；
+先不要主动打包 exe，只有用户明确要求时才运行 PyInstaller。
 
 ## 14. 验收清单
 
@@ -434,7 +528,7 @@ python selftest.py
 ## 15. 常见坑
 
 - **key 冲突**：新任务统一使用 `<game>_<task>`，不要复用 `daily`、`garden` 等旧 key。
-- **循环 import**：`TaskSpec` 放在 `tasks/spec.py`；模块不要在顶层 import 全局 registry。
+- **循环 import**：`TaskSpec` 定义在 `garden_pilot/task_spec.py`，游戏模块从 `..task_spec` 导入；不要从 `..tasks.spec` 导入，模块也不要在顶层 import 全局 registry。
 - **设置迁移**：旧字段要兼容；新增字段用默认值，不要清空用户配置。
 - **计划兼容**：计划保存的是 key；改显示名可以，改 key 要保留旧 key 别名或迁移。
 - **任务失败不拖垮队列**：Worker 会捕获普通异常并继续下一个任务；不要吞掉 `StopRequested`。
@@ -474,8 +568,8 @@ GameProfile -> GameModule -> TaskSpec -> Task -> RunContext -> 计划/报告/通
 3. 新建 garden_pilot/<game>/settings.py 和 tasks/；
 4. 增加 TaskSpec、build_task、schedule_modules；
 5. 注册到 REGISTRY；
-6. 先用通用分段页（每日任务 / 周常任务）跑通一个任务；
-7. 更新 selftest 的 key 顺序；
+6. 先用通用分段页（每日任务 / 周常任务）跑通一个任务；需要设置表单就声明 `settings_schema()`；
+7. 在模块里声明 `selftest_path = "garden_pilot.<game>.selftest"` 并写 `selftest.py` 的 `run()`；
 8. 运行 compileall、offscreen import 和离线检查。
 
 不要改现有游戏的任务 key 和旧计划文件；不要引入子会话、模拟器或外部脚本管理器；

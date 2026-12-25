@@ -23,6 +23,11 @@ DAILY_COMBAT_DEFAULTS = {
     "角色": "黎瑟",
 }
 MIJIN_TASK_CONFIG = "AutoMijinTask"
+# 周一随每日流程跑的 DnaMijinWeeklyTask 是 AutoMijinTask 的子类，gpcore 按类名
+# 读写它自己的配置文件；设置页只改了 AutoMijinTask.json 的话，周常检查会继续用
+# 旧文件里的「轮次」（比如 4 而不是 5）。保存时两份一起写，引擎启动周常任务前也会
+# 用 load_mijin_task_config() 覆盖一次。
+MIJIN_WEEKLY_TASK_CONFIG = "DnaMijinWeeklyTask"
 MIJIN_TASK_DEFAULTS = {
     "超时时间": 180,
     "轮次": 5,
@@ -79,6 +84,7 @@ def load_mijin_task_config() -> dict:
 
 def save_mijin_task_config(values: dict) -> None:
     save_task_config(MIJIN_TASK_CONFIG, values)
+    save_task_config(MIJIN_WEEKLY_TASK_CONFIG, values)
 
 
 @dataclass

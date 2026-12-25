@@ -12,9 +12,9 @@ def pilgrimage_runs_today(start_day: str, weekday: int | None = None) -> bool:
     if start_day not in PILGRIMAGE_WEEKDAYS:
         return True
     if weekday is None:
-        from datetime import datetime
+        from ...weekly import logical_date
 
-        weekday = datetime.now().weekday()
+        weekday = logical_date().weekday()
     return weekday >= PILGRIMAGE_WEEKDAYS.index(start_day)
 
 

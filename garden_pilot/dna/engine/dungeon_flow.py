@@ -180,7 +180,10 @@ class DungeonFlowMixin(DungeonSignalsMixin):
     def handle_mission_interface(self, stop_func=lambda: False):
         """每日模式下补记最后一波：最后一波可能直接进结算，没有行动抉择。"""
         limit = getattr(self, "daily_round_limit", 0)
-        if limit and self.find_result_again_btn():
+        if limit and self.in_team():
+            self._daily_settlement_counted = False
+        if limit and not self._daily_settlement_counted and self.find_result_again_btn():
+            self._daily_settlement_counted = True
             if self.current_round < limit:
                 self.current_round += 1
                 self.info_set("当前轮次", self.current_round)

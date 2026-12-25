@@ -159,6 +159,7 @@ def run_dna_task(
     on_frame: Callable[[object], None] | None = None,
     stop_check: Callable[[], bool] | None = None,
     close_on_finish: bool = False,
+    results: list | None = None,
 ) -> bool:
     if task_key not in TASK_DEFS:
         on_log(f"未知的二重螺旋任务：{task_key}")
@@ -168,7 +169,7 @@ def run_dna_task(
         return False
     try:
         return _run_locked(
-            task_key, on_log, on_status, on_frame, stop_check, close_on_finish
+            task_key, on_log, on_status, on_frame, stop_check, close_on_finish, results
         )
     finally:
         _RUN_LOCK.release()
@@ -181,6 +182,7 @@ def _run_locked(
     on_frame: Callable[[object], None] | None,
     stop_check: Callable[[], bool] | None,
     close_on_finish: bool,
+    results: list | None = None,
 ) -> bool:
     label = TASK_DEFS[task_key][2]
     try:
@@ -198,7 +200,7 @@ def _run_locked(
     stop_file = run_dir / f"stop_{token}.flag"
     frame_file = run_dir / f"frame_{token}.jpg"
     status_file = run_dir / f"status_{token}.json"
-    for path in (stop_file, frame_file, status_file):
+    for path in (stop_file, frame_file, status_file, status_file.with_suffix(".ack")):
         try:
             path.unlink()
         except OSError:
@@ -267,6 +269,7 @@ def _run_locked(
 
         threading.Thread(target=stdout_reader, daemon=True).start()
 
+        last_seq = 0
         last_status: dict = {}
         last_info: dict = {}
         last_frame_mtime = 0.0
@@ -276,7 +279,11 @@ def _run_locked(
             import numpy as np
         while not done.wait(0.25):
             status = _read_json(status_file)
-            if status:
+            if (status and status.get("run") == status_file.stem and status.get("task") == task_key
+                    and status.get("seq", 0) > last_seq):
+                last_seq = status["seq"]
+                if status.get("state") == "finished" and not (stop_check and stop_check()):
+                    status_file.with_suffix(".ack").touch()
                 stage = _stage_text(status.get("stage", ""))
                 state = status.get("state")
                 if stage and stage != last_status.get("stage"):
@@ -336,24 +343,35 @@ def _run_locked(
     except Exception as exc:  # noqa: BLE001 - reported to the task log
         on_log(f"二重螺旋引擎启动失败：{exc}")
         if process is not None:
-            _terminate_tree(process)
+            _terminate_process_only(process)
         return False
     finally:
         done.set()
         tail_stop.set()
         tail_thread.join(timeout=1)
         final_status = _read_json(status_file) or {}
-        for path in (stop_file, frame_file, status_file):
+        for path in (stop_file, frame_file, status_file, status_file.with_suffix(".ack")):
             try:
                 path.unlink()
             except OSError:
                 pass
 
+    valid = (final_status.get("run") == status_file.stem and final_status.get("task") == task_key
+             and final_status.get("seq", 0) >= max(1, last_seq))
+    rows = final_status.get("results", []) if valid else []
+    if results is not None:
+        results.extend(rows)
     if stop_check and stop_check():
         on_log(f"二重螺旋：{label} 已停止")
         return False
     error = str(final_status.get("error") or last_status.get("error") or "").strip()
-    if code == 0 and final_status.get("state") in ("finished", "stopped"):
+    if (code == 0 and not error and valid and final_status.get("state") == "finished"
+            and rows and all(row["outcome"] == "success" for row in rows)):
+        from ..results import confirm_weekly
+
+        for row in rows:
+            if task_key == "dna_daily" and row["key"] == "dna_mijin":
+                confirm_weekly(row)
         on_log(f"二重螺旋：{label} 已完成")
         return True
     if error:
@@ -361,28 +379,6 @@ def _run_locked(
     else:
         on_log(f"二重螺旋：{label} 结束（退出码 {code}）")
     return False
-
-
-def _terminate_tree(process: subprocess.Popen) -> None:
-    try:
-        import psutil
-
-        parent = psutil.Process(process.pid)
-        for child in parent.children(recursive=True):
-            try:
-                child.terminate()
-            except Exception:
-                pass
-        parent.terminate()
-        try:
-            parent.wait(timeout=5)
-        except Exception:
-            parent.kill()
-    except Exception:
-        try:
-            process.kill()
-        except Exception:
-            pass
 
 
 def _terminate_process_only(process: subprocess.Popen) -> None:

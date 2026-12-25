@@ -62,7 +62,9 @@ class CoffeeTask(NTEOneTimeTask, BaseNTETask):
             {
                 self.CONF_MODE: {
                     "type": "drop_down",
-                    "options": [self.MODE_CLAIM_AND_RESTOCK],
+                    # GardenPilot 用「自动化」模式逐项控制动作（只开领取收益）；
+                    # 下拉选项必须包含它，否则框架校验会拒绝写入并留在默认补货分支。
+                    "options": [self.MODE_AUTO, self.MODE_CLAIM_AND_RESTOCK],
                     "sub_configs": {
                         self.MODE_AUTO: [
                             self.CONF_COLLECT_INCOME,

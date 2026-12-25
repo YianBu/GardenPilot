@@ -1,5 +1,3 @@
-import time
-
 from gpcore import CannotFindException, TaskDisabledException, WaitFailedException
 
 from nte_combat.combat.BaseCombatTask import BaseCombatTask
@@ -87,14 +85,6 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
     # --- 任务消耗体力 ---
     TASK_COST = 40
     MAX_ENTRY_ATTEMPTS = 4
-    MAX_CLAIM_ATTEMPTS = 2
-    # 点击「前往」后要等服务端返回副本详情；版本更新后的首次加载可能明显
-    # 超过 10 秒，过短会在详情页加载完成前按 Esc 重开，形成死循环。
-    DETAIL_PAGE_TIMEOUT = 30
-    # 副本内的战斗区入口并不总是正对出生点；首次直行失败后按方向搜索。
-    ARENA_FIRST_WALK_SECONDS = 10
-    ARENA_SEARCH_WALK_SECONDS = 5
-    ARENA_SEARCH_TOTAL_SECONDS = 45
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -207,14 +197,11 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
     def run(self):
         super().run()
         try:
-            if self.do_run() is False:
-                raise WaitFailedException("异象界域任务未完成")
+            self.do_run()
         except TaskDisabledException:
             pass
         except Exception as e:
             self.log_error("AnomalyTask Error", e)
-            # 让 gpcore 的执行器也能记录失败，调用方据此把步骤判为失败。
-            raise
         finally:
             self.exit_anomaly()
 
@@ -239,25 +226,17 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
         single_count = self.info_get("单倍次数")
         total_count = double_count + single_count
         completed_count = 0
-        failed_attempts = 0
         while completed_count < total_count:
             double = completed_count < double_count
             self.wait_until(self.find_exit, time_out=30)
             self.wait_in_team()
             self.sleep(1)
             if not self.do_combat_and_claim(double):
-                failed_attempts += 1
-                self.log_warning(
-                    "本次未成功领取奖励, 退出副本后重试当前目标 "
-                    f"({failed_attempts}/{self.MAX_CLAIM_ATTEMPTS})"
-                )
+                self.log_warning("本次未成功领取奖励, 退出副本后重试当前目标")
                 self.exit_anomaly()
-                if failed_attempts >= self.MAX_CLAIM_ATTEMPTS:
-                    raise WaitFailedException("多次尝试后仍未完成异象界域战斗与领奖")
                 if self.enter_anomaly(idx, retry=True) is not True:
                     return False
                 continue
-            failed_attempts = 0
             completed_count += 1
             self.sleep(2)
             if completed_count < total_count:
@@ -318,8 +297,7 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
 
         if stamina < self.TASK_COST:
             self.log_warning("体力不足, 退出任务", notify=True)
-            # 没有体力表示本次无事可做，不算失败。
-            return None
+            return False
 
         if self.info_get("双倍次数") is None:
             stamina_units = stamina // self.TASK_COST
@@ -345,17 +323,7 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
 
         btn = min(btns, key=lambda x: x.y)
         self.operate_click(btn)
-        self.log_info("等待副本详情页加载")
-        if not self.wait_until(
-            self.find_traval_button,
-            time_out=self.DETAIL_PAGE_TIMEOUT,
-            raise_if_not_found=False,
-        ):
-            self.log_warning(
-                f"副本详情页未在 {self.DETAIL_PAGE_TIMEOUT} 秒内加载完成"
-            )
-            raise WaitFailedException("副本详情页未加载完成")
-        self.click_traval_button(find_time_out=self.DETAIL_PAGE_TIMEOUT)
+        self.click_traval_button()
         self.wait_in_team(time_out=300)
 
         self.enter_anomaly_from_interac(idx)
@@ -384,28 +352,21 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
 
     def do_combat_and_claim(self, double: bool):
         self.log_info("开始执行战斗流程")
-        if not self.enter_arena():
-            # 只记录警告：do_run 会退出副本重进一次再试，两次都失败才判整个任务失败。
-            self.log_warning(
-                f"{self.ARENA_SEARCH_TOTAL_SECONDS} 秒内未触发战斗，角色可能被地形挡住，"
-                "本次副本未完成",
-                screenshot=True,
-            )
-            return False
-        # 战斗已经由 walk_until_combat 触发，仍给一小段余量，避免状态抖动时
-        # 又退回到两百秒的超长等待。
-        self.combat_once(wait_combat_time=60)
-        self._confirm_combat_finished()
+        self.walk_until_combat(run=True, delay=1)
+        self.combat_once()
 
         self.log_info("战斗结束，正在前往领取奖励")
 
         def action():
             self.walk_to_treasure()
             self.send_interac(handle_claim=False)
-            return self.find_all_claim()
+            return self.wait_until(self.find_all_claim, time_out=2)
+
+        def reset():
+            self.operate_click(0.839, 0.347, after_sleep=2)
 
         self.rotate_and_find_treasure()
-        claims = self.retry_on_action(action)
+        claims = self.retry_on_action(action, reset_action=reset)
         if not claims:
             return False
 
@@ -416,53 +377,6 @@ class AnomalyTask(BaseStaminaTask, BaseCombatTask):
         btn = box.copy(x_offset=box.width * 3)
         self.operate_click(btn)
         return True
-
-    def enter_arena(self) -> bool:
-        """Walk into the fight area, then search nearby directions if needed.
-
-        The dungeon spawn point faces the arena only sometimes.  Holding W can
-        also put the character on top of a railing when the stairs are narrow,
-        so a failed direct walk is followed by a short step back and a bounded
-        turn-and-walk search instead of waiting two hundred seconds for combat.
-        """
-        if self.walk_until_combat(
-            run=True, time_out=self.ARENA_FIRST_WALK_SECONDS, delay=1
-        ):
-            return True
-
-        self.log_info("未直接触发战斗，后退一步后转向搜索战斗区域")
-        self.send_key("s", down_time=0.5)
-        self.sleep(0.4)
-        deadline = time.time() + self.ARENA_SEARCH_TOTAL_SECONDS
-        for _ in range(6):
-            if time.time() >= deadline:
-                break
-            self.send_key("a", down_time=0.6)
-            self.sleep(0.3)
-            if self.walk_until_combat(
-                run=True, time_out=self.ARENA_SEARCH_WALK_SECONDS, delay=1
-            ):
-                return True
-        # 高台台阶较窄时冲刺容易卡在栏杆上，最后再以步行方式尝试一次。
-        if time.time() < deadline and self.walk_until_combat(
-            run=False, time_out=self.ARENA_SEARCH_WALK_SECONDS, delay=1
-        ):
-            return True
-        return False
-
-    def _confirm_combat_finished(self, time_out: float = 8.0) -> None:
-        """Give the next wave/spawn a chance before walking to the treasure."""
-        deadline = time.time() + max(0.0, time_out)
-        while time.time() < deadline:
-            self.next_frame()
-            if self.find_exit() or self.find_all_claim():
-                return
-            if self.has_health_bar() or self.combat_detect(lv=True):
-                self.log_info("检测到后续敌人，继续战斗")
-                self.combat_once()
-                return
-            self.sleep(0.5)
-        self.log_warning("战斗结束后未检测到奖励界面，按结束处理")
 
     def click_sub_idx(self, idx):
         y = 0.1715 + idx * (0.2806 - 0.1715)

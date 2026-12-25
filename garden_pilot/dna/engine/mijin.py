@@ -57,10 +57,24 @@ TEXT_REVIVE = "复苏"
 REVIVE_EXIT_DELAY = 1.0
 # 结算页的收益列：「时之纺线」这四个字（用它认出结算页，再读它正上方那个数字）
 TEXT_SPINLINE = "时之纺线"
-# 每周奖励：主界面左上礼物 -> 本周行迹 -> 最右 5000
+# 每周奖励：主界面左上礼物 -> 本周行迹 -> 全部领取 -> 奖励弹窗点空白关闭
 TEXT_WEEK_TRAIL = "本周行迹"
 TEXT_GIFT_HOME = "坠入深渊"
 REWARD_GIFT_COORD = (111, 300)
+# 本周行迹页右下「全部领取」按钮（OCR 读不到文字时的兜底坐标，1600x900 基准）
+REWARD_CLAIM_ALL_COORD = (1292, 718)
+TEXT_CLAIM_ALL = "全部领取"
+# 迷津主界面独有字样：右下「坠入深渊」按钮 / 左侧「命运纺锤」入口。
+# 不能拿「迷津」当判据——歧路足音菜单页、活动页都有「迷津」两字，会误点。
+TEXT_MIJIN_MAIN = ("坠入深渊", "命运纺锤")
+# 点礼物后等「本周行迹」出现的时间；超时才重试点击（云游戏点击可能被吞）。
+REWARD_PANEL_WAIT = 2.5
+REWARD_GIFT_MAX_TRIES = 5
+# 点过「全部领取」后等奖励弹窗出现的时间；超时且按钮还在才重点。
+REWARD_AFTER_CLAIM_WAIT = 4.0
+REWARD_ALL_MAX_TRIES = 3
+# 领奖阶段认不出页面时，静默等待多久再按 ESC 回退（不盲点空白，避免误点菜单）。
+REWARD_UNKNOWN_ESC_AFTER = 10.0
 # 打完一关至少要等进本这么久才认（一波怎么都要打几十秒）：防止进本过渡画面上的
 # 零碎文字触发误判。另外还必须已经进本放过技能序列（sequence_done）。
 WAVE_DONE_MIN_ROUND_SECONDS = 3.0
@@ -157,6 +171,17 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
         self.sequence_settled = False
         self.total_spinline = 0
         self.settlement_counted = False
+        # 每周领奖状态
+        self.reward_claim_pending = False
+        self.reward_gift_clicked = False
+        self.reward_gift_attempts = 0
+        self.reward_gift_clicked_at = 0.0
+        self.reward_all_clicked = False
+        self.reward_popup_closed = False
+        self.reward_all_attempts = 0
+        self.reward_all_clicked_at = 0.0
+        self.reward_unknown_since = 0.0
+        self.reward_last_esc = 0.0
         # 从大世界走回迷津入口：ESC 开菜单的冷却
         self._last_world_esc = 0
 
@@ -168,21 +193,32 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
         self.mijin_done = False
         self.reward_claim_pending = False
         self.reward_gift_clicked = False
+        self.reward_gift_attempts = 0
+        self.reward_gift_clicked_at = 0.0
         self.reward_all_clicked = False
         self.reward_popup_closed = False
-        self.reward_gift_attempts = 0
         self.reward_all_attempts = 0
+        self.reward_all_clicked_at = 0.0
         self.reward_unknown_since = 0.0
-        self.reward_last_blank_click = 0.0
+        self.reward_last_esc = 0.0
         self.move_mouse_to_safe_position(save_current_pos=False)
         self.set_check_monthly_card()
         # 每次开跑重新按当前「使用角色」取序列，改了配置不用重启程序
         self.setup_character()
         try:
-            if self.weekly_progress_check and self.mijin_weekly_complete():
-                self.log_info("本周迷津进度已满，跳过本次迷津")
-                return
-            return self.do_run()
+            self.info_set("迷津周常已核验", False)
+            full = self.weekly_progress_check and self.mijin_weekly_complete()
+            if full:
+                self.log_info("本周迷津进度已满，只复核本周行迹")
+                self.reward_claim_pending = True
+            self.do_run()
+            if self.weekly_progress_check:
+                if not self.mijin_done or not self.reward_all_clicked:
+                    raise RuntimeError("迷津行迹奖励未核验")
+                if not full and not self.mijin_weekly_complete():
+                    progress = self.info.get("迷津周进度", "未读清")
+                    raise RuntimeError(f"本次迷津轮次结束，周进度 {progress}，留待下次检查")
+                self.info_set("迷津周常已核验", True)
         except TaskDisabledException:
             pass
         except Exception as e:
@@ -195,8 +231,9 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
 
     def do_run(self):
         """主循环：读一次屏，按当前页面推进；认不出就等下一轮再读。"""
-        self.load_char()
-        self.reset_round_state()
+        if not self.reward_claim_pending:
+            self.load_char()
+            self.reset_round_state()
         while True:
             if self.reward_claim_pending:
                 if self.handle_reward_claim():
@@ -238,11 +275,11 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             self.sleep(0.1, reset_scene=False)
 
     def mijin_weekly_complete(self):
-        """导航到迷津主界面，读取 36000/36000 进度；读不到按未完成处理。"""
+        """仅在迷津入口连续两帧读到同一周进度时使用。"""
         # 每日领奖结束后可能停在今日行程页，先退回大世界/主菜单。
         for _ in range(4):
             self.update_screen_text()
-            if self.is_open_world() or self.scan_main_menu()[0]:
+            if self.find_text(TEXT_ENTER) or self.is_open_world() or self.scan_main_menu()[0]:
                 break
             self.send_key("esc", down_time=0.12)
             self.sleep(1.0)
@@ -252,25 +289,33 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             if self.find_text(TEXT_ENTER):
                 break
             if self.in_mijin_mission():
-                self.log_info("迷津周检：当前已在局内，无法读取周进度")
-                return False
+                raise RuntimeError("迷津周检：当前已在局内，无法读取周进度")
             self.handle_entry_navigation()
             self.sleep(0.5)
         else:
-            self.log_info("迷津周检：没有走到迷津主界面")
-            return False
+            raise RuntimeError("迷津周检：没有走到迷津主界面")
 
-        boxes = self.ocr(frame=self.next_frame(),
-                         match=re.compile(r"(\d+)\s*/\s*(\d+)")) or []
-        for box in boxes:
-            matched = re.search(r"(\d+)\s*/\s*(\d+)", box.name)
-            if not matched:
+        previous = None
+        for _ in range(4):
+            self.sleep(0.4)
+            boxes = self.ocr(frame=self.next_frame()) or []
+            if not any(TEXT_ENTER in box.name for box in boxes):
+                previous = None
                 continue
-            current, total = int(matched.group(1)), int(matched.group(2))
-            if total >= 10000 and current >= total:
-                self.info_set("迷津周进度", f"{current}/{total}")
-                return True
-        return False
+            values = set()
+            for box in boxes:
+                # 1600×900 内容区。排除顶部资源栏和底部操作提示。
+                if not 80 <= box.y < 825:
+                    continue
+                match = re.search(r"(?<!\d)(\d{1,5})\s*[/／]\s*36000(?!\d)", box.name.replace(",", ""))
+                if match and int(match[1]) <= 36000:
+                    values.add(int(match[1]))
+            current = values.pop() if len(values) == 1 else None
+            if current is not None and current == previous:
+                self.info_set("迷津周进度", f"{current}/36000")
+                return current == 36000
+            previous = current
+        raise RuntimeError("未能核验迷津周进度，保留上次读数")
 
     # ------------------------------------------------------------------
     # 各页面
@@ -418,83 +463,134 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             if self.mijin_round_limit() > 0 and self.mijin_rounds >= self.mijin_round_limit():
                 self.reward_claim_pending = True
                 self.reward_gift_clicked = False
+                self.reward_gift_attempts = 0
+                self.reward_gift_clicked_at = 0.0
                 self.reward_all_clicked = False
                 self.reward_popup_closed = False
-                self.reward_gift_attempts = 0
                 self.reward_all_attempts = 0
+                self.reward_all_clicked_at = 0.0
                 self.reward_unknown_since = 0.0
-                self.reward_last_blank_click = 0.0
+                self.reward_last_esc = 0.0
                 self.log_info("迷津轮次已打满，准备领取每周奖励")
         self.handle_close_popup()
 
     def handle_reward_claim(self):
-        """5 轮结束后的周常领奖：主界面礼物 -> 本周行迹 -> 全部领取 -> 关闭奖励弹窗。"""
-        self.update_screen_text()
+        """打满轮次后的周常领奖：主界面礼物 -> 本周行迹 -> 全部领取 -> 关闭奖励弹窗。
 
-        # 领奖后的获得物品/提示弹窗：点 OCR 到的空白关闭提示（兼容「点击空白区域关闭」）。
+        领奖阶段只在真正认出的界面上操作：认不出就等（过场/加载）或导航回迷津主界面，
+        不盲点空白——盲点会误点歧路足音/活动页的左侧菜单，也会把刚打开的本周行迹页关掉。
+        """
+        self.update_screen_text()
+        now = time.time()
+
+        # 「全部领取」点过、奖励弹窗也关掉了：领奖完成。
+        if self.reward_all_clicked and self.reward_popup_closed:
+            self.log_info("迷津每周奖励领取完成")
+            self.mijin_done = True
+            return True
+
+        # 获得物品/提示弹窗：只有 OCR 真的看到关闭提示才点（兼容「点击空白区域关闭」）。
         if self.find_close_hint_box() is not None or self.find_text("获得物品"):
             self.handle_close_popup()
             if self.reward_all_clicked:
                 self.reward_popup_closed = True
                 self.log_info("迷津领奖：已关闭奖励弹窗")
+            self.reward_unknown_since = 0.0
             return False
 
         if self.find_text(TEXT_SPINLINE):
-            # 结算页还没关掉，先关它
+            # 结算页还没关掉，先关它（不会重复计数）
             self.handle_settlement()
+            self.reward_unknown_since = 0.0
             return False
 
-        if self.find_text(TEXT_WEEK_TRAIL):
-            # 「全部领取」已经点过，并且奖励弹窗也已经关闭：领奖完成。
-            if self.reward_all_clicked and self.reward_popup_closed:
+        if self.is_week_trail_page():
+            self.reward_unknown_since = 0.0
+            return self._handle_week_trail_page(now)
+
+        if self.is_mijin_main():
+            self.reward_unknown_since = 0.0
+            if self.reward_all_clicked:
+                raise RuntimeError("迷津领奖返回主界面，未确认到账")
+            return self._click_reward_gift(now)
+
+        if self.reward_all_clicked and now - self.reward_all_clicked_at >= REWARD_AFTER_CLAIM_WAIT + 2.0:
+            raise RuntimeError("本周行迹领取后未确认到账")
+        self._reward_return_to_main(now)
+        return False
+
+    def is_mijin_main(self):
+        """迷津主界面：右下「坠入深渊」或左侧「命运纺锤」；不能拿「迷津」当判据（歧路足音菜单页也有）。"""
+        return self.find_any(TEXT_MIJIN_MAIN)
+
+    def is_week_trail_page(self):
+        """本周行迹奖励页：标题「本周行迹」或页面上的「全部领取」按钮。"""
+        return (self.find_text(TEXT_WEEK_TRAIL)
+                or self.find_text("行迹")
+                or self.find_box(TEXT_CLAIM_ALL) is not None)
+
+    def _handle_week_trail_page(self, now):
+        """本周行迹页：点「全部领取」，奖励弹窗由 handle_reward_claim 的关闭分支接住。"""
+        box = self.find_box(TEXT_CLAIM_ALL)
+        if self.reward_all_clicked:
+            if box is None and time.time() - self.reward_all_clicked_at >= 1.5:
+                # 按钮已经消失（全部领完会变灰/空条）：本轮领奖完成。
+                self.log_info("迷津领奖：本周行迹已无可领取奖励")
                 self.mijin_done = True
-                self.log_info("迷津每周奖励领取完成")
                 return True
-            if self.reward_all_attempts < 2:
-                box = self.find_box("全部领取")
-                if box is not None:
-                    self._click_detected(box, name="mijin_claim_all", after_sleep=1.5)
-                else:
-                    self.click_relative(0.85, 0.66, after_sleep=1.5)
-                self.reward_all_attempts += 1
-                self.reward_all_clicked = True
-                self.log_info("本周行迹：点击全部领取（第 %d 次）"
-                              % self.reward_all_attempts)
-                self.reward_unknown_since = 0.0
-                return False
-            self.mijin_done = True
-            self.log_info("迷津每周奖励领取完成")
-            return True
-
-        if self.find_text(TEXT_GIFT_HOME) or self.find_text("命运纺锤") or self.find_text("迷津"):
-            if self.reward_gift_attempts < 2:
-                self.click_ui_coord(REWARD_GIFT_COORD, name="mijin_reward_gift",
-                                    after_sleep=1.5)
-                self.reward_gift_attempts += 1
-                self.reward_gift_clicked = True
-                self.log_info("迷津主界面：点击左上角礼物（第 %d 次）"
-                              % self.reward_gift_attempts)
-                return False
-            # 已经点过礼物，等本周行迹页面出现
-            self.sleep(0.8)
+            if box is not None and time.time() - self.reward_all_clicked_at >= REWARD_AFTER_CLAIM_WAIT:
+                raise RuntimeError("本周行迹已点击领取，未确认结果，不重复点击")
+            self.sleep(0.3)
             return False
 
-        # 认不出时绝不再点屏幕中央（会反复点到奖励图标）；
-        # 若是 OCR 没读到提示字的奖励弹窗，隔一会儿轻点左边缘空白兜底关闭。
-        now = time.time()
+        self.reward_all_clicked = True
+        self.reward_all_attempts = 1
+        self.reward_all_clicked_at = now
+        if box is not None:
+            self._click_detected(box, name="mijin_claim_all", after_sleep=1.5)
+            self.log_info("本周行迹：点击全部领取（第 1 次）")
+        else:
+            self.click_ui_coord(REWARD_CLAIM_ALL_COORD, name="mijin_claim_all",
+                                after_sleep=1.5)
+            self.log_info("本周行迹：点击全部领取（第 1 次，坐标兜底）")
+        self.next_ocr = 0.0
+        return False
+
+    def _click_reward_gift(self, now):
+        """迷津主界面：点左上角礼物打开本周行迹；点完等一会再重试，不盲点别处。"""
+        if now - self.reward_gift_clicked_at < REWARD_PANEL_WAIT:
+            self.sleep(0.3)
+            return False
+        if self.reward_gift_attempts >= REWARD_GIFT_MAX_TRIES:
+            raise RuntimeError("未打开本周行迹，迷津奖励待核验")
+        self.reward_gift_attempts += 1
+        self.reward_gift_clicked = True
+        self.reward_gift_clicked_at = time.time()
+        self.log_info("迷津主界面：点击左上角礼物（第 %d 次）"
+                      % self.reward_gift_attempts)
+        self.click_ui_coord(REWARD_GIFT_COORD, name="mijin_reward_gift", after_sleep=1.2)
+        self.next_ocr = 0.0
+        return False
+
+    def _reward_return_to_main(self, now):
+        """领奖阶段认不出页面：走通用导航回迷津主界面；长时间没进展再按 ESC 回退。"""
         if not self.reward_unknown_since:
             self.reward_unknown_since = now
-        if now - self.reward_unknown_since >= 2.0 and now - self.reward_last_blank_click >= 2.0:
-            self.reward_last_blank_click = now
-            self.log_info("迷津领奖：未识别到页面，轻点空白区域关闭弹窗")
-            self.click_ui_coord(COORD.MIJIN_CLOSE_POPUP, name="mijin_reward_blank",
-                                after_sleep=0.8)
-            if self.reward_all_clicked:
-                self.reward_popup_closed = True
-                self.next_ocr = 0.0
-        else:
-            self.sleep(0.4)
-        return False
+        if self.handle_entry_navigation():
+            # 导航动作刚做过，给页面切换留时间，重置静默计时
+            self.reward_unknown_since = time.time()
+            return
+        if (now - self.reward_unknown_since >= REWARD_UNKNOWN_ESC_AFTER
+                and now - self.reward_last_esc >= 5.0):
+            self.reward_last_esc = now
+            self.reward_unknown_since = now
+            self.log_info("迷津领奖：未识别到页面，按 ESC 返回上一层")
+            self.release_pointer_lock()
+            self.release_modifiers()
+            self.send_key("esc", after_sleep=1.0)
+            self.next_ocr = 0.0
+            return
+        self.sleep(0.3)
 
     def mijin_round_limit(self):
         try:
@@ -558,25 +654,28 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
     # ------------------------------------------------------------------
 
     def handle_entry_navigation(self):
-        """大世界 --ESC--> 主菜单 --历练--> 委托页 --歧路足音--> 图6 --前往--> 迷津入口。"""
+        """大世界 --ESC--> 主菜单 --历练--> 委托页 --歧路足音--> 图6 --前往--> 迷津入口。
+
+        返回 True 表示这一步做了导航动作；False 表示当前画面没有可做的动作。
+        """
         if self.find_text(TEXT_MIJIN_NAV) and self.find_text(TEXT_MIJIN_GO):
             self.log_info("歧路足音页：点「前往」进迷津")
             self.click_text(COORD.MIJIN_GO, "mijin_go", TEXT_MIJIN_GO)
-            return
+            return True
         top = self.find_top_nav_tab(TEXT_MIJIN_NAV)
         if top is not None:
             self.log_info("菜单：点最上面的「歧路足音」")
             self.click_box_random(top, after_sleep=1.0)
-            return
+            return True
         is_menu, li_li = self.scan_main_menu()
         if is_menu and li_li is not None:
             self.log_info("大世界菜单：点「历练」")
             self.click_box_random(li_li, after_sleep=1.2)
-            return
+            return True
         if self.is_open_world():
-            self.press_esc_to_main_menu()
-            return
+            return bool(self.press_esc_to_main_menu())
         self.sleep(0.3)
+        return False
 
     def reset_round_state(self):
         """一轮的状态：开局处理跑过没、技能序列放过没。"""
@@ -610,6 +709,6 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
 
 
 class DnaMijinWeeklyTask(AutoMijinTask):
-    """每日流程里的周一迷津检查：满了跳过，不满跑 5 轮并领奖。"""
+    """随每日检查本周进度，已满时只核验行迹奖励。"""
 
     weekly_progress_check = True

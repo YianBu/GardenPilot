@@ -21,6 +21,8 @@ class DnaEngineTask(PilotTask):
 
     def run(self) -> None:
         self.log_info(f"开始{self.name}")
+        self.step_results = []
+        self.failure_state = "uncertain"
         ok = run_dna_task(
             self.task_key,
             on_log=self.log_info,
@@ -28,11 +30,14 @@ class DnaEngineTask(PilotTask):
             on_frame=self.on_frame,
             stop_check=self.stopped,
             close_on_finish=_CLOSE_ON_FINISH,
+            results=self.step_results,
         )
         if self.stopped():
             raise StopRequested()
         if not ok:
             raise RuntimeError(f"{self.name}未完成，请查看上方日志")
+        if self.key == "dna_mijin":
+            self.evidence = self.step_results.pop()["evidence"]
         self.log_info(f"{self.name}结束")
 
 

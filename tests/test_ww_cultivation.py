@@ -1,0 +1,280 @@
+"""鸣潮（WW）· 培养目标领奖与连续挑战的离线回归测试。"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "garden_pilot" / name) for name in ("ww/engine", "runtime")]
+
+from gpcore.feature.Box import Box
+from gpcore import TaskDisabledException, WaitFailedException
+from src.char.Hiyuki import Hiyuki
+from src.combat.CombatCheck import CombatCheck
+from src.task.BaseCombatTask import NotInCombatException
+from src.task.CultivationTask import ChallengeInterrupted, CultivationError, CultivationTask, MaterialGoal
+
+
+class Replay(CultivationTask):
+    """只运行识别、库存核对和循环决策，所有游戏操作均由替身接管。"""
+
+    width, height = 1920, 1080
+
+    def __init__(self):
+        self.goals = [
+            MaterialGoal("挣开牢笼的鳞蜕", 7, 28, self.MATERIALS[0]),
+            MaterialGoal("敬明日", 9, 26, self.WEEKLY_MATERIAL, 0),
+        ]
+        self._material_claims = 0
+        self._in_combat = False
+        self.challenge_phase = Mock(return_value="reward")
+        self.reset_combat_state = Mock()
+        self.log_warning = Mock()
+        self.tr = lambda text: text
+        for name in ("sleep", "next_frame", "click", "info_set", "info_incr", "log_info", "screenshot",
+                     "close_item_detail", "enter_challenge", "restart_challenge", "leave_challenge",
+                     "open_cultivation", "fight", "collect_optional_echo"):
+            setattr(self, name, Mock())
+        self.claim_reward = Mock(side_effect=[236, 176, 116])
+        self.read_remaining_stamina = Mock(side_effect=[176, 116, 56])
+        self.read_item_detail = lambda kinds: (self.goals[0].name, self.goals[0].owned + 5)
+        self.ocr = Mock(return_value=reward_boxes())
+
+
+def reward_boxes():
+    # 实际结算图中的文字右沿。第八格只有部分图标，无可见数量。
+    texts = ("x450", "x180", "x10000", "x3", "x5", "x3", "x10")
+    rights = (469, 637, 805, 974, 1139, 1310, 1479)
+    return [Box(right - len(text) * 17, 600, len(text) * 17, 25, name=text)
+            for text, right in zip(texts, rights)]
+
+
+class HiyukiTests(unittest.TestCase):
+    def setUp(self):
+        self.task = Mock(use_liberation=True, in_liberation=False, skip_combat_check=False)
+        self.task.get_liberation_key.return_value = "r"
+        self.char = Hiyuki(self.task, 0)
+        self.char.liberation_available = Mock(return_value=True)
+
+    def test_long_animation_waits_for_party(self):
+        self.task.in_team.side_effect = [(True,), (True,), (False,), (False,)]
+
+        def restore(condition, time_out, settle_time):
+            self.assertTrue(self.task.in_liberation)
+            self.assertGreater(time_out, 3)
+            self.assertGreater(settle_time, 0)
+            return True
+
+        self.task.wait_until.side_effect = restore
+        self.assertTrue(self.char.hold_liberation())
+        self.task.send_key_up.assert_called_once_with("r")
+        self.assertFalse(self.task.in_liberation)
+        self.assertGreater(self.char.last_liberation, 0)
+
+    def test_stop_always_releases_key(self):
+        self.task.in_team.return_value = (True,)
+        self.task.sleep.side_effect = TaskDisabledException()
+        with self.assertRaises(TaskDisabledException):
+            self.char.hold_liberation()
+        self.task.send_key_up.assert_called_once_with("r")
+        self.assertFalse(self.task.in_liberation)
+
+    def test_unconfirmed_animation_does_not_count_as_success(self):
+        self.task.in_team.return_value = (True,)
+        self.task.get_cd.return_value = 6
+        self.task.wait_until.return_value = None
+        self.char.liberation_available.side_effect = [True, False]
+        self.assertFalse(self.char.hold_liberation())
+        self.assertEqual(self.char.last_liberation, -1)
+        self.task.add_freeze_duration.assert_not_called()
+
+
+class CultivationTests(unittest.TestCase):
+    def test_long_row_and_three_claims(self):
+        task = Replay()
+        task.farm(236)
+        self.assertEqual(task.click.call_count, 3)
+        self.assertAlmostEqual(task.click.call_args.args[0] * task.width, 1076, delta=3)
+        self.assertEqual(task.restart_challenge.call_count, 2)
+        self.assertEqual(task.claim_reward.call_count, 3)
+        self.assertEqual(task._material_claims, 3)
+        self.assertEqual(task.goals[0].owned, 22)
+        self.assertEqual(task.goals[1].owned, 9)
+        task.enter_challenge.assert_called_once_with(task.MATERIALS[0])
+
+    def test_lost_lock_on_second_run_keeps_first_claim(self):
+        task = Replay()
+        task.challenge_phase.side_effect = ["reward", "reward", "combat", "combat",
+                                            "reward", "reward", "reward", "reward"]
+        task.farm(236)
+        self.assertEqual(task.fight.call_count, 4)
+        self.assertEqual(task.collect_optional_echo.call_count, 3)
+        self.assertEqual(task.enter_challenge.call_count, 1)
+        self.assertEqual(task.restart_challenge.call_count, 2)
+        self.assertEqual(task.claim_reward.call_count, 3)
+        self.assertEqual(task._material_claims, 3)
+
+    def test_reengagement_and_missing_chest_before_claim(self):
+        task = Replay()
+        task.challenge_phase.side_effect = [None, "combat", "combat", None, None, "combat", "reward", "reward"]
+        task.claim_reward.side_effect = [ChallengeInterrupted("没有宝箱"), 124]
+        self.assertEqual(task.fight_and_claim(task.MATERIALS[0], 124), 124)
+        self.assertEqual(task.fight.call_count, 3)
+        task.restart_challenge.assert_not_called()
+        task.enter_challenge.assert_not_called()
+
+    def test_lost_lock_with_live_boss_does_not_wait_thirty_seconds(self):
+        task = Replay()
+        task._combat_deadline = 1
+        task._in_combat = True
+        task.challenge_phase.return_value = "combat"
+        task.check_health_bar = Mock(return_value=True)
+        with patch.object(CombatCheck, "target_enemy", return_value=False) as lock:
+            self.assertTrue(task.target_enemy(time_out=30, check_health=True))
+            self.assertEqual(lock.call_args.kwargs["time_out"], 1.5)
+            task.challenge_phase.return_value = "reward"
+            self.assertFalse(task.target_enemy(time_out=30, check_health=True))
+
+    def test_echo_search_cannot_press_f_when_enemy_reappears(self):
+        task = Replay()
+        task.pick_echo = Mock(return_value=False)
+        task.absorb_echo_text = Mock()
+        task.send_key_up = Mock()
+        task.yolo_find_echo = Mock()
+        task._in_combat = True
+        task.walk_until_f = Mock(return_value=True)
+        CultivationTask.collect_optional_echo(task)
+        task.pick_echo.assert_called_once()
+        task.yolo_find_echo.assert_not_called()
+        self.assertEqual(task.send_key_up.call_count, 4)
+
+    def test_explicit_defeat_restarts_and_stops_at_limit(self):
+        task = Replay()
+        task.challenge_phase.return_value = "failed"
+        with self.assertRaises(CultivationError):
+            task.farm(124)
+        self.assertEqual(task.restart_challenge.call_count, task.MAX_REENTRIES)
+        task.claim_reward.assert_not_called()
+        self.assertEqual(task._material_claims, 0)
+
+    def test_failed_round_reenters_same_goal_only_with_unchanged_balance(self):
+        for balance in (124, 64):
+            task = Replay()
+            task.make_sure_in_world = Mock()
+            task.fight.side_effect = [NotInCombatException("战斗中断"), None]
+            task.challenge_phase.side_effect = [None, "reward", "reward"]
+            task.read_goals = lambda: [replace(g) for g in task.goals]
+            task.read_current_stamina = lambda: balance
+            task.claim_reward.side_effect = [124]
+            if balance == 124:
+                self.assertEqual(task.fight_and_claim(task.MATERIALS[0], 124), 124)
+                task.enter_challenge.assert_called_once_with(task.MATERIALS[0])
+            else:
+                with self.assertRaises(CultivationError):
+                    task.fight_and_claim(task.MATERIALS[0], 124)
+                task.enter_challenge.assert_not_called()
+                task.claim_reward.assert_not_called()
+
+    def test_no_retry_after_uncertain_submission_or_manual_stop(self):
+        for error in (WaitFailedException(), CultivationError("提交后超时"), TaskDisabledException()):
+            task = Replay()
+            task.claim_reward.side_effect = error
+            with self.assertRaises(type(error)):
+                task.farm(124)
+            task.claim_reward.assert_called_once()
+            task.restart_challenge.assert_not_called()
+
+    def test_boss_still_alive_in_report(self):
+        folder = ROOT / "logs/reports/20261225-074602-fc9fec-run/frames"
+        if not (folder / "frame_014_075007.jpg").exists():
+            self.skipTest("现场报告已清理")
+        import cv2
+        from garden_pilot.ocr import TextRecognizer
+        reader = TextRecognizer()
+        task = Replay()
+        task.in_team = lambda: (True, 0, 3)
+        for path, phase in (("frame_011_074921.jpg", "reward"), ("frame_014_075007.jpg", "combat"),
+                            ("frame_016_075038.jpg", "combat")):
+            frame = cv2.imread(str(folder / path))
+            task.ocr = lambda x, y, r, b: [
+                Box(0, 0, 10, 10, name=text) for text in reader.texts(
+                    frame[round(y*1080):round(b*1080), round(x*1920):round(r*1920)])]
+            self.assertEqual(CultivationTask.challenge_phase(task), phase)
+
+    def test_centered_row(self):
+        task = Replay()
+        boxes = reward_boxes()[:5]
+        for i, box in enumerate(boxes):
+            box.x = 960 + (i - 2) * 169 + 66 - box.width
+        task.ocr.return_value = boxes
+        x, count = task.read_reward_slot()
+        self.assertEqual(count, 5)
+        self.assertAlmostEqual(x * task.width, 1298, delta=2)
+
+    def test_missing_middle_slot_rechecks_before_reentry(self):
+        task = Replay()
+        del task.ocr.return_value[2]
+        task.read_goals = Mock(side_effect=lambda: [
+            replace(task.goals[0], owned=task.goals[0].owned + 5), replace(task.goals[1])])
+        task.farm(236)
+        task.click.assert_not_called()
+        task.restart_challenge.assert_not_called()
+        self.assertEqual(task.enter_challenge.call_count, 3)
+        self.assertEqual(task.claim_reward.call_count, 3)
+        self.assertEqual(task.read_goals.call_count, 3)
+        self.assertEqual(task.goals[0].owned, 22)
+
+    def test_unconfirmed_or_contradictory_claim_stops(self):
+        for remaining, gain in ((236, 5), (116, 5), (176, 0), (176, -1)):
+            with self.subTest(remaining=remaining, gain=gain):
+                task = Replay()
+                task.ocr.return_value = []
+                task.read_remaining_stamina = lambda: remaining
+                task.read_goals = lambda: [replace(task.goals[0], owned=7 + gain), replace(task.goals[1])]
+                with self.assertRaises(CultivationError):
+                    task.farm(236)
+                task.claim_reward.assert_called_once()
+                task.restart_challenge.assert_not_called()
+                self.assertEqual(task._material_claims, 0)
+
+    def test_wrong_item_or_quantity_stops(self):
+        for detail in (("敬明日", 12), ("挣开牢笼的鳞蜕", 10)):
+            task = Replay()
+            task.read_item_detail = lambda kinds: detail
+            with self.assertRaises(CultivationError):
+                task.farm(236)
+            task.claim_reward.assert_called_once()
+            task.restart_challenge.assert_not_called()
+
+    def test_original_screenshot_if_available(self):
+        file = ROOT / "logs/screenshots/2026-12-25_07-06-35-019_cultivation_failed_original.png"
+        if not file.is_file():
+            self.skipTest("本地未保留结算截图")
+        import cv2
+        import numpy as np
+        from garden_pilot.ocr import TextRecognizer
+
+        reader = TextRecognizer()
+        frame = cv2.imdecode(np.fromfile(file, dtype=np.uint8), cv2.IMREAD_COLOR)
+        task = Replay()
+
+        def recognize(x1, y1, x2, y2):
+            left, top, right, bottom = [round(v * d) for v, d in zip(
+                (x1, y1, x2, y2), (task.width, task.height) * 2)]
+            return [Box(left + x, top + y, w, h, name=name)
+                    for name, x, y, w, h in reader.detections(frame[top:bottom, left:right])]
+
+        task.ocr = recognize
+        self.assertTrue(task.result_buttons())
+        self.assertEqual(CultivationTask.read_remaining_stamina(task), 176)
+        x, count = task.read_stable(task.read_reward_slot, "第五格")
+        self.assertEqual(count, 5)
+        self.assertAlmostEqual(x * task.width, 1076, delta=3)
+
+
+if __name__ == "__main__":
+    unittest.main()

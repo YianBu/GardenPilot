@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,17 +26,27 @@ class NteWeeklyPage(WeeklyTasksPage):
     game_key = "nte"
     TASKS = (
         ("nte_fishing", "异环-钓鱼", "自动前往钓鱼点并完成抛竿、控条与补饵。"),
-        ("nte_volleyball", "异环-排球之星", "自动进入周常联赛并完成接发球与扣球。"),
+        (
+            "nte_volleyball",
+            "异环-排球之星",
+            "自动进入周常联赛、选择球员并开始比赛，支持自动追球。",
+        ),
         (
             "nte_volleyball_energy",
             "异环-排球清活力",
             "进入新秀赛事「热身时间 01」，反复比赛清空右上角活力。",
+        ),
+        (
+            "nte_fish_frenzy",
+            "异环-渔获大作战",
+            "在渔获大作战 NPC 旁启动，只刷等级不自动卖鱼，运行到手动停止。",
         ),
     )
     TASK_PAGE = {
         "nte_fishing": 0,
         "nte_volleyball": 1,
         "nte_volleyball_energy": 2,
+        "nte_fish_frenzy": 3,
     }
 
     def _build_settings_page(self, key: str) -> QWidget:
@@ -45,12 +54,9 @@ class NteWeeklyPage(WeeklyTasksPage):
             "nte_fishing": self._build_fishing_page,
             "nte_volleyball": self._build_volleyball_page,
             "nte_volleyball_energy": self._build_volleyball_energy_page,
+            "nte_fish_frenzy": self._build_fish_frenzy_page,
         }
         return builders[key]()
-
-    def _on_task_selected(self, key: str) -> None:
-        if key == "nte_volleyball":
-            self._sync_volleyball_mode(key)
 
     def _build_fishing_page(self) -> QWidget:
         settings = load_nte_settings()
@@ -120,6 +126,17 @@ class NteWeeklyPage(WeeklyTasksPage):
             max(0, self.volleyball_mode.findData(settings.volleyball_mode))
         )
         layout.addWidget(self._setting_row("模式", "", self.volleyball_mode))
+
+        note = QLabel(
+            "自动周赛可从大世界或比赛界面启动，任务会自动进入周常联赛、选球员并开始比赛；"
+            "使用前请在游戏内关闭自动扣球。"
+        )
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        note.setMinimumWidth(320)
+        note.setMaximumWidth(620)
+        layout.addWidget(self._setting_row("启动位置", "完整原版周赛流程。", note))
+
         self.volleyball_minutes = QDoubleSpinBox()
         self.volleyball_minutes.setRange(1.0, 9999.0)
         self.volleyball_minutes.setDecimals(0)
@@ -133,14 +150,15 @@ class NteWeeklyPage(WeeklyTasksPage):
                 self.volleyball_minutes,
             )
         )
-        self.volleyball_repeat = QCheckBox("周赛复读接球/传球")
-        self.volleyball_repeat.setChecked(bool(settings.volleyball_repeat_pass))
-        self.volleyball_repeat.toggled.connect(self._save)
+        self.volleyball_auto_chase = QCheckBox()
+        self.volleyball_auto_chase.setChecked(bool(settings.volleyball_auto_chase))
+        self.volleyball_auto_chase.toggled.connect(self._save)
         layout.addWidget(
             self._setting_row(
-                "击球策略",
-                "开启后会持续交替接球/传球，适合自动化接发；关闭时只处理发球和扣球。",
-                self.volleyball_repeat,
+                "自动追球",
+                "开启后每局开始会把游戏切到前台调整视角，并自动追踪落点、接球与扣球；"
+                "关闭后周赛只自动发球和扣球，刷经验和自动闯关仍会自动接球/传球。",
+                self.volleyball_auto_chase,
             )
         )
         layout.addStretch(1)
@@ -183,6 +201,24 @@ class NteWeeklyPage(WeeklyTasksPage):
         layout.addStretch(1)
         return page
 
+    def _build_fish_frenzy_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        note = QLabel(
+            "在游戏内渔获大作战可进行 NPC 交互的位置启动任务；任务会自动交互并持续刷取等级，"
+            "不自动卖鱼，运行到手动停止。"
+        )
+        note.setObjectName("hint")
+        note.setWordWrap(True)
+        note.setMinimumWidth(320)
+        note.setMaximumWidth(620)
+        layout.addWidget(self._setting_row("启动位置", "本任务没有额外参数。", note))
+        layout.addStretch(1)
+        return page
+
     def _save(self, *_args) -> None:
         settings = load_nte_settings()
         settings.fishing_casts = int(self.fishing_casts.value())
@@ -191,12 +227,12 @@ class NteWeeklyPage(WeeklyTasksPage):
         settings.fishing_exit_after = self.fishing_exit.isChecked()
         settings.volleyball_mode = self.volleyball_mode.currentData()
         settings.volleyball_minutes = float(self.volleyball_minutes.value())
-        settings.volleyball_repeat_pass = self.volleyball_repeat.isChecked()
+        settings.volleyball_auto_chase = self.volleyball_auto_chase.isChecked()
         save_nte_settings(settings)
 
     def _reset_task(self, key: str) -> None:
+        defaults = NteSettings()
         if key == "nte_fishing":
-            defaults = NteSettings()
             self.fishing_casts.setValue(int(defaults.fishing_casts))
             self.fishing_control.setCurrentIndex(
                 max(0, self.fishing_control.findData(defaults.fishing_control_mode))
@@ -204,25 +240,14 @@ class NteWeeklyPage(WeeklyTasksPage):
             self.fishing_auto_bait.setChecked(bool(defaults.fishing_auto_bait))
             self.fishing_exit.setChecked(False)
         elif key == "nte_volleyball":
-            defaults = NteSettings()
             self.volleyball_mode.setCurrentIndex(
                 max(0, self.volleyball_mode.findData(defaults.volleyball_mode))
             )
+            self.volleyball_minutes.setValue(float(defaults.volleyball_minutes))
+            self.volleyball_auto_chase.setChecked(bool(defaults.volleyball_auto_chase))
         else:
             return
         self._save()
-
-    def _sync_volleyball_mode(self, _key: str) -> None:
-        if not hasattr(self, "volleyball_mode"):
-            return
-        self.volleyball_mode.blockSignals(True)
-        self.volleyball_mode.clear()
-        self.volleyball_mode.addItem("自动周赛", "wc")
-        self.volleyball_mode.addItem("测试（只执行比赛内操作）", "test")
-        preferred = str(load_nte_settings().volleyball_mode or "wc")
-        index = self.volleyball_mode.findData(preferred)
-        self.volleyball_mode.setCurrentIndex(max(0, index))
-        self.volleyball_mode.blockSignals(False)
 
     @property
     def exit_after_check(self):

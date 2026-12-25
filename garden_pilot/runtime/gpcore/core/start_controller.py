@@ -322,6 +322,16 @@ class StartController:
                                                    0)
                 communicate.restart_admin.emit()
                 return False
+            if device['device'] == "browser":
+                # 浏览器云游戏没有可启动的 exe 路径：等 do_refresh/start_browser
+                # 把 Edge 拉起来并连上，而不是当成「游戏路径不存在」立刻失败
+                # （以前会误报「启动任务失败」，上层随即重试、并发再拉一次浏览器）。
+                if not self._wait_until_device_ready(
+                    refresh_first=not initial_refresh_done
+                ):
+                    return False
+                communicate.starting_emulator.emit(True, None, 0)
+                return True
             path = og.device_manager.get_exe_path(device)
             if path:
                 logger.info(f"starting game {path}")

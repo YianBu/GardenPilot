@@ -1,0 +1,13 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "ReadOnly"
+msgstr "只读"
+
+msgid "截图预览"
+msgstr "截图预览"
+
+msgid "当前画面 OCR（只读）"
+msgstr "当前画面 OCR（只读）"

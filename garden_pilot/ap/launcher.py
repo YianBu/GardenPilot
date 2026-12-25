@@ -1,0 +1,431 @@
+"""蓝色星原（AP）· 启动游戏并点击「开始旅程」进入主界面。"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import cv2
+import numpy as np
+import win32api
+import win32con
+import win32gui
+
+from ..capture import create_capture
+from ..game_paths import find_ap_game_exe
+from ..input import GameInput
+from ..window import GameWindow, find_game_window
+from .assets import ap_asset
+
+# 上游插件通过 os.startfile 以该参数启动游戏本体，等效于从官网启动器进入。
+AP_LAUNCH_ARGS = "-start=azurpromilia_launcher"
+SCREEN = (1920, 1080)
+LOGIN_TEMPLATE = ap_asset("templates", "login_setting_1920x1080_1825_466.png")
+MAIN_TEMPLATE = ap_asset("templates", "char_button_1920x1080_1842_32.png")
+CONFIRM_TEMPLATE = ap_asset("templates", "confirm_button_1920x1080_1161_659.png")
+LOGIN_LANG_FILE = ap_asset("lang", "login.json")
+# 上游 page_login 的底部空白点击区中心，对应标题画面的「开始旅程」。
+LOGIN_CLICK = (0.500, 0.892)
+LOGIN_THRESHOLD = 0.80
+MAIN_THRESHOLD = 0.80
+CONFIRM_THRESHOLD = 0.80
+# 更新提示正文区域（归一化坐标）：「需要更新…游戏资源」/「检测到更新内容…」。
+UPDATE_TEXT_REGION = (0.26, 0.44, 0.74, 0.57)
+UPDATE_PROBE_INTERVAL = 2.0
+UPDATE_CONFIRM_RETRY_INTERVAL = 5.0
+# 更新期间不套用普通启动的短超时；用户仍可随时停止。
+UPDATE_WAIT_SECONDS = 1800.0
+# 游戏已在运行时，先观察一小段时间判断是否停在更新提示/登录标题，否则按原逻辑跳过启动。
+EXISTING_WINDOW_GRACE_SECONDS = 8.0
+CLICK_INTERVAL = 4.0
+WAIT_NOTICE_INTERVAL = 20.0
+# 点击「开始旅程」后超过这段时间仍认不出主界面：再用 PrintWindow 画面兜底识别，
+# 过更久仍认不出则保存诊断截图。
+MAIN_FALLBACK_AFTER_SECONDS = 10.0
+DIAG_SNAPSHOT_AFTER_SECONDS = 20.0
+
+_FALLBACK_UPDATE_PATTERN = (
+    r"需要更新.*游戏资源|游戏资源.*需要更新|检测到更新内容[，,]?游戏即将重启"
+    r"|检测到游戏更新[，,]?(?:需要|请)重启游戏完成更新"
+)
+_UPDATE_PATTERNS: tuple[re.Pattern[str], ...] | None = None
+
+_TEMPLATE_CACHE: dict[Path, np.ndarray | None] = {}
+
+
+def _template(path: Path) -> np.ndarray | None:
+    if path not in _TEMPLATE_CACHE:
+        try:
+            _TEMPLATE_CACHE[path] = cv2.imread(str(path))
+        except Exception:
+            _TEMPLATE_CACHE[path] = None
+    return _TEMPLATE_CACHE[path]
+
+
+def _template_score(frame: np.ndarray, path: Path) -> float:
+    template = _template(path)
+    if frame is None or template is None or template.size == 0:
+        return 0.0
+    if template.shape[0] > frame.shape[0] or template.shape[1] > frame.shape[1]:
+        return 0.0
+    try:
+        result = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+    except cv2.error:
+        return 0.0
+    return float(result.max())
+
+
+def _template_center(
+    frame: np.ndarray, path: Path, threshold: float
+) -> tuple[float, float] | None:
+    """返回模板命中的中心像素坐标，未达到阈值时返回 None。"""
+    template = _template(path)
+    if frame is None or template is None or template.size == 0:
+        return None
+    if template.shape[0] > frame.shape[0] or template.shape[1] > frame.shape[1]:
+        return None
+    try:
+        result = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+    except cv2.error:
+        return None
+    _, max_val, _, max_loc = cv2.minMaxLoc(result)
+    if max_val < threshold:
+        return None
+    height, width = template.shape[:2]
+    return max_loc[0] + width / 2.0, max_loc[1] + height / 2.0
+
+
+def _update_patterns() -> tuple[re.Pattern[str], ...]:
+    """复用上游 login.json 的多语言「资源更新」提示文案正则。"""
+    global _UPDATE_PATTERNS
+    if _UPDATE_PATTERNS is not None:
+        return _UPDATE_PATTERNS
+    patterns: list[re.Pattern[str]] = []
+    try:
+        data = json.loads(LOGIN_LANG_FILE.read_text(encoding="utf-8"))
+        for spec in (data.get("resource_update") or {}).values():
+            pattern = str((spec or {}).get("pattern") or "").strip()
+            if pattern:
+                patterns.append(re.compile(pattern))
+    except Exception:
+        patterns = []
+    if not patterns:
+        patterns = [re.compile(_FALLBACK_UPDATE_PATTERN)]
+    _UPDATE_PATTERNS = tuple(patterns)
+    return _UPDATE_PATTERNS
+
+
+def is_resource_update_text(text: str) -> bool:
+    normalized = "".join(str(text or "").split())
+    return bool(normalized) and any(
+        pattern.search(normalized) for pattern in _update_patterns()
+    )
+
+
+def _crop_region(frame: np.ndarray, region: tuple[float, float, float, float]) -> np.ndarray:
+    height, width = frame.shape[:2]
+    left, top, right, bottom = region
+    return frame[int(height * top):int(height * bottom), int(width * left):int(width * right)]
+
+
+def body_update_text(frame: np.ndarray, ocr) -> str:
+    """OCR 弹窗正文；只有正文明确是游戏资源更新时才允许点击「确定」。"""
+    if frame is None or ocr is None:
+        return ""
+    try:
+        texts = ocr.texts(_crop_region(frame, UPDATE_TEXT_REGION))
+    except Exception:
+        return ""
+    return "".join(str(text) for text in (texts or ()))
+
+
+def find_resource_update_prompt(
+    frame: np.ndarray, ocr
+) -> tuple[float, float, str] | None:
+    """检测「需要更新游戏资源」提示，返回确认按钮中心像素坐标与正文。"""
+    center = _template_center(frame, CONFIRM_TEMPLATE, CONFIRM_THRESHOLD)
+    if center is None:
+        return None
+    text = body_update_text(frame, ocr)
+    if not is_resource_update_text(text):
+        return None
+    return center[0], center[1], text
+
+
+def _focus_window(window: GameWindow) -> bool:
+    try:
+        if win32gui.IsIconic(window.hwnd):
+            win32gui.ShowWindow(window.hwnd, win32con.SW_RESTORE)
+            time.sleep(0.2)
+        if win32gui.GetForegroundWindow() == window.hwnd:
+            return True
+        # 模拟一次 Alt 键松开，解除前台锁定后再置前。
+        win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+        win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        win32gui.SetForegroundWindow(window.hwnd)
+        time.sleep(0.25)
+        return win32gui.GetForegroundWindow() == window.hwnd
+    except Exception:
+        return False
+
+
+def _start_game(exe: str, on_log: Callable[[str], None]) -> bool:
+    try:
+        os.startfile(exe, "open", AP_LAUNCH_ARGS, str(Path(exe).parent))
+        return True
+    except Exception as exc:  # noqa: BLE001 - surfaced to the task log
+        on_log(f"启动蓝色星原失败：{exc}")
+        return False
+
+
+def _click_norm(
+    window: GameWindow,
+    x_ratio: float,
+    y_ratio: float,
+    on_log: Callable[[str], None],
+    down_time: float = 0.12,
+) -> bool:
+    if not _focus_window(window):
+        on_log("提示：未能把蓝色星原窗口置前，仍尝试点击。")
+    try:
+        game_input = GameInput(window.hwnd, window.client_rect, use_foreground=True)
+        game_input.click_norm(x_ratio, y_ratio, down_time=down_time)
+        return True
+    except Exception as exc:  # noqa: BLE001 - click failure is retried on the next frame
+        on_log(f"点击蓝色星原窗口失败：{exc}")
+        return False
+
+
+def _click_start_journey(window: GameWindow, on_log: Callable[[str], None]) -> None:
+    if _click_norm(window, LOGIN_CLICK[0], LOGIN_CLICK[1], on_log):
+        on_log("已点击「开始旅程」，等待进入游戏…")
+
+
+def _click_update_confirm(
+    window: GameWindow,
+    center: tuple[float, float],
+    frame_shape,
+    on_log: Callable[[str], None],
+) -> bool:
+    height, width = frame_shape[:2]
+    if not width or not height:
+        return False
+    if _click_norm(
+        window, center[0] / width, center[1] / height, on_log, down_time=0.05
+    ):
+        on_log("已点击「确定」，等待蓝色星原完成更新…")
+        return True
+    return False
+
+
+def _save_wait_snapshot(frame, main_score: float, on_log: Callable[[str], None]) -> None:
+    """等待主界面太久时保存一张当前画面，便于排查启动识别问题。"""
+    try:
+        from ..paths import LOG_DIR
+
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        path = LOG_DIR / f"ap_launcher_wait_{time.strftime('%H%M%S')}.jpg"
+        if cv2.imwrite(str(path), frame):
+            on_log(
+                f"等待主界面超过 {int(DIAG_SNAPSHOT_AFTER_SECONDS)} 秒，已保存当前画面：{path}"
+                f"（主界面匹配 {main_score:.2f}）"
+            )
+    except Exception as exc:  # noqa: BLE001 - diagnostics are best effort
+        on_log(f"保存等待画面失败：{exc}")
+
+
+def _grab_frame(window: GameWindow, *, prefer_wgc: bool):
+    """开一个一次性截图会话抓一帧后立即关闭，返回 BGR 画面或 None。
+
+    与鸣潮启动器一致：不长期持有同一个 WGC 会话（游戏切场景/改窗口大小后旧会话
+    可能停在旧画面或不再出帧）。全黑帧按无效处理，由调用方换另一种截图方式再试。
+    """
+    capture = None
+    try:
+        capture, _backend = create_capture(window, screen=SCREEN, prefer_wgc=prefer_wgc)
+        frame = capture.grab()
+    except Exception:
+        frame = None
+    finally:
+        if capture is not None:
+            try:
+                capture.close()
+            except Exception:
+                pass
+    if frame is None or not getattr(frame, "size", 0):
+        return None
+    if float(frame.mean()) < 2.0:
+        return None
+    return frame
+
+
+def launch_ap(
+    on_log: Callable[[str], None],
+    stop_event: threading.Event,
+    timeout: float = 240.0,
+) -> bool:
+    """把蓝色星原带到主界面：启动游戏、确认资源更新、点击「开始旅程」。"""
+    window = find_game_window("ap")
+    already_running = window is not None
+    deadline = time.monotonic() + max(60.0, float(timeout))
+    if already_running:
+        on_log("蓝色星原已在运行，正在检查游戏更新与登录状态…")
+    else:
+        exe = find_ap_game_exe()
+        if not exe:
+            on_log("未找到蓝色星原游戏程序，请在 config/game_paths.json 填写 ap 路径。")
+            return False
+        on_log(f"正在启动蓝色星原：{exe}")
+        if not _start_game(exe, on_log):
+            return False
+
+        window = None
+        last_notice = 0.0
+        while time.monotonic() < deadline:
+            if stop_event.is_set():
+                on_log("已停止启动蓝色星原。")
+                return False
+            window = find_game_window("ap")
+            if window is not None:
+                break
+            now = time.monotonic()
+            if now - last_notice >= WAIT_NOTICE_INTERVAL:
+                on_log("正在等待蓝色星原窗口出现…")
+                last_notice = now
+            stop_event.wait(0.5)
+        if window is None:
+            on_log("等待蓝色星原窗口超时，请确认游戏是否已启动。")
+            return False
+        on_log(f"蓝色星原窗口已出现：{window.title or 'AzurPromilia'}")
+
+    title_seen = False
+    last_click = 0.0
+    last_notice = time.monotonic()
+    update_started = False
+    last_update_text = ""
+    last_update_click = 0.0
+    last_update_probe = 0.0
+    ocr = None
+    ocr_error_logged = False
+    existing_unknown_since = time.monotonic() if already_running else None
+    diag_saved = False
+    while time.monotonic() < deadline:
+        if stop_event.is_set():
+            on_log("已停止启动蓝色星原。")
+            return False
+        current = find_game_window("ap")
+        if current is None:
+            if already_running and not update_started and not title_seen:
+                on_log("蓝色星原窗口已关闭。")
+                return False
+            stop_event.wait(0.4)
+            continue
+        window = current
+        # 每一轮都用新的截图会话现抓一帧（WGC，无效或全黑时换 PrintWindow）。
+        frame = _grab_frame(window, prefer_wgc=True)
+        if frame is None:
+            frame = _grab_frame(window, prefer_wgc=False)
+        now = time.monotonic()
+        main_score = _template_score(frame, MAIN_TEMPLATE) if frame is not None else 0.0
+        if frame is not None and main_score >= MAIN_THRESHOLD:
+            on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
+            return True
+        # 点击「开始旅程」后 WGC 画面迟迟认不出主界面：再用 PrintWindow 画面兜底确认一次。
+        if (
+            title_seen
+            and last_click > 0.0
+            and now - last_click >= MAIN_FALLBACK_AFTER_SECONDS
+            and (frame is None or main_score < MAIN_THRESHOLD)
+        ):
+            fb_frame = _grab_frame(window, prefer_wgc=False)
+            if fb_frame is not None and _template_score(fb_frame, MAIN_TEMPLATE) >= MAIN_THRESHOLD:
+                on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
+                return True
+        if frame is None:
+            stop_event.wait(0.4)
+            continue
+
+        # 游戏资源更新提示：确认按钮模板命中后，再用 OCR 核对正文，避免误点其它弹窗。
+        confirm = None
+        if now - last_update_probe >= UPDATE_PROBE_INTERVAL:
+            confirm = _template_center(frame, CONFIRM_TEMPLATE, CONFIRM_THRESHOLD)
+        if confirm is not None:
+            last_update_probe = now
+            if ocr is None and not ocr_error_logged:
+                try:
+                    from ..ocr import TextRecognizer
+
+                    ocr = TextRecognizer()
+                except Exception as exc:  # noqa: BLE001 - OCR is optional for launch
+                    ocr_error_logged = True
+                    on_log(
+                        "提示：检测到确认按钮，但文字识别不可用，"
+                        f"无法自动确认游戏更新：{exc}"
+                    )
+            prompt = find_resource_update_prompt(frame, ocr) if ocr is not None else None
+            if prompt is not None:
+                center_x, center_y, body_text = prompt
+                existing_unknown_since = None
+                if not update_started or body_text != last_update_text:
+                    update_started = True
+                    last_update_text = body_text
+                    deadline = max(deadline, time.monotonic() + UPDATE_WAIT_SECONDS)
+                    on_log(f"检测到蓝色星原游戏更新提示：{body_text}")
+                if (
+                    last_update_click <= 0.0
+                    or time.monotonic() - last_update_click >= UPDATE_CONFIRM_RETRY_INTERVAL
+                ):
+                    if _click_update_confirm(
+                        window, (center_x, center_y), frame.shape, on_log
+                    ):
+                        title_seen = False
+                    last_update_click = time.monotonic()
+                stop_event.wait(0.4)
+                continue
+
+        if _template_score(frame, LOGIN_TEMPLATE) >= LOGIN_THRESHOLD:
+            if not title_seen:
+                on_log("检测到「开始旅程」标题界面，准备点击进入游戏。")
+                title_seen = True
+                existing_unknown_since = None
+            if now - last_click >= CLICK_INTERVAL:
+                _click_start_journey(window, on_log)
+                last_click = now
+            stop_event.wait(0.4)
+            continue
+
+        if (
+            existing_unknown_since is not None
+            and not update_started
+            and not title_seen
+            and now - existing_unknown_since >= EXISTING_WINDOW_GRACE_SECONDS
+        ):
+            on_log("蓝色星原已在运行，跳过启动。")
+            return True
+
+        if (
+            title_seen
+            and not diag_saved
+            and last_click > 0.0
+            and now - last_click >= DIAG_SNAPSHOT_AFTER_SECONDS
+        ):
+            diag_saved = True
+            _save_wait_snapshot(frame, main_score, on_log)
+
+        if now - last_notice >= WAIT_NOTICE_INTERVAL:
+            if update_started:
+                on_log(f"正在等待蓝色星原完成更新并进入登录界面…（主界面匹配 {main_score:.2f}）")
+            else:
+                on_log(f"正在等待蓝色星原登录界面出现…（主界面匹配 {main_score:.2f}）")
+            last_notice = now
+        stop_event.wait(0.4)
+    if update_started:
+        on_log("等待蓝色星原更新并进入主界面超时，请确认游戏是否已完成更新。")
+    else:
+        on_log("等待蓝色星原进入主界面超时，请确认游戏是否正常加载。")
+    return False

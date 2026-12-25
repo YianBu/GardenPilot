@@ -129,19 +129,21 @@ class NTEInteraction(PostMessageInteraction):
 
         return self.qwerty_physical_key_mapper.map_key(key) or key
 
+    # 点击时序防拖拽（与蓝色星原 GameInteraction 的后台点击同一套处理）：光标移到落点后
+    # 稍等再投递，按下与抬起之间不动光标，抬起后等一会再移动光标，避免可滑动界面把点击
+    # 判成拖动而滑动。
+    # use_cursor_placement=False 是鸣潮同款的纯窗口消息（gpcore PostMessageInteraction.click）：
+    # WM_MOUSEMOVE → 按下 → 抬起，同一坐标、不移动系统光标。实测纯消息容易点不动，
+    # 默认走上面的移光标防拖拽时序；保留 False 分支仅作对照。
+    use_cursor_placement = True
+    CLICK_SETTLE = 0.035
+    CLICK_RELEASE_SETTLE = 0.05
+
     def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.01, move=True, key="left"):
         with self._input_lock:
             self.try_activate()
             if x < 0:
                 x, y = round(self.capture.width * 0.5), round(self.capture.height * 0.5)
-
-            should_restore = move and move_back and not self._operating
-            if move:
-                if should_restore:
-                    self.cursor_position = GetCursorPos()
-                abs_x, abs_y = self.capture.get_abs_cords(x, y)
-                self._cursor_sync.set_cursor_pos((abs_x, abs_y))
-                time.sleep(0.035)
             click_pos = win32api.MAKELONG(x, y)
             if key == "left":
                 btn_down = win32con.WM_LBUTTONDOWN
@@ -155,11 +157,34 @@ class NTEInteraction(PostMessageInteraction):
                 btn_down = win32con.WM_RBUTTONDOWN
                 btn_mk = win32con.MK_RBUTTON
                 btn_up = win32con.WM_RBUTTONUP
+            if not self.use_cursor_placement:
+                # 鸣潮同款：只投递窗口消息，不移动系统光标。
+                if move:
+                    self.post(win32con.WM_MOUSEMOVE, 0, click_pos)
+                    time.sleep(down_time)
+                self.post(btn_down, btn_mk, click_pos)
+                time.sleep(down_time)
+                self.post(btn_up, 0, click_pos)
+                return True
+            should_restore = move and move_back and not self._operating
+            if move:
+                if should_restore:
+                    self.cursor_position = GetCursorPos()
+                abs_x, abs_y = self.capture.get_abs_cords(x, y)
+                self._cursor_sync.set_cursor_pos((abs_x, abs_y))
+                time.sleep(self.CLICK_SETTLE)
+                # 在落点补一条 WM_MOUSEMOVE，让游戏记录的指针位置与按键坐标一致；
+                # 按压期间再让 CursorSync 后台线程不要挪动光标。
+                self.post(win32con.WM_MOUSEMOVE, 0, click_pos)
+                self._cursor_sync.mark_internal_move()
             self.post(btn_down, btn_mk, click_pos)
             time.sleep(down_time)
             self.post(btn_up, 0, click_pos)
+            # 等游戏先处理完抬起消息，再恢复/移动光标，避免和抬起挤在同一帧被当成拖动。
+            time.sleep(self.CLICK_RELEASE_SETTLE)
             if should_restore:
                 self._restore_cursor()
+            return True
 
     def operate(self, fun, block=False, restore_cursor=True):
         with self._input_lock:

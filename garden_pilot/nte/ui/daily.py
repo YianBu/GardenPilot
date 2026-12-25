@@ -35,10 +35,11 @@ from ...ui_common import (
     repolish,
     setting_row,
 )
-from ...ui_flow import StatusDot, StepRow, format_elapsed, status_tone
+from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, status_tone
 from ...ui_theme import page_qss
 from ..settings import (
     active_nte_extras,
+    hunter_target_options,
     load_settings as load_nte_settings,
     pilgrimage_target_options,
     save_settings as save_nte_settings,
@@ -261,10 +262,11 @@ class NteConfigPageMixin:
             page = QWidget()
             form = QFormLayout(page)
             self.hunter_target = QComboBox()
-            self.hunter_target.addItems(
-                ["音霸魔王", "无首铁驭", "塞润尼缇", "黑之书", "海囚", "围巢鸟", "斑蝶"]
+            for label, value in hunter_target_options():
+                self.hunter_target.addItem(label, value)
+            self.hunter_target.setCurrentIndex(
+                max(0, self.hunter_target.findData(settings.hunter_target))
             )
-            self.hunter_target.setCurrentText(settings.hunter_target)
             form.addRow("追猎目标", self.hunter_target)
             self.hunter_keep = QCheckBox("领奖失败时留在副本")
             self.hunter_keep.setChecked(bool(settings.hunter_keep_dungeon))
@@ -295,7 +297,7 @@ class NteConfigPageMixin:
             self.config_stack.setCurrentIndex(row)
 
 
-class NteDailyPage(NteConfigPageMixin, QWidget):
+class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
     """异环（NTE）· 每日完整流程页（方向 A 运行台布局）。"""
 
     run_requested = Signal(object)
@@ -498,8 +500,8 @@ class NteDailyPage(NteConfigPageMixin, QWidget):
         extra_grid.setVerticalSpacing(8)
         self.extra_checks: dict[str, QCheckBox] = {}
         extra_tooltips = {
-            "nte_volleyball": "每周一随每日任务执行。",
-            "nte_volleyball_energy": "每周日随每日任务执行。",
+            "nte_volleyball": "周一起随每日检查，本周完成后跳过。",
+            "nte_volleyball_energy": "运通达到本周活力上限的次日，在运通的位置按实测余额清活力。周一 05:00 重置。",
         }
         for index, (key, name) in enumerate(self.EXTRAS):
             check = QCheckBox(name)
@@ -509,7 +511,7 @@ class NteDailyPage(NteConfigPageMixin, QWidget):
             self.extra_checks[key] = check
             extra_grid.addWidget(check, index // 3, index % 3)
         editor_layout.addLayout(extra_grid)
-        extra_schedule_hint = QLabel("排球之星每周一执行；排球清活力每周日执行。")
+        extra_schedule_hint = QLabel("运通全城每天收单派车，达到活力上限的当天照常派车。次日起改打排球清活力，清完本周跳过。排球之星单独计算。")
         extra_schedule_hint.setObjectName("daMuted")
         extra_schedule_hint.setWordWrap(True)
         editor_layout.addWidget(extra_schedule_hint)
@@ -718,7 +720,7 @@ class NteDailyPage(NteConfigPageMixin, QWidget):
             settings.pilgrimage_target = self.pil_target.currentData()
             settings.pilgrimage_start_day = self.pil_day.currentText()
         if hasattr(self, "hunter_target"):
-            settings.hunter_target = self.hunter_target.currentText()
+            settings.hunter_target = self.hunter_target.currentData() or self.hunter_target.currentText()
             settings.hunter_keep_dungeon = self.hunter_keep.isChecked()
         save_nte_settings(settings)
 
@@ -736,7 +738,7 @@ class NteDailyPage(NteConfigPageMixin, QWidget):
         self._flow_finished = False
         self._current_step = None
         self._step_states = {}
-        self._run_step_keys = self._plan_steps()
+        self._run_step_keys = self._plan_steps(filter_weekday=True)
         self._render_flow()
 
     def _render_flow(self) -> None:
@@ -760,72 +762,8 @@ class NteDailyPage(NteConfigPageMixin, QWidget):
         else:
             self.flow_count.setText(f"共 {total} 步")
 
-    def _advance_to(self, key: str) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if key not in keys:
-            return
-        target = keys.index(key)
-        current = keys.index(self._current_step) if self._current_step in keys else -1
-        if target < current:
-            return
-        for index in range(target):
-            if self._step_states.get(keys[index], "pending") not in ("failed", "stopped"):
-                self._step_states[keys[index]] = "done"
-        if self._step_states.get(key) not in ("failed", "stopped"):
-            self._step_states[key] = "running"
-        self._current_step = key
-        self._render_flow()
+    result_keys = {**_TARGET_STEP_KEYS, **_EXTRA_STEP_KEYS, "nte_daily": "claim", "nte_coffee": "coffee"}
 
-    def _complete_current(self) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        if self._current_step in self._run_step_keys:
-            self._step_states[self._current_step] = "done"
-            self._current_step = None
-            self._render_flow()
-
-    def _fail_current(self) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if self._current_step in keys:
-            self._step_states[self._current_step] = "failed"
-        else:
-            pending = next(
-                (key for key in keys if self._step_states.get(key, "pending") == "pending"),
-                None,
-            )
-            if pending is not None:
-                self._step_states[pending] = "failed"
-        self._current_step = None
-        self._render_flow()
-
-    def _finish_steps(self, final_state: str) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if final_state == "done":
-            for key in keys:
-                if self._step_states.get(key) not in ("failed", "stopped"):
-                    self._step_states[key] = "done"
-        else:
-            already = any(self._step_states.get(key) == final_state for key in keys)
-            if self._current_step in keys:
-                self._step_states[self._current_step] = final_state
-            elif not already:
-                pending = next(
-                    (key for key in keys if self._step_states.get(key, "pending") == "pending"),
-                    None,
-                )
-                if pending is not None:
-                    self._step_states[pending] = final_state
-        self._flow_finished = True
-        self._current_step = None
-        self._render_flow()
-
-    # ------------------------------------------------------------ 运行状态
     def _apply_tone(self, tone: str) -> None:
         if tone == self._tone:
             return

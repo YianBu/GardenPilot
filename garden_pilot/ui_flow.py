@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from .ui_theme import AMBER, FAILED, SUCCESS
+from .ui_theme import AMBER, FAILED, SUCCESS, ink
 
 _GLYPH_COLORS = {
     "done": (SUCCESS[0], "#FFFFFF"),
@@ -42,6 +42,100 @@ def status_tone(text: str) -> str:
     return "running"
 
 
+class DailyFlowMixin:
+    """日志只推进当前步骤。执行器返回的逐项结论优先于日志提示。"""
+
+    result_keys = {}
+
+    def apply_results(self, rows):
+        from .results import UNRESOLVED
+
+        if not self._flow_started:
+            return
+        for row in rows:
+            key = self.result_keys.get(row["key"], row["key"])
+            if key not in self._run_step_keys:
+                continue
+            state = row["outcome"]
+            if state in ("blocked", "unstarted", "deferred"):
+                self._step_states[key] = "pending"
+            elif state in UNRESOLVED:
+                self._step_states[key] = "failed"
+            elif state == "stopped":
+                self._step_states[key] = "stopped"
+            else:
+                self._step_states[key] = "done"
+        self._render_flow()
+
+    def _advance_to(self, key: str) -> None:
+        if not self._flow_started or self._flow_finished:
+            return
+        keys = self._run_step_keys
+        if key not in keys:
+            return
+        target = keys.index(key)
+        current = keys.index(self._current_step) if self._current_step in keys else -1
+        if target < current:
+            return
+        if self._step_states.get(self._current_step) == "running" and current < target:
+            self._step_states[self._current_step] = "done"
+        if self._step_states.get(key) not in ("failed", "stopped", "done"):
+            self._step_states[key] = "running"
+        if key != self._current_step:
+            self._live_detail = None
+        self._current_step = key
+        self._render_flow()
+
+    def _complete_current(self) -> None:
+        if not self._flow_started or self._flow_finished:
+            return
+        if self._current_step in self._run_step_keys:
+            self._step_states[self._current_step] = "done"
+            self._current_step = None
+            self._live_detail = None
+            self._render_flow()
+
+    def _fail_current(self) -> None:
+        if not self._flow_started or self._flow_finished:
+            return
+        keys = self._run_step_keys
+        if self._current_step in keys:
+            self._step_states[self._current_step] = "failed"
+        else:
+            pending = next(
+                (key for key in keys if self._step_states.get(key, "pending") == "pending"),
+                None,
+            )
+            if pending is not None:
+                self._step_states[pending] = "failed"
+        self._current_step = None
+        self._live_detail = None
+        self._render_flow()
+
+    def _finish_steps(self, final_state: str) -> None:
+        if not self._flow_started or self._flow_finished:
+            return
+        keys = self._run_step_keys
+        if final_state == "done":
+            if self._step_states.get(self._current_step) == "running":
+                self._step_states[self._current_step] = "done"
+        else:
+            already = any(self._step_states.get(key) == final_state for key in keys)
+            if self._current_step in keys:
+                self._step_states[self._current_step] = final_state
+            elif not already:
+                pending = next(
+                    (key for key in keys if self._step_states.get(key, "pending") == "pending"),
+                    None,
+                )
+                if pending is not None:
+                    self._step_states[pending] = final_state
+        self._flow_finished = True
+        self._current_step = None
+        self._live_detail = None
+        self._render_flow()
+
+
 class StatusDot(QWidget):
     """Small status dot shown next to a status caption."""
 
@@ -61,7 +155,7 @@ class StatusDot(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._color)
+        painter.setBrush(QColor(ink(self._color.name())))
         painter.drawEllipse(QRectF(0, 0, self.width(), self.height()))
 
 
@@ -114,16 +208,16 @@ class StepGlyph(QWidget):
                 painter.drawRoundedRect(QRectF(w * 0.34, w * 0.34, w * 0.32, w * 0.32), 1.2, 1.2)
             return
         if state == "running":
-            pen = QPen(QColor(AMBER))
+            pen = QPen(QColor(ink(AMBER)))
             pen.setWidthF(2.0)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(ring)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(AMBER))
+            painter.setBrush(QColor(ink(AMBER)))
             painter.drawEllipse(QPointF(w / 2.0, w / 2.0), w * 0.16, w * 0.16)
             return
-        pen = QPen(QColor("#C9C2B0"))
+        pen = QPen(QColor(ink("#C9C2B0")))
         pen.setWidthF(1.4)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)

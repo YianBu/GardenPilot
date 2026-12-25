@@ -8,6 +8,7 @@ keys and plan files continue to work.
 from __future__ import annotations
 
 from ..games import default_game
+from ..modules.nte import NTE_DAILY_KEYS
 from ..modules.registry import REGISTRY
 from .spec import TaskSpec
 
@@ -18,22 +19,6 @@ TASK_SPECS: tuple[TaskSpec, ...] = REGISTRY.task_specs()
 # Modules that can be added to a plan; every plan runs once a day at its
 # configured start time.
 SCHEDULE_MODULES: tuple[tuple[str, str, str], ...] = REGISTRY.schedule_modules()
-
-NTE_DAILY_KEYS = {
-    "nte_routine",
-    "nte_daily",
-    "nte_coffee",
-    "nte_store",
-    "nte_cinema",
-    "nte_anomaly_domain",
-    "nte_pilgrimage",
-    "nte_hunter",
-    "nte_gift",
-    "nte_city_delivery",
-    "nte_volleyball",
-    "nte_volleyball_energy",
-}
-
 
 DEFAULT_TASKS: tuple[str, ...] = tuple(
     spec.key for spec in TASK_SPECS if spec.game == default_game().key
@@ -79,29 +64,54 @@ def schedule_plan_name(task_keys) -> str:
     return " → ".join(names)
 
 
+def _task_labels(task_keys) -> list[str]:
+    """按模块声明折叠每日入口并生成任务标签列表。
+
+    - 声明 ``hoists_daily_label()`` 的模块（鸣潮 / 异环）：每日入口在 keys 中时，
+      每日标签按模块顺序排在最前，并把 ``daily_group_keys()`` 声明的子任务归并进去。
+    - 其他每日入口（二重螺旋）：按卡片顺序显示 ``daily_label()``，并归并自己的子任务。
+    - 其余 key 依次显示计划模块名或任务名，去重保序。
+    """
+    keys = [str(key) for key in task_keys if key]
+    labels: list[str] = []
+    absorbed: set[str] = set()
+    entries: set[str] = set()
+    for module in REGISTRY.modules:
+        entry = module.daily_entry()
+        if not entry or entry not in keys or not module.hoists_daily_label():
+            continue
+        label = module.daily_label()
+        if label and label not in labels:
+            labels.append(label)
+        absorbed.update(module.daily_group_keys())
+        entries.add(entry)
+    schedule_labels = {key: label for key, label, _description in SCHEDULE_MODULES}
+    for key in keys:
+        if key in entries or key in absorbed:
+            continue
+        try:
+            module = REGISTRY.get(get_spec(key).game)
+        except KeyError:
+            module = None
+        if module is not None and module.daily_entry() == key and module.daily_label():
+            label = module.daily_label()
+            absorbed.update(module.daily_group_keys())
+        else:
+            label = schedule_labels.get(key)
+            if not label:
+                try:
+                    label = get_spec(key).name
+                except KeyError:
+                    continue
+        if label not in labels:
+            labels.append(label)
+    return labels
+
+
 def notification_task_label(task_keys) -> str:
     """Compact task label for notifications, without expanded sub-tasks."""
     keys = list(dict.fromkeys(str(key) for key in task_keys if key))
-    labels: list[str] = []
-    if "daily" in keys:
-        labels.append("鸣潮每日")
-    if "nte_routine" in keys:
-        labels.append("异环每日")
-    schedule_labels = {key: label for key, label, _description in SCHEDULE_MODULES}
-    for key in keys:
-        if key in ("daily", "nte_routine"):
-            continue
-        if "nte_routine" in keys and key in NTE_DAILY_KEYS:
-            continue
-        label = schedule_labels.get(key)
-        if not label:
-            try:
-                label = get_spec(key).name
-            except KeyError:
-                continue
-        if label not in labels:
-            labels.append(label)
-    return " → ".join(labels)
+    return " → ".join(_task_labels(keys))
 
 
 def report_task_label(task_keys) -> str:
@@ -111,31 +121,7 @@ def report_task_label(task_keys) -> str:
     羁遇赠礼.  Reports display the plan's single name instead of listing the
     expanded sub-tasks.
     """
-    keys = [str(key) for key in task_keys if key]
-    if not keys:
-        return ""
-    has_nte_daily = "nte_routine" in keys
-    has_ww_daily = "daily" in keys
-    labels: list[str] = []
-    if has_ww_daily:
-        labels.append("鸣潮每日")
-    if has_nte_daily:
-        labels.append("异环每日")
-    schedule_labels = {key: label for key, label, _description in SCHEDULE_MODULES}
-    for key in keys:
-        if has_ww_daily and key == "daily":
-            continue
-        if has_nte_daily and key in NTE_DAILY_KEYS:
-            continue
-        label = schedule_labels.get(key)
-        if not label:
-            try:
-                label = get_spec(key).name
-            except KeyError:
-                continue
-        if label not in labels:
-            labels.append(label)
-    return "、".join(labels)
+    return "、".join(_task_labels(task_keys))
 
 
 def group_by_game(task_keys) -> list[tuple[str, list[str]]]:

@@ -8,6 +8,7 @@ from typing import Callable, Iterable
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
+from ..orchestration.steps import LauncherStepExecutor
 from ..paths import LOG_DIR
 from .launcher import launch_nte
 
@@ -36,7 +37,11 @@ class NteLaunchWorker(QObject):
 
     @Slot()
     def run(self) -> None:
-        ok = launch_nte(self._emit, self.stop_event)
+        try:
+            ok = launch_nte(self._emit, self.stop_event)
+        except Exception as exc:
+            self._emit(f"异环启动失败：{exc}")
+            ok = False
         self.finished.emit(ok)
 
 
@@ -66,3 +71,24 @@ def launch_nte_thread(
     thread.finished.connect(thread.deleteLater)
     thread.start()
     return thread, worker
+
+
+class NteLaunchExecutor(LauncherStepExecutor):
+    """异环（NTE）· 自动启动游戏步骤执行器（启动器后台线程）。"""
+
+    worker_type = NteLaunchWorker
+
+    def __init__(self, owner, keys, *, admin: bool = False) -> None:
+        super().__init__(keys)
+        self.owner = owner
+        self.game_key = "nte"
+        self.start_status = "正在启动异环…"
+        self.launch_notices = ["未找到异环窗口，正在启动游戏…"]
+        if not admin:
+            self.launch_notices.append(
+                "提示：自动启动异环需要管理员权限，请以管理员身份运行 GardenPilot。"
+            )
+        self.worker: NteLaunchWorker | None = None
+
+    def is_chatter(self, message: str) -> bool:
+        return str(message or "").startswith("正在等待异环启动器")

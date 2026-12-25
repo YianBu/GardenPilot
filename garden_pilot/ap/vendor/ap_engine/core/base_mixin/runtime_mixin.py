@@ -1,0 +1,1104 @@
+"""纯工具方法 Mixin：不覆写框架方法，只提供独立能力。"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import gc
+import time
+from collections.abc import Callable
+from enum import Enum
+
+import numpy as np
+import win32gui
+from gpcore import Box, FinishedException, TaskDisabledException
+from gpcore.task.exceptions import CaptureBusyException, CaptureException
+
+from ap_engine.config import config as app_config
+from ap_engine.core.base_mixin._typing import TaskMixinBase
+from ap_engine.data.feature_list import FeatureList as fL
+from ap_engine.image.button_detector import (
+    DEFAULT_BUTTON_THRESHOLDS,
+    ButtonDetection,
+    ButtonDetector,
+    ButtonThresholds,
+)
+from ap_engine.interaction.child_session import (
+    child_session_window_id,
+    is_child_session_interaction,
+    is_child_session_window,
+)
+from ap_engine.interaction.game_interaction import GameInteraction
+from ap_engine.interaction.key import hold_key
+from ap_engine.interaction.key import move_keys as send_move_keys
+from ap_engine.interaction.mouse import (
+    InputFocusError,
+    calc_direction_step,
+    ensure_foreground,
+    smooth_drag,
+)
+from ap_engine.interaction.mouse import (
+    active_and_send_mouse_delta as send_mouse_delta,
+)
+from ap_engine.interaction.mouse import (
+    move_to_target_once as move_to_target_once_impl,
+)
+from ap_engine.yolo.loader import YoloModelLoader
+
+feature_values = [f.value for f in fL]
+
+_user32 = ctypes.windll.user32
+
+
+def _find_window_by_class(class_name: str) -> int | None:
+    """按类名查找窗口，返回 HWND 或 None。"""
+    hwnd = _user32.FindWindowW(class_name, None)
+    return hwnd if hwnd else None
+
+
+class FocusRecoveryFailed(InputFocusError):
+    """原输入目标不再可信，或本层没有在时限内核实画面。"""
+
+
+class RuntimeMixin(TaskMixinBase):
+    """视觉识别、按键输入、鼠标控制与模型加载能力（纯工具方法）。"""
+
+    BASE_WIDTH = 1920
+    BASE_HEIGHT = 1080
+    RESOLUTION_STABLE_SECONDS = 2.0
+    RESOLUTION_STABLE_TIMEOUT = 6.0
+    RESOLUTION_STABLE_INTERVAL = 0.1
+    FOCUS_RECOVERY_TIMEOUT = 4.0
+    _recovering_focus = False
+
+    @property
+    def GAME_CAPTURE_CONFIG(self) -> dict:
+        """游戏窗口捕获配置（国服/日服 exe + UnityWndClass）。"""
+        return {
+            "windows": {
+                "exe": app_config.get("windows", {}).get("exe", []),
+                "hwnd_class": app_config.get("windows", {}).get("hwnd_class", "UnityWndClass"),
+                "interaction": app_config.get("windows", {}).get("interaction", []),
+                "capture_method": app_config.get("windows", {}).get("capture_method", ["WGC"]),
+            },
+        }
+
+    @property
+    def TOOL_WINDOW_CAPTURE_CONFIG(self) -> dict:
+        """工具窗口捕获配置（同 exe + Qt5152QWindowToolSaveBits）。"""
+        return {
+            "windows": {
+                "exe": app_config.get("windows", {}).get("exe", []),
+                "hwnd_class": "Qt5152QWindowToolSaveBits",
+            },
+        }
+
+    def find_tool_window_hwnd(self, tool_class: str = "Qt5152QWindowToolSaveBits") -> int:
+        """在游戏主窗口的子窗口中查找工具覆盖窗口。"""
+        game_hwnd = self.get_game_hwnd()
+        if not game_hwnd:
+            return 0
+        result = [0]
+
+        def enum_child(hwnd, _):
+            if win32gui.GetClassName(hwnd) == tool_class:
+                result[0] = hwnd
+                return False
+            return True
+
+        with contextlib.suppress(Exception):
+            win32gui.EnumChildWindows(game_hwnd, enum_child, None)
+        return result[0]
+
+    # ── 坐标 / 窗口 ────────────────────────────────────
+
+    def _child_session_interaction(self):
+        executor = getattr(self, "executor", None)
+        interaction = getattr(executor, "interaction", None)
+        if is_child_session_interaction(interaction) or is_child_session_window(getattr(self, "hwnd", None)):
+            return interaction
+        return None
+
+    def can_input_in_foreground(self, hwnd: int | None) -> bool:
+        """任务可运行，且当前捕获的游戏窗口仍是指定的前台窗口。"""
+        executor = self.executor
+        if not (
+            bool(hwnd)
+            and self.enabled
+            and not self.paused
+            and not executor.paused
+            and executor.exclusive_owner is None
+            and not executor.exit_event.is_set()
+            and executor.interaction is not None
+        ):
+            return False
+        window = self.hwnd
+        if is_child_session_window(window):
+            return child_session_window_id(window) == hwnd and bool(window.is_foreground())
+        return getattr(window, "hwnd", None) == hwnd and win32gui.GetForegroundWindow() == hwnd
+
+    def recover_input_focus(
+        self, error: InputFocusError, recognize: Callable[[np.ndarray], bool], *, time_out: float | None = None
+    ) -> None:
+        """仅在中断的手势已释放后恢复本机输入。调用方必须从新帧重新决定下一步。"""
+        hwnd = error.hwnd
+        device = self.executor.interaction
+        window = self.hwnd
+        if (
+            not hwnd
+            or not isinstance(device, GameInteraction)
+            or is_child_session_window(window)
+            or vars(self).get("_capturing")
+            or self.executor.current_job is not None
+            or self._recovering_focus
+        ):
+            raise error
+
+        budget = self.FOCUS_RECOVERY_TIMEOUT if time_out is None else time_out
+        deadline = self.active_time() + budget
+        session = vars(self).get("queue_context")
+        if session:
+            # 局部识别器异常退出时，宿主仍须核实原窗口，不能降级成普通成员失败。
+            session.pending_focus = error
+
+        def paused():
+            return self.paused or self.executor.paused or (session is not None and session.host.paused)
+
+        def check_target():
+            self.executor.check_enabled()
+            if (self.executor.exit_event and self.executor.exit_event.is_set()) or self.executor.exclusive_owner:
+                raise TaskDisabledException()
+            if (
+                self.executor.interaction is not device
+                or self.hwnd is not window
+                or device.hwnd_window is not window
+                or getattr(window, "hwnd", None) != hwnd
+                or is_child_session_window(window)
+                or self.executor.current_job is not None
+            ):
+                raise FocusRecoveryFailed(self.tr("游戏窗口或输入设备已变化，请重新连接。")) from error
+            if session:
+                session.check_target()
+            if device.has_held_inputs:
+                # 由外层先退出持键或拖拽上下文，禁止带着按键置前。
+                raise error
+
+        self.logger.warning(f"Input interrupted, checking game focus and screen (hwnd={hwnd})")
+        self._recovering_focus = True
+        try:
+            delay = 0.1
+            focused = False
+            with session.recovery() if session else contextlib.nullcontext():
+                for _ in self.loop(time_out=budget, yield_frame=False, raise_if_time_out=False):
+                    check_target()
+                    if paused():
+                        self.executor.sleep(0.1)
+                        continue
+                    focused = ensure_foreground(hwnd, activate=error.activate)
+                    if not focused:
+                        self.executor.sleep(max(0, min(delay, deadline - self.active_time())))
+                        delay = min(delay * 2, 2)
+                        continue
+                    check_target()
+                    if self.active_time() >= deadline:
+                        break
+                    try:
+                        frame = self.next_frame()
+                        check_target()
+                        known = frame is not None and not self.is_loading_screen(frame) and recognize(frame)
+                    except (CaptureBusyException, CaptureException, TimeoutError):
+                        known = False
+                    check_target()
+                    if self.active_time() >= deadline:
+                        break
+                    if known and not paused() and (focused := ensure_foreground(hwnd, activate=False)):
+                        check_target()
+                        if session:
+                            session.pending_focus = None
+                        self.logger.info(f"Game focus and screen verified (hwnd={hwnd})")
+                        return
+                    self.executor.sleep(0.1)
+        finally:
+            self._recovering_focus = False
+        # 保留原目标，地图局部配准超时后，队列仍可核实其他安全的页面。
+        reason = (
+            self.tr("未能确认游戏画面，请检查遮挡或返回主界面。")
+            if focused
+            else self.tr("未能恢复游戏窗口焦点，请将游戏切回前台。")
+        )
+        raise FocusRecoveryFailed(reason, hwnd=hwnd, activate=error.activate) from error
+
+    def normalize_pos(self, pos):
+        """
+        将归一化坐标转换为当前窗口坐标。
+
+        Args:
+            pos: (x, y)，范围 [0, 1]
+
+        Returns:
+            tuple[int, int]
+        """
+        x, y = pos
+
+        width = getattr(self, "width", self.BASE_WIDTH) or self.BASE_WIDTH
+        height = getattr(self, "height", self.BASE_HEIGHT) or self.BASE_HEIGHT
+
+        return (
+            round(x * width),
+            round(y * height),
+        )
+
+    def smooth_drag(self, start, end, duration=0.12):
+        interaction = self._child_session_interaction()
+        if interaction is not None:
+            start_pos = self.normalize_pos(start)
+            end_pos = self.normalize_pos(end)
+            if hasattr(interaction, "smooth_drag"):
+                interaction.smooth_drag(start_pos, end_pos, duration)
+            else:
+                interaction.move(*end_pos)
+            return
+        smooth_drag(
+            self.get_game_hwnd(),
+            self.normalize_pos(start),
+            self.normalize_pos(end),
+            duration,
+        )
+
+    def find_window_by_class(self, class_name: str) -> int | None:
+        """按类名查找窗口，返回 HWND 或 None。"""
+        return _find_window_by_class(class_name)
+
+    def switch_to_window(self, class_name: str) -> int | None:
+        """切换到指定类名的窗口，返回原游戏窗口 HWND（用于后续切回）。"""
+        game_hwnd = self.get_game_hwnd()
+        target_hwnd = _find_window_by_class(class_name)
+        if target_hwnd:
+            _user32.SetForegroundWindow(target_hwnd)
+        return game_hwnd
+
+    def switch_to_tool_window(self, class_name: str = "Qt5152QWindowToolSaveBits") -> int | None:
+        """切换到工具窗口（如账号选择弹窗），返回原游戏窗口 HWND。"""
+        return self.switch_to_window(class_name)
+
+    def restore_game_window(self, game_hwnd: int | None = None):
+        """恢复游戏窗口到前台。"""
+        if is_child_session_window(getattr(self, "hwnd", None)):
+            self.ensure_in_front()
+            return
+        if game_hwnd:
+            _user32.SetForegroundWindow(game_hwnd)
+        else:
+            self.ensure_in_front()
+
+    # ── 捕获切换 ───────────────────────────────────────
+
+    def ensure_capture(self, config: dict | None = None):
+        """切换捕获目标窗口。
+
+        Args:
+            config: 捕获配置字典，格式参考 ok-nte 的 DynamicConfig。
+                    包含 'windows' 键，值为 {'exe': ..., 'hwnd_class': ..., 'interaction': ...}。
+                    不传则使用 self.capture_config。
+        """
+        if config is None:
+            config = getattr(self, "capture_config", None)
+        if config:
+            return self.executor.device_manager.ensure_capture(config)
+
+    def ensure_tool_window_capture(self):
+        """切换捕获到游戏覆盖工具窗口（子窗口）。"""
+        tool_hwnd = self.find_tool_window_hwnd()
+        if not tool_hwnd:
+            self.log_warning("工具覆盖窗口未找到")
+            return
+        config = {
+            "windows": {
+                "exe": app_config.get("windows", {}).get("exe", []),
+                "selected_hwnd": tool_hwnd,
+            },
+        }
+        return self.executor.device_manager.ensure_capture(config)
+
+    # ── 分辨率 ─────────────────────────────────────────
+
+    _resolution_warned = False
+
+    def _stable_resolution(self):
+        """等待捕获帧尺寸稳定，避免启动阶段的中间帧触发误报。"""
+        next_frame = getattr(self, "next_frame", None)
+        if not callable(next_frame):
+            width = getattr(self, "width", self.BASE_WIDTH) or self.BASE_WIDTH
+            height = getattr(self, "height", self.BASE_HEIGHT) or self.BASE_HEIGHT
+            return int(width), int(height)
+
+        last_resolution = None
+        stable_since = None
+        resolution = None
+
+        for _ in self.loop(self.RESOLUTION_STABLE_TIMEOUT, yield_frame=False, raise_if_time_out=False):
+            try:
+                frame = next_frame()
+                if frame is not None and getattr(frame, "ndim", 0) >= 2:
+                    resolution = (int(frame.shape[1]), int(frame.shape[0]))
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception:
+                pass
+
+            if resolution is None:
+                width = getattr(self, "width", self.BASE_WIDTH) or self.BASE_WIDTH
+                height = getattr(self, "height", self.BASE_HEIGHT) or self.BASE_HEIGHT
+                resolution = (int(width), int(height))
+
+            now = self.active_time()
+            if resolution != last_resolution:
+                last_resolution = resolution
+                stable_since = now
+            elif stable_since is not None and now - stable_since >= self.RESOLUTION_STABLE_SECONDS:
+                return resolution
+
+            self.sleep(self.RESOLUTION_STABLE_INTERVAL)
+
+        return resolution or (self.BASE_WIDTH, self.BASE_HEIGHT)
+
+    def check_resolution(self):
+        if RuntimeMixin._resolution_warned:
+            return
+        width, height = self._stable_resolution()
+        min_size = app_config.get("supported_resolution", {}).get("min_size", (1920, 1080))
+        min_w, min_h = min_size
+        if width < min_w or height < min_h:
+            self.log_info(
+                f"当前分辨率 {width}x{height} 低于要求最小值 {min_w}x{min_h}（1080P），不保证正常运行", notify=True
+            )
+        RuntimeMixin._resolution_warned = True
+
+    def resolution_scale(self) -> float:
+        """
+        返回当前分辨率相对于基准分辨率的缩放系数。
+
+        Returns:
+            float: 当前窗口分辨率相对于基准分辨率的缩放比例。
+        """
+        width = getattr(self, "width", self.BASE_WIDTH) or self.BASE_WIDTH
+        height = getattr(self, "height", self.BASE_HEIGHT) or self.BASE_HEIGHT
+        return min(width / self.BASE_WIDTH, height / self.BASE_HEIGHT)
+
+    def scale_distance(self, value: int | float, minimum: int = 1) -> int:
+        """
+        按当前分辨率缩放距离并保证不小于最小值。
+
+        Args:
+            value: 原始距离值。
+            minimum: 缩放后的最小返回值。
+
+        Returns:
+            int: 缩放后的距离。
+        """
+        return max(minimum, round(value * self.resolution_scale()))
+
+    def get_feature_by_resolution(self, base_name: str):
+        """
+        根据当前分辨率选择最合适的资源后缀。
+
+        Args:
+            base_name: 资源基础名称。
+
+        Returns:
+            str: 匹配到的资源名称。
+
+        Raises:
+            AttributeError: 当没有任何可用资源时抛出。
+        """
+        cache_key = (base_name, self.width)
+
+        if not hasattr(self, "_feature_cache"):
+            self._feature_cache = {}
+
+        if cache_key in self._feature_cache:
+            return self._feature_cache[cache_key]
+
+        if self.width >= 3800:
+            suffixes = ("_4k", "_2k", "")
+        elif self.width >= 2500:
+            suffixes = ("_2k", "_4k", "")
+        else:
+            suffixes = ("", "_2k", "_4k")
+
+        for suffix in suffixes:
+            feature_name = base_name + suffix
+            if feature_name in feature_values:
+                self._feature_cache[cache_key] = feature_name
+                return feature_name
+
+        raise AttributeError(f"未找到任何可用资源: {base_name}")
+
+    # ── 特征等待 / 点击 ────────────────────────────────
+
+    def safe_back(self, match=None, feature=None, box=None, time_out: float = 30, once_time_out: float = 2):
+        """
+        安全返回：持续点击返回直到找到指定目标（OCR文本或特征）。
+
+        Args:
+            match: 需要等待出现的 OCR 文本。
+            feature: 需要等待出现的特征名。
+            box: 识别范围。
+            time_out: 总超时时间。
+            once_time_out: 单次等待超时。
+
+        Returns:
+            bool: 是否成功找到目标。
+        """
+        if match is None and feature is None:
+            self.log_warning("safe_back 被调用时 match 和 feature 都为空")
+            return False
+
+        retry_at = self.active_time() + once_time_out
+        for frame in self.loop(time_out, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if match is not None and self.ocr(match=match, box=box, frame=frame):
+                return True
+            if feature is not None and self.find_one(
+                feature, vertical_variance=0.05, horizontal_variance=0.05, box=box, frame=frame
+            ):
+                return True
+            if self.active_time() >= retry_at:
+                self.back()
+                retry_at = self.active_time() + once_time_out
+        self.log_info(self.tr("safe_back 超时（{time_out}s），目标未出现").format(time_out=time_out))
+        return False
+
+    # ── 全局点击 ───────────────────────────────────────
+
+    def click_at(
+        self,
+        x: int = -1,
+        y: int = -1,
+        alt: bool = False,
+        activate: bool = False,
+        after_sleep: float = 0,
+    ):
+        """统一点击入口，通过 pyautogui 在窗口指定位置点击。
+
+        Args:
+            x, y: 窗口客户区坐标（-1 表示窗口中心）。
+            alt: True 时按住 Alt 再点击。
+            activate: True 时提前激活窗口。实际点击前始终检查目标窗口和鼠标位置。
+            after_sleep: 点击后等待时间。
+        """
+        if self._child_session_interaction() is not None:
+            if x < 0 or y < 0:
+                x = round(self.width * 0.5)
+                y = round(self.height * 0.5)
+            if alt:
+                self.click_with_alt(x, y, after_sleep=after_sleep)
+            else:
+                self.click(x, y, after_sleep=after_sleep)
+            return
+
+        import pyautogui
+
+        from ap_engine.interaction.mouse import run_at_window_pos
+
+        if activate:
+            if not self.active_and_send_mouse_delta(0, 0, activate=True, only_activate=True):
+                raise RuntimeError("游戏窗口未处于前台，已取消点击")
+            self.sleep(0.1)
+
+        hwnd = self.get_game_hwnd()
+        if x < 0 or y < 0:
+            x = round(self.width * 0.5)
+            y = round(self.height * 0.5)
+
+        if alt:
+            with hold_key(self, "alt") as device:
+                if device is None:
+                    return
+                self.sleep(0.5)
+                if self.executor.interaction is not device:
+                    return
+                run_at_window_pos(hwnd, pyautogui.click, x, y)
+        else:
+            run_at_window_pos(hwnd, pyautogui.click, x, y)
+
+        if after_sleep > 0:
+            self.sleep(after_sleep)
+
+    def click_at_box(self, box, relative_x=0.5, relative_y=0.5, alt=False, activate=True, after_sleep=0):
+        """点击 Box 对象的指定相对位置。"""
+        if isinstance(box, list):
+            box = box[0]
+        x, y = box.relative_with_variance(relative_x, relative_y)
+        self.click_at(x, y, alt=alt, activate=activate, after_sleep=after_sleep)
+
+    # ── YOLO ───────────────────────────────────────────
+
+    def yolo_loader(self) -> YoloModelLoader:
+        """
+        返回当前任务使用的 YOLO 加载器实例。
+
+        Returns:
+            YoloModelLoader: 当前任务的 YOLO 加载器。
+        """
+        loader = getattr(self, "_yolo_loader", None)
+        if loader is not None:
+            return loader
+
+        lock = getattr(self, "_detector_lock", None)
+        if lock is None:
+            return self._create_yolo_loader()
+
+        with lock:
+            loader = getattr(self, "_yolo_loader", None)
+            if loader is None:
+                loader = self._create_yolo_loader()
+            return loader
+
+    def _create_yolo_loader(self) -> YoloModelLoader:
+        yolo_config = app_config.get("yolo", {})
+        self._yolo_loader = YoloModelLoader(yolo_config)
+        if not getattr(self, "_yolo_model_key", None):
+            self._yolo_model_key = self._yolo_loader.default_model_key
+        return self._yolo_loader
+
+    @property
+    def detector(self):
+        return self.set_yolo_model(getattr(self, "_yolo_model_key", None) or self.yolo_loader().default_model_key)
+
+    def release_yolo_detector(self):
+        lock = getattr(self, "_detector_lock", None)
+        if lock is None:
+            self._release_yolo_detector_unlocked()
+            return
+
+        with lock:
+            self._release_yolo_detector_unlocked()
+
+    def _release_yolo_detector_unlocked(self):
+        loader = getattr(self, "_yolo_loader", None)
+        detector = getattr(self, "_yolo_detector", None)
+
+        if loader is not None and hasattr(loader, "release"):
+            loader.release()
+        elif detector is not None and hasattr(detector, "release"):
+            detector.release()
+
+        self._yolo_detector = None
+        self._yolo_loader = None
+        self._yolo_model_key = None
+        gc.collect()
+
+    def list_yolo_targets(self, model_key: str | None = None) -> list[str]:
+        return self.yolo_loader().target_names(model_key or self._yolo_model_key)
+
+    def set_yolo_model(self, model_key: str):
+        loader = self.yolo_loader()
+        key = model_key or loader.default_model_key
+        self._yolo_detector = loader.get_detector(key)
+        self._yolo_model_key = key
+        return self._yolo_detector
+
+    # ── 按钮检测：固定 Box + 中央文本带（无 OCR） ───────────────
+
+    def button_detector(self, thresholds: ButtonThresholds | None = None) -> ButtonDetector:
+        """返回可复用的按钮检测器实例（避免逐帧重建）。
+
+        Args:
+            thresholds: 自定义阈值；传入时返回一次性实例，不覆盖缓存的默认实例。
+
+        Returns:
+            ButtonDetector: 检测器实例。
+        """
+        if thresholds is not None:
+            return ButtonDetector(thresholds)
+        detector = getattr(self, "_button_detector", None)
+        if detector is None:
+            detector = ButtonDetector()
+            self._button_detector = detector
+        return detector
+
+    def find_button(
+        self,
+        box,
+        frame=None,
+        name: str | None = None,
+        thresholds: ButtonThresholds | None = None,
+        text_hsv=None,
+        backdrop_hsv=None,
+        require_backdrop: bool | None = None,
+    ):
+        """在固定 Box 内检测按钮是否出现，不使用 OCR。
+
+        只认两件事的颜色，其余都是结构判据（位置 / 形状 / 数量）：
+
+        * ``text_hsv``     —— 文字（前景）颜色区间，**主特征**；
+        * ``backdrop_hsv`` —— 底色（背景）颜色区间，可选辅助特征。
+
+        可以直接传颜色，也可以传封装好的语义阈值常量::
+
+            self.find_button(box, text_hsv=((0, 0, 170), (180, 100, 255)))
+            self.find_button(box, thresholds=SKIP_BUTTON)
+
+        Args:
+            box: 按钮所在区域（由 box_of_screen / box_of_screen_scaled 生成）。
+            frame: 输入帧，缺省取 self.next_frame()。
+            name: 结果 Box 的名称。
+            thresholds: 完整阈值（可由 ButtonThresholds.for_button 生成后复用）。
+            text_hsv: 文字颜色区间 ((h,s,v), (h,s,v))，覆盖 thresholds 中的设置。
+            backdrop_hsv: 底色区间；传入即默认开启底色校验。
+            require_backdrop: 显式指定是否校验底色。
+
+        Returns:
+            Box | None: 命中返回可直接 click() 的 Box，未命中返回 None。
+        """
+        frame = frame if frame is not None else self.next_frame()
+        if frame is None:
+            return None
+        thresholds = self._resolve_button_thresholds(thresholds, text_hsv, backdrop_hsv, require_backdrop)
+        return self.button_detector(thresholds).find(frame, box, name=name)
+
+    def find_buttons(
+        self,
+        boxes,
+        frame=None,
+        name: str | None = None,
+        thresholds: ButtonThresholds | None = None,
+        text_hsv=None,
+        backdrop_hsv=None,
+        require_backdrop: bool | None = None,
+    ):
+        """在多个候选 Box 中依次检测，返回首个命中结果。
+
+        Args:
+            boxes: 候选 Box 列表。
+            frame: 输入帧，缺省取 self.next_frame()。
+            name: 结果 Box 的名称。
+            thresholds: 完整阈值。
+            text_hsv: 文字颜色区间。
+            backdrop_hsv: 底色区间；传入即默认开启底色校验。
+            require_backdrop: 显式指定是否校验底色。
+
+        Returns:
+            Box | None: 首个命中的 Box，全部未命中返回 None。
+        """
+        frame = frame if frame is not None else self.next_frame()
+        if frame is None:
+            return None
+        thresholds = self._resolve_button_thresholds(thresholds, text_hsv, backdrop_hsv, require_backdrop)
+        detector = self.button_detector(thresholds)
+        for box in boxes or []:
+            if result := detector.find(frame, box, name=name):
+                return result
+        return None
+
+    def analyze_button(
+        self,
+        box,
+        frame=None,
+        name: str | None = None,
+        thresholds: ButtonThresholds | None = None,
+        text_hsv=None,
+        backdrop_hsv=None,
+        require_backdrop: bool | None = None,
+    ) -> ButtonDetection:
+        """返回完整检测结果（含中间指标与未命中原因），用于校准阈值与排查。
+
+        Args:
+            box: 按钮所在区域。
+            frame: 输入帧，缺省取 self.next_frame()。
+            name: 结果 Box 的名称。
+            thresholds: 完整阈值。
+            text_hsv: 文字颜色区间。
+            backdrop_hsv: 底色区间；传入即默认开启底色校验。
+            require_backdrop: 显式指定是否校验底色。
+
+        Returns:
+            ButtonDetection: 检测结果。
+        """
+        frame = frame if frame is not None else self.next_frame()
+        if frame is None:
+            return ButtonDetection(False, failed="empty_frame")
+        thresholds = self._resolve_button_thresholds(thresholds, text_hsv, backdrop_hsv, require_backdrop)
+        return self.button_detector(thresholds).analyze(frame, box, name=name)
+
+    def _resolve_button_thresholds(self, thresholds, text_hsv, backdrop_hsv, require_backdrop):
+        """把便捷颜色参数合并进阈值；没有任何颜色参数时原样返回。"""
+        if text_hsv is None and backdrop_hsv is None and require_backdrop is None:
+            return thresholds
+        base = thresholds or DEFAULT_BUTTON_THRESHOLDS
+        return base.with_button_colors(text_hsv, backdrop_hsv, require_backdrop)
+
+    def _is_debug_overlay_enabled(self) -> bool:
+        config_holders = (
+            getattr(self, "executor", None),
+            self,
+        )
+        for holder in config_holders:
+            ok_config = getattr(holder, "ok_config", None)
+            if ok_config is None:
+                continue
+            getter = getattr(ok_config, "get", None)
+            if callable(getter):
+                return bool(getter("use_overlay", False))
+
+        try:
+            from gpcore import og
+
+            app = getattr(og, "app", None)
+            ok_config = getattr(app, "ok_config", None)
+            getter = getattr(ok_config, "get", None)
+            if callable(getter):
+                return bool(getter("use_overlay", False))
+        except Exception:
+            pass
+
+        return False
+
+    def yolo_detect(
+        self,
+        name: str | list[str],
+        frame: np.ndarray | None = None,
+        box: Box | None = None,
+        conf: float | None = None,
+        detections: list[Box] | None = None,
+        model_key: str | None = None,
+    ) -> list[Box]:
+        """
+        对当前帧执行 YOLO 检测并返回命中的框。
+
+        Args:
+            name: 目标名称或名称列表。
+            frame: 输入图像帧。
+            box: 裁剪检测区域。
+            conf: 置信度阈值，缺省时使用模型的发布阈值。
+            detections: 外部提供的检测结果。
+            model_key: 指定的模型键。
+
+        Returns:
+            list[Box]: 命中的检测框，按置信度降序排列。
+
+        Raises:
+            ValueError: 当 name 为空或无效时抛出。
+        """
+        if not name:
+            raise ValueError("yolo_detect 至少需要传入一个 name")
+        raw_names = [name] if isinstance(name, str) else name
+        ordered_target_names = [str(n.value) if isinstance(n, Enum) else str(n) for n in raw_names if n is not None]
+        target_names = set(ordered_target_names)
+        if not ordered_target_names:
+            raise ValueError("yolo_detect 至少需要一个有效 name")
+
+        frame = frame if frame is not None else self.next_frame()
+        if frame is None:
+            return []
+
+        offset_x = int(box.x) if box is not None else 0
+        offset_y = int(box.y) if box is not None else 0
+
+        if detections is None:
+            if model_key is None:
+                loader = self.yolo_loader()
+                first_name = ordered_target_names[0]
+                resolved_model_key, detector = loader.get_detector_for_name(first_name)
+                self._yolo_model_key = resolved_model_key
+                self._yolo_detector = detector
+            else:
+                detector = self.set_yolo_model(model_key)
+            if detector is None:
+                self.log_error("yolo_detect: detector is not available")
+                return []
+            full_frame = getattr(detector, "requires_full_frame", False) is True
+            detect_frame = box.crop_frame(frame) if box is not None and not full_frame else frame
+            detections = (
+                detector.detect(detect_frame) if conf is None else detector.detect(detect_frame, threshold=conf)
+            )
+            if box is not None and full_frame:
+                # A HUD-relative detector needs the original canvas and returns global coordinates.
+                detections = [
+                    det
+                    for det in detections
+                    if box.x <= det.x + det.width / 2 < box.x + box.width
+                    and box.y <= det.y + det.height / 2 < box.y + box.height
+                ]
+                offset_x = offset_y = 0
+        detections = detections or []
+
+        self.log_info(self.tr("yolo_detect: raw detections count = {count}").format(count=len(detections)))
+        raw_results: list[Box] = []
+        filtered_results: list[Box] = []
+
+        for det in detections:
+            if not all(hasattr(det, attr) for attr in ("x", "y", "width", "height")):
+                continue
+            det_name = getattr(det, "name", None)
+            det_conf = float(getattr(det, "confidence", 0.0) or 0.0)
+            self.log_info(self.tr("Raw detection: name={name}, conf={conf:.3f}").format(name=det_name, conf=det_conf))
+
+            new_box = Box(
+                int(det.x + offset_x),
+                int(det.y + offset_y),
+                int(det.width),
+                int(det.height),
+            )
+
+            new_box.name = det_name
+            new_box.confidence = det_conf
+            raw_results.append(new_box)
+
+            if det_name in target_names:
+                filtered_results.append(new_box)
+
+        debug_overlay_enabled = self._is_debug_overlay_enabled()
+        if debug_overlay_enabled:
+            debug_tag = "_".join(sorted(target_names)) or "no_target"
+            self.draw_boxes(f"yolo_raw_{debug_tag}", raw_results, color="yellow", debug=debug_overlay_enabled)
+            self.draw_boxes(f"yolo_filtered_{debug_tag}", filtered_results, color="red", debug=debug_overlay_enabled)
+
+        self.log_info(self.tr("yolo_detect: filtered detections count = {count}").format(count=len(filtered_results)))
+
+        return sorted(filtered_results, key=lambda item: item.confidence, reverse=True)
+
+    # ── 按键 / 移动 ────────────────────────────────────
+
+    def press_key(self, key: str, down_time: float = 0.02, after_sleep: float = 0, interval: int = -1):
+        """
+        按下指定的通用按键。
+
+        Args:
+            key: 按键名称。
+            down_time: 按下时长。
+            after_sleep: 释放后等待时间。
+            interval: 按键间隔。
+
+        Returns:
+            bool: send_key 的返回值。
+        """
+        return self.send_key(key, interval=interval, down_time=down_time, after_sleep=after_sleep)
+
+    def press_combat_key(self, key: str, down_time: float = 0.02, after_sleep: float = 0, interval: int = -1):
+        """
+        按下指定的战斗按键。
+
+        Args:
+            key: 按键名称。
+            down_time: 按下时长。
+            after_sleep: 释放后等待时间。
+            interval: 按键间隔。
+
+        Returns:
+            bool: send_key 的返回值。
+        """
+        return self.send_key(key, interval=interval, down_time=down_time, after_sleep=after_sleep)
+
+    def move_keys(self, keys, duration, need_back=False):
+        """
+        在窗口中持续按下移动键。
+
+        Args:
+            keys: 按键序列。
+            duration: 持续时间。
+            need_back: 结束后是否恢复窗口焦点。
+
+        Returns:
+            None
+        """
+        send_move_keys(self, keys, duration)
+
+    def _dodge_with_direction(
+        self, direction_key: str, pre_hold: float = 0.004, dodge_down_time: float = 0.003, after_sleep: float = 0.005
+    ):
+        """
+        按指定方向执行闪避。
+
+        Args:
+            direction_key: 方向键。
+            pre_hold: 闪避前预按时长。
+            dodge_down_time: 闪避键按下时长。
+            after_sleep: 闪避后等待时间。
+
+        Returns:
+            None
+        """
+        with hold_key(self, direction_key) as device:
+            if device is None:
+                return
+            time.sleep(pre_hold)
+            if self.executor.interaction is not device:
+                return
+            self.press_key("lshift", down_time=dodge_down_time)
+        if after_sleep > 0:
+            self.sleep(after_sleep)
+
+    def dodge_forward(self, pre_hold: float = 0.004, dodge_down_time: float = 0.003, after_sleep: float = 0.005):
+        """
+        向前闪避。
+
+        Args:
+            pre_hold: 闪避前预按时长。
+            dodge_down_time: 闪避键按下时长。
+            after_sleep: 闪避后等待时间。
+
+        Returns:
+            None
+        """
+        self._dodge_with_direction("w", pre_hold=pre_hold, dodge_down_time=dodge_down_time, after_sleep=after_sleep)
+
+    def screen_center(self) -> tuple[int, int]:
+        """
+        返回当前屏幕中心点坐标。
+
+        Returns:
+            tuple[int, int]: 屏幕中心点坐标。
+        """
+        return int(self.width / 2), int(self.height / 2)
+
+    def move_to_target_once(self, ocr_obj, max_step=100, min_step=20, slow_radius=200, deadzone=4):
+        """
+        移动一次以逼近 OCR 目标。
+
+        Args:
+            ocr_obj: OCR 目标对象。
+            max_step: 最大步长。
+            min_step: 最小步长。
+            slow_radius: 减速半径。
+            deadzone: 误差死区。
+
+        Returns:
+            tuple[int, int] | None: move_to_target_once_impl 的返回值。
+        """
+        scaled_max_step = self.scale_distance(max_step)
+        scaled_min_step = min(scaled_max_step, self.scale_distance(min_step))
+        scaled_slow_radius = self.scale_distance(slow_radius)
+        scaled_deadzone = self.scale_distance(deadzone)
+        if self._child_session_interaction() is not None:
+            if ocr_obj is None:
+                return None
+            target_center = (ocr_obj.x + ocr_obj.width // 2, ocr_obj.y + ocr_obj.height // 2)
+            dx, dy = calc_direction_step(
+                self.screen_center(),
+                target_center,
+                max_step=scaled_max_step,
+                min_step=scaled_min_step,
+                slow_radius=scaled_slow_radius,
+                deadzone=scaled_deadzone,
+            )
+            if dx != 0 or dy != 0:
+                self.active_and_send_mouse_delta(dx, dy)
+            return dx, dy
+        return move_to_target_once_impl(
+            self.get_game_hwnd(),
+            ocr_obj,
+            self.screen_center,
+            max_step=scaled_max_step,
+            min_step=scaled_min_step,
+            slow_radius=scaled_slow_radius,
+            deadzone=scaled_deadzone,
+        )
+
+    def active_and_send_mouse_delta(self, dx=1, dy=1, activate=True, only_activate=False, delay=0.02, steps=3) -> bool:
+        """
+        激活窗口后发送鼠标位移。
+
+        Args:
+            dx: 水平位移。
+            dy: 垂直位移。
+            activate: 是否激活窗口。
+            only_activate: 是否只激活不移动。
+            delay: 步进间隔延迟。
+            steps: 步进次数。
+
+        Returns:
+            bool: 请求激活时窗口是否成功成为前台窗口；未请求激活时返回 True。
+        """
+        interaction = self._child_session_interaction()
+        if interaction is not None:
+            window = getattr(self, "hwnd", None)
+            if only_activate:
+                if window is None:
+                    return False
+                return bool(window.bring_to_front()) if activate else bool(window.exists)
+            if activate and window is not None and not window.exists:
+                return False
+            if not hasattr(interaction, "move_relative"):
+                return False
+            try:
+                return bool(interaction.move_relative(dx, dy, steps=steps, delay=delay))
+            except TypeError:
+                abs_steps = max(1, int(steps))
+                for i in range(1, abs_steps + 1):
+                    step_dx = round(dx * i / abs_steps) - round(dx * (i - 1) / abs_steps)
+                    step_dy = round(dy * i / abs_steps) - round(dy * (i - 1) / abs_steps)
+                    interaction.move_relative(step_dx, step_dy)
+                    if delay > 0:
+                        time.sleep(delay)
+                return True
+        return send_mouse_delta(self.get_game_hwnd(), dx, dy, activate, only_activate, delay, steps)
+
+    def click_with_alt(
+        self,
+        x: int | float | Box | list[Box] = -1,
+        y: int | float = -1,
+        move_back: bool = False,
+        name: str | None = None,
+        interval: int = -1,
+        move: bool = True,
+        down_time: float = 0.01,
+        after_sleep: float = 0,
+        key: str = "left",
+    ):
+        with hold_key(self, "alt") as device:
+            if device is None:
+                return
+            self.sleep(0.5)
+            if self.executor.interaction is not device:
+                return
+            self.click(
+                x=x,
+                y=y,
+                move_back=move_back,
+                name=name,
+                interval=interval,
+                move=move,
+                down_time=down_time,
+                after_sleep=after_sleep,
+                key=key,
+            )
+
+    # ── 单帧识别 ─────────────────────────────────
+
+    def _resolve_detector(self, detector):
+        """把判据绑定到宿主任务（识别需要调用任务上的 find_feature / ocr 等方法）。
+
+        适配器在没有宿主时无法工作，因此统一在编排入口处绑定一次：
+        这样调用方可以自由构造适配器，不必手动 ``attach``。
+        已经是判据（自带 detect）的对象原样返回。
+
+        Args:
+            detector: 识别层适配器，或已绑定宿主 / 自带 detect 的判据。
+
+        Returns:
+            Detector: 可直接调用 detect(frame) 的判据。
+        """
+        if detector is None:
+            return None
+
+        attach = getattr(detector, "attach", None)
+        if callable(attach) and getattr(detector, "_task", None) is None:
+            attach(self)
+
+        # 组合器与包装器：递归绑定内部判据
+        inner = getattr(detector, "detectors", None)
+        if inner:
+            for item in inner:
+                self._resolve_detector(item)
+        elif hasattr(detector, "_detector"):
+            self._resolve_detector(detector._detector)
+
+        if not hasattr(detector, "detect"):
+            raise TypeError(
+                f"判据 {detector!r} 缺少 detect(frame) 方法；"
+                "请使用 src.core.detector 下的适配器，或自定义带 detect 的对象"
+            )
+        return detector

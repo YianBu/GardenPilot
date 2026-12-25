@@ -1,0 +1,35 @@
+"""地产专用：目标按钮解析、旧提交记录和回执。"""
+import os
+import time
+
+import win32gui
+
+from sp_engine.estate_live import LiveInput, LOCK
+from sp_engine.estate_run import BONUS, ESC, INCOME, button
+
+
+class EstateInput(LiveInput):
+    def send(self, action, boxes):
+        self.check()
+        self.point = None
+        if action == ESC:
+            self.send_reward_esc(lambda: None)
+            return
+        point = button(action, boxes)
+        if point is None:
+            raise RuntimeError('缺少唯一的目标按钮，未点击。')
+        if action in (BONUS, INCOME):
+            # 必须先取得独占记录。中断、超时、输入失败或异常退出均保留待核验状态。
+            LOCK.parent.mkdir(exist_ok=True)
+            with LOCK.open('x', encoding='utf8') as f:
+                self.pending = action
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + action)
+                f.flush()
+                os.fsync(f.fileno())
+        self.click_client(action, point, lambda: None)
+
+    def confirmed(self, action):
+        if self.pending != action:
+            raise RuntimeError('提交与回执不匹配。')
+        LOCK.unlink()
+        self.pending = None

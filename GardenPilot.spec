@@ -5,59 +5,42 @@ import sys
 
 from PyInstaller.utils.hooks import collect_all
 
+if SPECPATH not in sys.path:
+    sys.path.insert(0, SPECPATH)
+
 engine_dir = os.path.join(SPECPATH, "garden_pilot", "ww", "engine")
 runtime_dir = os.path.join(SPECPATH, "garden_pilot", "runtime")
 for build_path in (engine_dir, runtime_dir):
     if build_path not in sys.path:
         sys.path.insert(0, build_path)
 
-vendor_dir = os.path.join(SPECPATH, "garden_pilot", "nte", "combat_vendor")
-if os.path.isdir(vendor_dir) and vendor_dir not in sys.path:
-    sys.path.insert(0, vendor_dir)
+# 各游戏模块声明的资源目录、随附包与隐式导入（见 garden_pilot/build_manifest.py）。
+from garden_pilot.build_manifest import module_bundle_entries
+
+module_datas, module_hidden_imports, module_collect_packages, module_pathex = (
+    module_bundle_entries()
+)
+for build_path in module_pathex:
+    if build_path not in sys.path:
+        sys.path.insert(0, build_path)
 
 datas = [("assets", "assets")]
+datas += module_datas
 binaries = []
 hiddenimports = ["config"]
-hiddenimports += [
-    "garden_pilot.dna.tasks",
-    "garden_pilot.dna.engine_main",
-    "garden_pilot.dna.engine_config",
-    "garden_pilot.dna.runtime",
-    "garden_pilot.dna.engine.mijin",
-    "garden_pilot.dna.engine.config_tasks",
-    "garden_pilot.dna.engine.daily",
-    "garden_pilot.dna.engine.hedge",
-    "garden_pilot.dna.engine.defence",
-    "garden_pilot.dna.engine.dungeon_flow",
-]
+hiddenimports += module_hidden_imports
 
-nte_root = os.path.join(SPECPATH, "garden_pilot", "nte")
-for folder in ("app_home", "combat_assets"):
-    source = os.path.join(nte_root, folder)
-    if os.path.isdir(source):
-        datas.append((source, os.path.join("garden_pilot", "nte", folder)))
-
-if os.path.isdir(vendor_dir):
-    datas.append((vendor_dir, os.path.join("garden_pilot", "nte", "combat_vendor")))
-    vendor_datas, vendor_binaries, vendor_hidden = collect_all("nte_combat")
-    datas += vendor_datas
-    binaries += vendor_binaries
-    hiddenimports += vendor_hidden
-
-dna_root = os.path.join(SPECPATH, "garden_pilot", "dna")
-if os.path.isdir(dna_root):
-    datas.append((os.path.join(dna_root, "assets"), os.path.join("garden_pilot", "dna", "assets")))
+for package in module_collect_packages:
+    package_datas, package_binaries, package_hidden = collect_all(package)
+    datas += package_datas
+    binaries += package_binaries
+    hiddenimports += package_hidden
 
 for package in ("gpcore", "src", "pyappify"):
     package_datas, package_binaries, package_hidden = collect_all(package)
     datas += package_datas
     binaries += package_binaries
     hiddenimports += package_hidden
-
-for folder in ("assets", "configs", "i18n"):
-    source = os.path.join(engine_dir, folder)
-    if os.path.isdir(source):
-        datas.append((source, os.path.join("garden_pilot", "ww", "engine", folder)))
 
 for package in ("onnxocr", "openvino"):
     package_datas, package_binaries, package_hidden = collect_all(package)
@@ -80,7 +63,7 @@ blocked_prefixes = (
 
 a = Analysis(
     ["garden_app.py"],
-    pathex=[engine_dir, runtime_dir, vendor_dir],
+    pathex=[engine_dir, runtime_dir, *module_pathex],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

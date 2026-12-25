@@ -11,8 +11,6 @@ import re
 POINTS_TOTAL = 6000
 # 结构化进度：「当前/总数」，只认总数正好是 6000 的文本。
 POINTS_PAIR_PATTERN = re.compile(r"(\d+)\s*/\s*(\d+)")
-# 兜底：OCR 丢斜杠或只读出总数时，只认独立数字 6000（不匹配 16000/60000）。
-POINTS_TOKEN_PATTERN = re.compile(r"(?<!\d)6000(?!\d)")
 POINTS_PATTERN = POINTS_PAIR_PATTERN
 
 PRIORITY_FEATURES = ("garden_get_skip", "garden_not_interested_confirm")
@@ -62,29 +60,23 @@ def parse_garden_points(texts) -> list[tuple[int, int]]:
     return pairs
 
 
-def _has_pair_syntax(texts) -> bool:
-    return any(POINTS_PAIR_PATTERN.search(name) for name in _iter_names(texts))
+def garden_progress(texts) -> int | None:
+    """多个读数矛盾、缺分母或超出上限时均保留未知。"""
+    pairs = set(parse_garden_points(texts))
+    if len(pairs) != 1:
+        return None
+    current, total = pairs.pop()
+    return current if current <= total else None
 
 
 def is_weekly_garden_completed(texts) -> bool:
-    """本周乐园进度是否已满：优先看 ``x/6000`` 且 x>=6000，退化时看独立 6000。"""
-    pairs = parse_garden_points(texts)
-    if pairs:
-        return any(current >= total for current, total in pairs)
-    if _has_pair_syntax(texts):
-        return False
-    return any(POINTS_TOKEN_PATTERN.search(name) for name in _iter_names(texts))
+    return garden_progress(texts) == POINTS_TOTAL
 
 
 def is_garden_settlement_done(texts) -> bool:
-    """结算页是否该直接返回（已达上限/无法判断），否则 False 表示还能「再次进行」。"""
-    pairs = parse_garden_points(texts)
-    if pairs:
-        return not any(current < total for current, total in pairs)
-    if _has_pair_syntax(texts):
-        return True
-    tokens = sum(len(POINTS_TOKEN_PATTERN.findall(name)) for name in _iter_names(texts))
-    return tokens != 1
+    """仅确认积分未满时允许再开局。其余情况返回周页面复核。"""
+    progress = garden_progress(texts)
+    return progress is None or progress == POINTS_TOTAL
 
 
 def choose_best_garden_match(matches):

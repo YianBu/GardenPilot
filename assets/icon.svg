@@ -1,9 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <rect x="48" y="48" width="928" height="928" rx="250" fill="#1B4332"/>
-  <rect x="80" y="80" width="864" height="864" rx="220" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="9"/>
-  <g transform="translate(176,176) scale(28)" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M5 19C5 10.5 10.5 5 19 5c0 8.5-5.5 14-14 14z"/>
-    <path d="M5 19l8.5-8.5"/>
-  </g>
-  <path d="M800 176q12 52 64 64q-52 12 -64 64q-12 -52 -64 -64q52 -12 64 -64z" fill="#E9C98F"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>GardenPilot</title>
+  <defs>
+    <linearGradient id="forest" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#28664D"/>
+      <stop offset="1" stop-color="#123D30"/>
+    </linearGradient>
+    <linearGradient id="field" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#79B782"/>
+      <stop offset="1" stop-color="#408862"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="33" fill="url(#forest)"/>
+  <path fill="#D4EFB5" d="M65 56C65 34 81 21 109 20C109 48 94 63 70 62Q80 49 96 34Q77 43 65 56Z"/>
+  <path fill="#FFFCED" d="M58 101Q61 82 55 72Q49 62 33 50Q49 57 62 70Q74 47 96 34Q63 64 68 101Z"/>
+  <path fill="#FFFCED" d="M50 73C30 70 20 59 19 40C41 39 57 47 60 65Q47 54 33 50Q45 61 50 73Z"/>
+  <path fill="#FFD17D" d="M44 13Q46 24 57 26Q46 28 44 39Q42 28 31 26Q42 24 44 13Z"/>
+  <path fill="#3B7857" d="M3 84Q39 81 80 105L100 124Q96 125 92 125H36C18 125 3 110 3 92Z"/>
+  <path fill="url(#field)" d="M14 116Q60 78 125 78V92C125 110 110 125 92 125H36Q23 125 14 116Z"/>
+  <path fill="#9FC384" d="M14 116Q46 87 102 80Q55 90 21 121Q17 119 14 116Z"/>
 </svg>

@@ -617,6 +617,7 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
         deadline = time.time() + 90
         phase = "navigate"
         clicked_200 = 0
+        wait_until = 0.0
         while time.time() < deadline:
             texts = self._refresh_texts()
             names = self._names(texts)
@@ -664,12 +665,15 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
                     self.sleep(0.5)
                     continue
                 if phase == "click200":
-                    if clicked_200 >= 5:
-                        self.info_set("daily_claimed", True)
-                        self.log_info("每日领奖：200 已点击 5 次，按日常完成处理")
-                        return
+                    if clicked_200:
+                        if time.monotonic() < wait_until:
+                            self.sleep(0.4)
+                            continue
+                        raise RuntimeError("200 档已点击，未识别到账，待核验")
+                    wait_until = time.monotonic() + 6
+                    self.claim_pending = True
                     clicked_200 += 1
-                    self.log_info(f"每日领奖：点击 200 档（第 {clicked_200}/5 次）")
+                    self.log_info(f"每日领奖：点击 200 档")
                     self.click_ui_coord(COORD_REWARD_200, name="daily_reward_200",
                                         after_sleep=1.2)
                     continue
@@ -781,7 +785,10 @@ class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
                     completed = True
                     break
                 if time.time() - clicked_at >= BARD_NO_POPUP_WAIT:
-                    self.log_info("吟游诗集：点击全部领取后未出现弹窗，按已领完处理")
+                    if not self._is_bard_page(texts) or self._find_bard_claim_button(texts) is not None:
+                        self.claim_pending = True
+                        raise RuntimeError("吟游诗集领取后页面未确认")
+                    self.log_info("吟游诗集：确认当前无领取按钮")
                     completed = True
                     break
                 if is_menu:
@@ -797,7 +804,7 @@ class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
         self.info_set("bard_claimed", True)
         self.log_info("吟游诗集：ESC 返回主菜单")
         if not self._ensure_main_menu(time.time() + 20):
-            self.log_info("吟游诗集：未能回到主菜单，交给协会领奖继续")
+            raise RuntimeError("吟游诗集：未能回到主菜单")
 
     def _is_bard_page(self, texts):
         if self._find_bard_claim_button(texts) is not None:
@@ -996,7 +1003,7 @@ class DnaGuildClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
         self.info_set("guild_claimed", True)
         self.log_info("协会领奖：ESC 退回主菜单")
         if not self._ensure_main_menu(time.time() + 20):
-            self.log_info("协会领奖：未能回到主菜单，保留当前画面")
+            raise RuntimeError("协会领奖：未能回到主菜单")
 
     def _is_guild_detail_page(self, names):
         return any(marker in name for name in names for marker in GUILD_DETAIL_MARKERS)

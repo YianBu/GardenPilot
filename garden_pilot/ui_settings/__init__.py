@@ -6,6 +6,7 @@ from .hotkey_panel import HotkeyPanel
 from .maintenance_panel import MaintenancePanel
 from .notification_panel import NotificationPanel
 from .page import TAB_LABELS, SettingsPage
+from .theme_panel import ThemePanel
 
 __all__ = [
     "BackgroundPanel",
@@ -14,5 +15,6 @@ __all__ = [
     "MaintenancePanel",
     "NotificationPanel",
     "SettingsPage",
+    "ThemePanel",
     "TAB_LABELS",
 ]

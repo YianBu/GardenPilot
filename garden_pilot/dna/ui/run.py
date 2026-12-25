@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...ui_common import append_log_line
-from ...ui_flow import StatusDot, StepRow, format_elapsed, repolish, status_tone
+from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ...ui_theme import page_qss
 from .options import DnaDailyOptions
 
@@ -55,11 +55,11 @@ _STEP_DETAILS = {
     "claim": "打开今日行程并领取全部奖励",
     "bard": "返回 ESC 主菜单进入吟游诗集，点击全部领取并关闭奖励弹窗",
     "guild": "进入协会任务逐个领取每日 / 每周考察奖励，并领取 1500 活跃礼物盒",
-    "mijin": "每周一自动检查迷津进度，其余日期跳过",
+    "mijin": "本周未完成时检查迷津进度",
 }
 
 
-class DnaDailyRunPage(QWidget):
+class DnaDailyRunPage(DailyFlowMixin, QWidget):
     """二重螺旋（DNA）· 每日完整流程运行页。"""
 
     run_requested = Signal(object)
@@ -301,7 +301,9 @@ class DnaDailyRunPage(QWidget):
 
     def _plan_steps(self) -> list[str]:
         steps = ["launch", "login", "battle", "claim", "bard", "guild"]
-        if self.options.mijin_check.isChecked():
+        from ...weekly import weekly_due
+
+        if self.options.mijin_check.isChecked() and weekly_due("dna_mijin"):
             steps.append("mijin")
         return steps
 
@@ -357,77 +359,8 @@ class DnaDailyRunPage(QWidget):
         else:
             self.flow_count.setText(f"共 {total} 步")
 
-    def _advance_to(self, key: str) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if key not in keys:
-            return
-        target = keys.index(key)
-        current = keys.index(self._current_step) if self._current_step in keys else -1
-        if target < current:
-            return
-        for index in range(target):
-            if self._step_states.get(keys[index], "pending") not in ("failed", "stopped"):
-                self._step_states[keys[index]] = "done"
-        if self._step_states.get(key) not in ("failed", "stopped"):
-            self._step_states[key] = "running"
-        if key != self._current_step:
-            self._live_detail = None
-        self._current_step = key
-        self._render_flow()
+    result_keys = {"dna_mijin": "mijin"}
 
-    def _complete_current(self) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        if self._current_step in self._run_step_keys:
-            self._step_states[self._current_step] = "done"
-            self._current_step = None
-            self._live_detail = None
-            self._render_flow()
-
-    def _fail_current(self) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if self._current_step in keys:
-            self._step_states[self._current_step] = "failed"
-        else:
-            pending = next(
-                (key for key in keys if self._step_states.get(key, "pending") == "pending"),
-                None,
-            )
-            if pending is not None:
-                self._step_states[pending] = "failed"
-        self._current_step = None
-        self._live_detail = None
-        self._render_flow()
-
-    def _finish_steps(self, final_state: str) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if final_state == "done":
-            for key in keys:
-                if self._step_states.get(key) not in ("failed", "stopped"):
-                    self._step_states[key] = "done"
-        else:
-            already = any(self._step_states.get(key) == final_state for key in keys)
-            if self._current_step in keys:
-                self._step_states[self._current_step] = final_state
-            elif not already:
-                pending = next(
-                    (key for key in keys if self._step_states.get(key, "pending") == "pending"),
-                    None,
-                )
-                if pending is not None:
-                    self._step_states[pending] = final_state
-        self._flow_finished = True
-        self._current_step = None
-        self._live_detail = None
-        self._render_flow()
-
-    # ------------------------------------------------------------ 运行状态
     def _apply_tone(self, tone: str) -> None:
         if tone == self._tone:
             return

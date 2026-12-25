@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from .app_settings import load_settings as load_app_settings
-from .ui_theme import FAILED, NEUTRAL, STOPPED, SUCCESS, TEXT_MUTED
+from .ui_theme import FAILED, NEUTRAL, STOPPED, SUCCESS, TEXT_MUTED, ink
 from .run_reports import (
     REPORT_ROOT,
     entry_display_label,
@@ -141,9 +141,9 @@ class ReportsPage(QWidget):
             grouped.setdefault(day, []).append(entry)
 
         outcome_meta = {
-            "success": ("成功", QColor(SUCCESS[0])),
-            "failed": ("失败", QColor(FAILED[0])),
-            "stopped": ("已停止", QColor(STOPPED[0])),
+            "success": ("成功", QColor(ink(SUCCESS[0]))),
+            "failed": ("失败", QColor(ink(FAILED[0]))),
+            "stopped": ("已停止", QColor(ink(STOPPED[0]))),
         }
         weekdays = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
         today = datetime.now().date()
@@ -152,7 +152,7 @@ class ReportsPage(QWidget):
             empty = QTreeWidgetItem(["还没有运行记录"])
             empty.setFirstColumnSpanned(True)
             empty.setFlags(Qt.ItemIsEnabled)
-            empty.setForeground(0, QColor(TEXT_MUTED))
+            empty.setForeground(0, QColor(ink(TEXT_MUTED)))
             self.tree.addTopLevelItem(empty)
             return
 
@@ -187,7 +187,7 @@ class ReportsPage(QWidget):
                 started = str(entry.get("started_at", ""))
                 clock = started[11:16] if len(started) >= 16 else started
                 outcome = str(entry.get("outcome") or "")
-                label, colour = outcome_meta.get(outcome, ("已运行", QColor(NEUTRAL[0])))
+                label, colour = outcome_meta.get(outcome, ("已运行", QColor(ink(NEUTRAL[0]))))
                 issues = len(entry.get("issues") or [])
                 duration = ""
                 try:
@@ -213,7 +213,7 @@ class ReportsPage(QWidget):
                 )
                 child.setForeground(2, colour)
                 if issues:
-                    child.setForeground(3, QColor(STOPPED[0]))
+                    child.setForeground(3, QColor(ink(STOPPED[0])))
                 child.setData(0, Qt.UserRole, str(entry.get("report_path") or ""))
                 task_keys = [str(key) for key in (entry.get("task_keys") or []) if key]
                 child.setToolTip(

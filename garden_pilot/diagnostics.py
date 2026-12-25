@@ -70,6 +70,25 @@ def _capture_check(game_key: str) -> CheckResult:
     return CheckResult(f"{game.name}截图", "ok", f"{backend}，{width}×{height}")
 
 
+def collect_module_diagnostics() -> list[CheckResult]:
+    """Collect the diagnostics each game module declares via ``diagnostics()``."""
+    from .modules import REGISTRY
+
+    checks: list[CheckResult] = []
+    for module in REGISTRY.modules:
+        try:
+            module_checks = list(module.diagnostics() or [])
+        except Exception as exc:  # noqa: BLE001 - diagnostics should continue
+            checks.append(
+                CheckResult(
+                    f"{module.profile.name}模块", "error", f"模块自检失败：{exc}"
+                )
+            )
+            continue
+        checks.extend(module_checks)
+    return checks
+
+
 def collect_diagnostics() -> list[CheckResult]:
     checks: list[CheckResult] = []
     checks.append(
@@ -115,6 +134,8 @@ def collect_diagnostics() -> list[CheckResult]:
                 )
             )
         checks.append(_capture_check(game.key))
+
+    checks.extend(collect_module_diagnostics())
 
     wgc = _has_module("windows_capture") or _has_module("garden_pilot.capture_wgc")
     checks.append(

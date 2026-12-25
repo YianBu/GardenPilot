@@ -13,6 +13,8 @@ import argparse
 import logging
 import sys
 import time
+import threading
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -91,7 +93,13 @@ def main() -> int:
 
     enable_dpi_awareness()
     print("等待鸣潮游戏窗口…")
-    window = wait_for_window(args.window_wait)
+    window = find_game_window()
+    if window is None and not args.dry_run:
+        from garden_pilot.ww.launcher_start import launch_ww_via_launcher
+
+        launch_ww_via_launcher(print, threading.Event())
+    if window is None:
+        window = wait_for_window(args.window_wait)
     if window is None:
         print("没有找到游戏窗口：请先启动鸣潮并进入大世界")
         return 2
@@ -128,11 +136,17 @@ def main() -> int:
             print("初始化 OCR…")
             ocr = TextRecognizer()
         except Exception as exc:
-            print(f"OCR 初始化失败（将跳过文本判定）：{exc}")
+            print(f"OCR 初始化失败，已取消开局：{exc}")
+            capture.close()
+            return 1
 
     runner = GardenRunner(templates, capture, game_input, ocr=ocr)
     try:
+        from garden_pilot.results import confirm_weekly, task_result
+
+        started = datetime.now()
         runner.run()
+        confirm_weekly(task_result("garden", "success", runner.evidence, started=started))
     except KeyboardInterrupt:
         print("已停止")
     except Exception as exc:

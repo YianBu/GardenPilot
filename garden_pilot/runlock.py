@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import ctypes
+import time
 from ctypes import wintypes
+
+import win32con
+import win32gui
+import win32process
 
 MUTEX_NAME = "Local\\GardenPilot.AutoRun"
 INSTANCE_MUTEX_NAME = "Local\\GardenPilot.Instance"
+MAIN_WINDOW_TITLE = "GardenPilot · 二游自动化小助手"
+SHOW_MAIN_WINDOW = win32gui.RegisterWindowMessage("GardenPilot.ShowMainWindow")
 WAIT_OBJECT_0 = 0x00000000
 WAIT_ABANDONED = 0x00000080
 
@@ -70,6 +77,35 @@ class SingleInstance:
     running.  The second process must exit instead of creating another tray
     icon and a second plan dispatcher.
     """
+
+    @staticmethod
+    def show_existing_window() -> bool:
+        """手动再次启动时唤出同一会话的主窗口，允许首个实例完成初始化。"""
+        for _ in range(30):
+            hwnd = win32gui.FindWindow(None, MAIN_WINDOW_TITLE)
+            if hwnd:
+                break
+            time.sleep(0.1)
+        else:
+            return False
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            user32 = ctypes.windll.user32
+            user32.AllowSetForegroundWindow(pid)
+            handled = ctypes.c_size_t()
+            if not user32.SendMessageTimeoutW(
+                wintypes.HWND(hwnd), SHOW_MAIN_WINDOW, 0, 0, win32con.SMTO_ABORTIFHUNG,
+                2000, ctypes.byref(handled),
+            ):
+                return False
+            if handled.value:
+                return True
+            # 兼容仍运行着旧版代码的托盘实例。
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            win32gui.SetForegroundWindow(hwnd)
+            return bool(win32gui.IsWindowVisible(hwnd))
+        except (OSError, win32gui.error):
+            return False
 
     def __init__(self, name: str = INSTANCE_MUTEX_NAME) -> None:
         self.name = name

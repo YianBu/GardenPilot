@@ -2,21 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QCheckBox,
-    QFrame,
-    QHBoxLayout,
     QLabel,
-    QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from ..ui_common import WeeklyTasksPage
-from ..ui_theme import page_qss
+from ..ui_common import SegmentedGamePage, WeeklyTasksPage
 from .daily_page import WwDailyPage
 
 __all__ = ["WwDailyPage", "WwPage", "WwWeeklyPage"]
@@ -87,50 +80,20 @@ class WwWeeklyPage(WeeklyTasksPage):
         return self._garden_exit
 
 
-class WwPage(QWidget):
-    """鸣潮（WW）· 每日任务 / 周常任务分段页。"""
+class WwPage(SegmentedGamePage):
+    """鸣潮（WW）· 每日任务 / 周常任务分段页。
+
+    鸣潮每日走独立引擎线程、周常走通用 Worker，因此页面本身不跟踪当前任务板，
+    主任务板固定为周常页；每日页的信号由模块 ``build_page`` 单独接线。
+    """
+
+    tracks_current_board = False
 
     def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setObjectName("wwPage")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(page_qss("wwPage"))
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-
-        tab_frame = QFrame()
-        tab_frame.setObjectName("wwTabs")
-        bar = QHBoxLayout(tab_frame)
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(4)
-        self.tabs = QButtonGroup(self)
-        self.tabs.setExclusive(True)
-        self.tab_buttons: list[QPushButton] = []
-        for index, label in enumerate(("每日任务", "周常任务")):
-            button = QPushButton(label)
-            button.setObjectName("segment")
-            button.setCheckable(True)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.tabs.addButton(button, index)
-            self.tab_buttons.append(button)
-            bar.addWidget(button)
-        self.tab_buttons[0].setChecked(True)
-        self.tabs.idClicked.connect(self.show_tab)
-        bar.addStretch(1)
-        layout.addWidget(tab_frame)
-
-        self.stack = QStackedWidget()
+        super().__init__("wwPage", "wwTabs", parent)
         self.daily = WwDailyPage()
-        self.stack.addWidget(self.daily)
         self.weekly = WwWeeklyPage()
-        self.stack.addWidget(self.weekly)
-        layout.addWidget(self.stack, 1)
-
-    def show_tab(self, index: int) -> None:
-        self.stack.setCurrentIndex(index)
-        if 0 <= index < len(self.tab_buttons):
-            self.tab_buttons[index].setChecked(True)
-
-    def current_index(self) -> int:
-        return self.stack.currentIndex()
+        self.add_tab("每日任务", self.daily)
+        self.add_tab("周常任务", self.weekly)
+        self.primary_board = self.weekly
+        self.finish_tabs()

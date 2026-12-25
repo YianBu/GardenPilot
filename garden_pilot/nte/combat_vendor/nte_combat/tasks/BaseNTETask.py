@@ -63,6 +63,7 @@ class BaseNTETask(
     clock = clock
     CONF_CLAIM_REWARD_COUNT = "领取奖励次数"
     DEFAULT_MOVE = False
+    INFO_DAILY_FAILURE_REASON = "日常失败原因"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -77,9 +78,33 @@ class BaseNTETask(
         self._action_interval_lock = threading.Lock()
         self.scene_flow.interrupt(self.check_monthly_card, self.handle_monthly_card)
 
+    @property
+    def instructions(self) -> str | None:
+        """Resolve a (Chinese, English) pair using the current app language."""
+        text = self._instructions
+        if isinstance(text, tuple):
+            chinese, english = text
+            return chinese if self.is_chinese() else english
+        return self.tr(text)
+
+    @instructions.setter
+    def instructions(self, text: str | tuple[str, str] | None) -> None:
+        self._instructions = text
+
     def log_bot_info(self, message: str, **kwargs) -> None:
         """Log and notify locally and through the enabled external providers."""
         self.log_info(BotNotificationMessage(message), notify=True, **kwargs)
+
+    def set_daily_failure_reason(self, reason: str | tuple[str, str] | None) -> None:
+        """Record a localized plain-text failure reason in task info for daily reports."""
+        if isinstance(reason, tuple):
+            chinese, english = reason
+            reason = chinese if self.is_chinese() else english
+        text = str(reason).strip() if reason is not None else ""
+        if text:
+            self.info_set(self.INFO_DAILY_FAILURE_REASON, text)
+        elif isinstance(self.info, dict):
+            self.info.pop(self.INFO_DAILY_FAILURE_REASON, None)
 
     def add_claim_reward_count_config(self, default=0):
         self.default_config.update({self.CONF_CLAIM_REWARD_COUNT: default})
@@ -374,15 +399,17 @@ class BaseNTETask(
         return True, current, exist_count
 
     def in_world(self) -> bool:
+        return self.world_angle() is not None
+
+    def world_angle(self) -> float | None:
         res = self.check_mini_map_arrow()
-        return len(res) == 1
+        return res[0]["angle"] if len(res) == 1 else None
 
     def check_mini_map_arrow(self) -> list[dict]:
         frame = self.frame
-        box = self.box_of_screen(0.0691, 0.1083, 0.0949, 0.1493, name="in_world")
         res, _ = self.find_rotated_template(
             Labels.mini_map_arrow,
-            box=box,
+            box=self.pos.screen.minimap.player_arrow.to_box(),
             frame=frame,
             threshold=0.75,
             template_angle=15.5,
@@ -552,12 +579,19 @@ class BaseNTETask(
             max_conf = 0
             max_box = None
             for feature_name in to_find:
-                feature = self.find_sift_feature(feature_name, box=box)
+                feature = self.find_one_scaled(
+                    feature_name,
+                    box=box,
+                    scale_range=(0.9, 1.0),
+                    scale_step=0.05,
+                    threshold=0.7,
+                    use_gray_scale=True,
+                )
                 if feature and feature.confidence > max_conf:
                     max_conf = feature.confidence
                     max_box = feature
             if max_box:
-                self.operate_click(box, after_sleep=1)
+                self.operate_click(max_box, after_sleep=1)
         self.click_traval_button()
 
         return teleport
@@ -718,8 +752,8 @@ class BaseNTETask(
         box=None,
         threshold=0.7,
         time_out=5,
-        horizontal_variance=0,
-        vertical_variance=0,
+        horizontal_variance=0.03,
+        vertical_variance=0.03,
     ):
         result = self.wait_until(
             lambda: self.find_one(
@@ -801,7 +835,11 @@ class BaseNTETask(
                 elif self.clock.now() - settle > 2:
                     break
             else:
-                raise WaitFailedException()
+                self.wait_until(
+                    self.is_in_team,
+                    post_action=lambda: self.send_key("esc", after_sleep=2),
+                    raise_if_not_found=True,
+                )
             self.set_check_monthly_card(next_day=True)
         elif log:
             self.log_warning_gated("monthly_card not found")
@@ -1018,7 +1056,7 @@ class BaseNTETask(
     def is_chinese(self) -> bool:
         """判断当前应用语言是否为中文"""
 
-        return "zh" in self.get_app_locale()
+        return "zh" in (self.get_app_locale() or "")
 
     def open_f1_domain(self):
         def action():
@@ -1163,9 +1201,17 @@ def interac_mask(image):
 
 
 def confirm_mask(image):
+    import cv2
+    import numpy as np
+
     mask = iu.create_color_mask(image, text_black_color, to_bgr=False)
     dilated_mask = iu.morphology_mask(mask, kernel_size=5, to_bgr=False)
-    return dilated_mask
+    pts = cv2.findNonZero(mask)
+    if pts is None:
+        return dilated_mask
+    hull = cv2.convexHull(pts)
+    inner = cv2.fillConvexPoly(np.zeros_like(mask), hull, 255)
+    return cv2.bitwise_and(dilated_mask, inner)
 
 
 def exit_mask(image):
