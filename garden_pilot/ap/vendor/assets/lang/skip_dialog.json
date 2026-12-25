@@ -1,0 +1,9 @@
+{
+    "skip_story_prompt": {
+        "zh_CN": {"pattern": "跳过.{0,6}剧情"},
+        "zh_TW": {"pattern": "跳過.{0,6}劇情"},
+        "en_US": {"pattern": "(?i)skip\\b.{0,24}\\b(?:story|scene|cutscene)\\b"},
+        "ja_JP": {"pattern": "(?:ストーリー|シナリオ|ムービー).{0,12}スキップ"},
+        "ko_KR": {"pattern": "(?:스토리|장면).{0,12}(?:건너뛰|스킵)"}
+    }
+}

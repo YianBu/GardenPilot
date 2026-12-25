@@ -37,7 +37,7 @@ from ...features import TemplateSet
 from ...games import get_game
 from ...paths import TEMPLATE_DIR
 from ...ui_common import append_log_line, frame_to_pixmap, repolish
-from ...ui_theme import ACCENT, BORDER, FAILED, SURFACE
+from ...ui_theme import ACCENT, BORDER, FAILED, SURFACE, set_themed_style
 from ...window import find_game_window
 from .. import gifts as gift_profiles
 
@@ -186,7 +186,7 @@ class GiftPriorityCard(QFrame):
     def _apply_style(self, selected: bool, blocked: bool) -> None:
         color = FAILED[0] if blocked else ACCENT if selected else BORDER
         width = 2 if selected or blocked else 1
-        self.setStyleSheet(
+        set_themed_style(self,
             "QFrame#giftCard {"
             f" background: {SURFACE};"
             f" border: {width}px solid {color};"

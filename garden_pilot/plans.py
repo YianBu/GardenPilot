@@ -7,11 +7,21 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from .modules.registry import REGISTRY
 from .paths import CONFIG_DIR
 from .tasks.registry import get_spec, group_task_keys, schedule_plan_name
 
 
 PLANS_PATH = CONFIG_DIR / "schedule_plans.json"
+
+
+def task_lane(task_key: str) -> str:
+    """Return the fixed plan row for one task key (``client`` / ``cloud``)."""
+    try:
+        game = get_spec(str(task_key or "")).game
+    except KeyError:
+        game = ""
+    return REGISTRY.plan_lane(game) if game else "client"
 
 
 def split_plan_lanes(task_keys) -> tuple[list[str], list[str]]:
@@ -23,24 +33,11 @@ def split_plan_lanes(task_keys) -> tuple[list[str], list[str]]:
     cloud: list[str] = []
     client: list[str] = []
     for key in group_task_keys(task_keys):
-        try:
-            game = get_spec(key).game
-        except KeyError:
-            game = ""
-        if game == "dna":
+        if task_lane(key) == "cloud":
             cloud.append(key)
         else:
             client.append(key)
     return group_task_keys(cloud), group_task_keys(client)
-
-
-def task_lane(task_key: str) -> str:
-    """Return the fixed plan row for one task key."""
-    try:
-        game = get_spec(str(task_key or "")).game
-    except KeyError:
-        game = ""
-    return "cloud" if game == "dna" else "client"
 
 
 def normalize_plan_keys(task_keys) -> list[str]:
@@ -262,8 +259,9 @@ def plan_from_windows_task(row) -> Plan:
 
 # --------------------------------------------------------------- 一次性计划
 ONE_OFF_PLANS_PATH = CONFIG_DIR / "one_off_plans.json"
-GAME_DAILY_MODULES = {"wuthering": "daily", "nte": "nte_routine", "dna": "dna_daily"}
-GAME_LABELS = {"wuthering": "鸣潮", "nte": "异环", "dna": "二重螺旋"}
+# 从模块注册表生成：新游戏模块只要声明 daily_entry() 就自动进入一次性计划。
+GAME_DAILY_MODULES = {module.key: module.daily_entry() for module in REGISTRY.modules if module.daily_entry()}
+GAME_LABELS = {module.key: module.profile.name for module in REGISTRY.modules}
 WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 

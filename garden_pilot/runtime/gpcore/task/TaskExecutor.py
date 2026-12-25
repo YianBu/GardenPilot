@@ -846,6 +846,7 @@ class TaskExecutor:
                 self._last_frame = self._frame
                 task.start_time = time.time()
                 task.running = True
+                task._fatal_error = None
                 self.current_task = task
                 if not is_trigger_task:
                     communicate.task.emit(task)
@@ -899,6 +900,7 @@ class TaskExecutor:
             except Exception as e:
                 if isinstance(e, CaptureException):
                     communicate.capture_error.emit()
+                task._fatal_error = e
                 name = task.name
                 task.running = False
                 task.disable()

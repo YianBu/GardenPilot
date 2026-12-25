@@ -12,10 +12,12 @@ from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color  # noqa
 from src.char.CharFactory import get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
-from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
+from src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_text_to_black, binarize_for_matching
 
 logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
+# 4.0 HUD 读不到当前登场角色编号时，按下切人键后等待多久再按跟踪索引认定已切换。
+UNKNOWN_ACTIVE_SWITCH_SETTLE = 0.5
 
 
 class NotInCombatException(Exception):
@@ -49,6 +51,11 @@ class BaseCombatTask(CombatCheck):
     owns_switch_healer_config = False
     """基础战斗任务类，封装了游戏"鸣潮"中角色自动化操作的通用逻辑。"""
     CD_OCR_REFERENCE_ASPECT_RATIO = 16 / 9
+    CD_OCR_SLOTS = (
+        ('resonance', 0.82, 0.86),
+        ('echo', 0.86, 0.91),
+        ('liberation', 0.91, 0.97),
+    )
     hot_key_verified = False  # 热键是否已验证
     freeze_durations = []  # 记录冻结/卡肉的持续时间
 
@@ -64,6 +71,7 @@ class BaseCombatTask(CombatCheck):
         self.char_texts = ['char_1_text', 'char_2_text', 'char_3_text']  # 角色文本标识符列表
         self.mouse_pos = None  # 当前鼠标位置
         self.combat_start = 0  # 战斗开始时间戳
+        self._known_current_index = -1  # 最近确认/推断的登场角色索引（4.0 无法从 HUD 读出时沿用）
         self._abyss_force_combat_until = 0
         self._abyss_combat_active = False
         self._abyss_timer_checked_at = 0
@@ -78,7 +86,25 @@ class BaseCombatTask(CombatCheck):
     def reset_combat_state(self, reason='combat reset'):
         self.reset_to_false(reason)
         self.chars = [None, None, None]
+        self._known_current_index = -1
         self.freeze_durations = []
+
+    def tracked_current_index(self, fallback=None):
+        """当前登场角色索引。
+
+        4.0 起队伍栏三个槽位都显示按键数字，``in_team()`` 无法从画面判断当前角色
+        （返回 -1）。这里沿用最近一次确认或推断的索引；按下数字键 K 后实际登场的
+        就是第 K 个角色，所以切人动作完成后索引始终可以自行纠正。
+        """
+        index = getattr(self, '_known_current_index', -1)
+        if isinstance(index, int) and 0 <= index < len(self.chars) and self.chars[index] is not None:
+            return index
+        if isinstance(fallback, int) and fallback >= 0:
+            return fallback
+        for char in self.chars:
+            if char is not None and getattr(char, 'is_current_char', False):
+                return char.index
+        return 0
 
     def add_freeze_duration(self, start, duration=-1.0, freeze_time=0.1):
         """添加冻结持续时间。用于精确计算技能冷却等。
@@ -164,18 +190,65 @@ class BaseCombatTask(CombatCheck):
         cds['liberation'] = 0
         cds['echo'] = 0
         cd_x = self._cd_ocr_relative_x
-        texts = self.ocr(cd_x(0.82), 0.86, cd_x(0.97), 0.93,
-                         frame_processor=isolate_white_text_to_black, match=cd_regex)
+        texts = self._cd_ocr_text(cd_x(0.82), 0.86, cd_x(0.97), 0.93)
+        resonance_boundary = self.width_of_screen(cd_x(0.86))
+        liberation_boundary = self.width_of_screen(cd_x(0.91))
+        crossed_slots = set()
         for text in texts:
+            left = text.x
+            right = left + max(0, getattr(text, 'width', 0))
+            if left < resonance_boundary < right or left < liberation_boundary < right:
+                for slot_name, slot_x1, slot_x2 in self.CD_OCR_SLOTS:
+                    if left < self.width_of_screen(cd_x(slot_x2)) and right > self.width_of_screen(cd_x(slot_x1)):
+                        crossed_slots.add(slot_name)
+                continue
             cd = convert_cd(text)
-            if text.x < self.width_of_screen(cd_x(0.86)):
+            if left < resonance_boundary:
                 cds['resonance'] = cd
-            elif text.x > self.width_of_screen(cd_x(0.91)):
+            elif left > liberation_boundary:
                 cds['liberation'] = cd
             else:
                 cds['echo'] = cd
+        slot_processor = (
+            isolate_dim_text_to_black
+            if getattr(self, '_cd_dim_text', False)
+            else isolate_white_text_to_black
+        )
+        for slot_name, slot_x1, slot_x2 in self.CD_OCR_SLOTS:
+            if slot_name not in crossed_slots:
+                continue
+            slot_texts = self.ocr(cd_x(slot_x1), 0.86, cd_x(slot_x2), 0.93,
+                                  frame_processor=slot_processor, match=cd_regex)
+            if slot_texts:
+                cds[slot_name] = convert_cd(slot_texts[0])
         self.scene.cd_refreshed = True
         self.log_debug(f'cd refreshed: {cds} {time.time() - cds["time"]}')
+
+    def _cd_ocr_text(self, x1, y1, x2, y2):
+        """读取 CD 数字: 先按近白阈值, 一个数字都没有时再按暗态阈值补读。
+
+        技能图标冷却时会被整体压暗, CD 数字从纯白降到约 137 灰度(半透明白);
+        近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用
+        而空按。命中暗态后记住状态, 稳态下每帧仍然只做一次 OCR。
+        """
+        dim = getattr(self, '_cd_dim_text', False)
+        if dim:
+            texts = self.ocr(x1, y1, x2, y2,
+                             frame_processor=isolate_dim_text_to_black, match=cd_regex)
+            if texts:
+                return texts
+            self._cd_dim_text = False
+            return self.ocr(x1, y1, x2, y2,
+                            frame_processor=isolate_white_text_to_black, match=cd_regex)
+        texts = self.ocr(x1, y1, x2, y2,
+                         frame_processor=isolate_white_text_to_black, match=cd_regex)
+        if texts:
+            return texts
+        dim_texts = self.ocr(x1, y1, x2, y2,
+                             frame_processor=isolate_dim_text_to_black, match=cd_regex)
+        if dim_texts:
+            self._cd_dim_text = True
+        return dim_texts
 
     def _cd_ocr_relative_x(self, x):
         """Translate a 16:9 HUD x-coordinate to the current screen width.
@@ -250,31 +323,36 @@ class BaseCombatTask(CombatCheck):
 
         不再依赖已被移除的 go_to_tower。改用 F2 图鉴搜索对应语言的目标名称后点"探测"，
         游戏会把地图定位到固定位置，从该位置寻找传送点回血，结果稳定可复现。
-        只点一次"探测"，等待地图打开后再操作，防止二次点击误触地图上的传送图标。
-        前提：调用前已回到大世界 (副本内死亡需先退本)。
+        每次打开图鉴只点一次"探测"，未确认地图打开时，从大世界重新打开图鉴再试一次。
         """
-        # 退本后可能仍在加载黑屏, 给足超时等待真正回到大世界 (原 go_to_tower 用 80s)
-        self.ensure_main(time_out=120)
-        # ① F2 图鉴 → 全部怪物 → 搜索对应语言的无冠者
-        gray_book = self.openF2Book("gray_book_all_monsters")
-        self.click_box(gray_book, after_sleep=1)
-        self.click(0.13, 0.14, after_sleep=0.5)  # 搜索图标
-        self.input_text(self.get_revive_search_boss_name())
-        self.sleep(0.3)
-        self.click(0.20, 0.14, after_sleep=0.3)  # 点搜索框确保焦点
-        self.send_key('enter', after_sleep=0.5)  # 回车确认搜索, 刷新结果列表
-        self.click(0.13, 0.24, after_sleep=0.5)  # 选中第一条结果
-        # ② 点"探测"打开地图并定位到目标 boss (只点一次, 避免地图打开后误触传送点)
-        self.click(0.89, 0.92, after_sleep=1)
-        # ③ 等待地图打开 (检测地图传送点), 若未打开则补点一次兜底
-        if not self.wait_until(lambda: self.find_best_match_in_box(
-                self.box_of_screen(0.1, 0.1, 0.9, 0.9),
-                ['map_way_point', 'map_way_point_big'], 0.6) is not None,
-                               time_out=4, raise_if_not_found=False):
-            logger.warning('revive_at_tower_and_heal: map not opened, retry探测')
+        for _ in range(2):
+            # The party HUD can remain visible inside a timed instance during revival.
+            self.ensure_main(time_out=120)
+            if not self.wait_until(lambda: self.in_world() and not self.find_one(
+                    'revive_confirm_hcenter_vcenter', threshold=0.8), time_out=20, raise_if_not_found=False):
+                logger.warning('Open world not detected after revival')
+                continue
+            gray_book = self.openF2Book("gray_book_all_monsters", select_tab=False)
+            # Both the HUD and the revive item dialog can match the guide tab (#1900).
+            if self.in_team_and_world() or self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
+                logger.warning('Party HUD or revive prompt still visible after opening the guide')
+                continue
+            self.click_box(gray_book, after_sleep=1.5)
+            self.click(0.13, 0.14, after_sleep=0.5)  # 搜索图标
+            self.input_text(self.get_revive_search_boss_name())
+            self.sleep(0.3)
+            self.click(0.20, 0.14, after_sleep=0.3)  # 点搜索框确保焦点
+            self.send_key('enter', after_sleep=0.5)
+            self.click(0.13, 0.24, after_sleep=0.5)  # 选中第一条结果
             self.click(0.89, 0.92, after_sleep=1)
-        # ④ 在已打开的地图上找最近传送点回血
-        self._travel_to_nearest_waypoint()
+            if self.wait_until(lambda: self.find_best_match_in_box(
+                    self.box_of_screen(0.1, 0.1, 0.9, 0.9),
+                    ['map_way_point', 'map_way_point_big'], 0.6) is not None,
+                    time_out=4, raise_if_not_found=False):
+                self._travel_to_nearest_waypoint()
+                return
+            logger.warning('No waypoint detected after opening the map from the guide')
+        raise RuntimeError(self.tr('Can not find a teleport to heal'))
 
     def teleport_to_heal(self):
         """按 M 开图, 就近找传送点回血 (供 FarmEchoTask 在 boss 点使用)。"""
@@ -290,11 +368,16 @@ class BaseCombatTask(CombatCheck):
         self.sleep(2)
         area = self.box_of_screen(0.1, 0.1, 0.9, 0.9)
         teleports = []
-        for name in ('map_way_point', 'map_way_point_big'):
-            for box in self.find_feature(name, box=area, threshold=0.6):
-                if all(abs(box.x - other.x) > 30 or abs(box.y - other.y) > 30
-                       for other in teleports):
-                    teleports.append(box)
+        for scan in range(3):
+            if scan:
+                self.sleep(1)
+            for name in ('map_way_point', 'map_way_point_big'):
+                for box in self.find_feature(name, box=area, threshold=0.6):
+                    if all(abs(box.x - other.x) > 30 or abs(box.y - other.y) > 30
+                           for other in teleports):
+                        teleports.append(box)
+            if teleports:
+                break
         if not teleports:
             raise RuntimeError(self.tr('Can not find a teleport to heal'))
         center_x, center_y = self.width / 2, self.height / 2
@@ -322,7 +405,7 @@ class BaseCombatTask(CombatCheck):
             exception_type (Exception, optional): 要抛出的异常类型。默认为 NotInCombatException。
         """
         exception_type = None
-        logger.error(message)
+        logger.info(message)
         if self.wait_feature('revive_confirm_hcenter_vcenter', threshold=0.8, time_out=2):
             self.log_info(self.tr('raise_not_in_combat char dead'))
             if self.reset_to_false(reason=message):
@@ -523,7 +606,7 @@ class BaseCombatTask(CombatCheck):
             self.sleep(0.02)
 
         if raise_if_not_found and not result:
-            raise Exception(self.tr('wait condition failed while walking'))
+            raise NotInCombatException(self.tr('wait condition failed while walking'))
         return result
 
     def available(self, name, check_color=True, check_cd=True):
@@ -568,6 +651,11 @@ class BaseCombatTask(CombatCheck):
             while self.in_combat():
                 logger.debug(f'combat_once loop {self.chars}')
                 self.get_current_char().perform()
+            revive_popup = 'revive_confirm_hcenter_vcenter'
+            if self.find_one(revive_popup, threshold=0.8) and not self.in_team()[0]:
+                self.next_frame()
+                if self.find_one(revive_popup, threshold=0.8) and not self.in_team()[0]:
+                    self.raise_not_in_combat('combat_once ended with revive popup')
         except CharDeadException as e:
             raise e
         except NotInCombatException as e:
@@ -830,40 +918,71 @@ class BaseCombatTask(CombatCheck):
         from src.char.ShoreKeeper import ShoreKeeper
         last_click = 0
         start = time.time()
+        unknown_key_time = 0
+        unknown_confirm_at = 0
+        used_tracking = False
         while True:
-            if not (isinstance(switch_to, ShoreKeeper) and has_intro):
+            in_team, current_index, _ = self.in_team()
+            index_known = current_index >= 0
+            tracked_index = current_index if index_known else self.tracked_current_index(fallback=current_char.index)
+            already_switched = in_team and index_known and current_index == switch_to.index
+            if not already_switched and not (isinstance(switch_to, ShoreKeeper) and has_intro):
                 self.check_combat()
             now = time.time()
-            _, current_index, _ = self.in_team()
-            if current_index == current_char.index:
+            if in_team and tracked_index == current_char.index and not unknown_key_time:
                 self.update_lib_portrait_icon()
-                refreshed_has_intro = has_intro or current_char.is_con_full()
-                if refreshed_has_intro != has_intro:
-                    has_intro = refreshed_has_intro
-                    switch_to = self._choose_switch_target(current_char, has_intro,
-                                                           target_low_con=target_low_con)
-                    if not switch_to or switch_to == current_char:
-                        logger.warning(
-                            f"{current_char} can't find next char to switch to after intro refresh, "
-                            f"performing too fast add a normal attack")
-                        current_char.continues_normal_attack(0.2)
-                        return
-                    logger.info(f'switch_next_char refreshed target after intro became available: {switch_to}')
+                if not has_intro and current_char.is_con_full():
+                    self.sleep(0.02)
+                    if current_char.is_con_full():
+                        has_intro = True
+                        switch_to = self._choose_switch_target(current_char, has_intro,
+                                                               target_low_con=target_low_con)
+                        if not switch_to or switch_to == current_char:
+                            logger.warning(
+                                f"{current_char} can't find next char to switch to after intro "
+                                f"refresh, performing too fast add a normal attack")
+                            current_char.continues_normal_attack(0.2)
+                            return
+                        logger.info(
+                            f'switch_next_char refreshed target after intro became available: '
+                            f'{switch_to}')
                 self._apply_intro_flags(current_char, switch_to, has_intro)
                 if has_intro:
                     current_char.f_break(check_f_on_switch=True)
-            if switch_to.wait_switch():
-                self.click()
-                self.sleep(0.1)
-                continue
-            if now - last_click > 0.1:
-                self.send_key(switch_to.index + 1)
-                self.sleep(0.001)
-                last_click = now
-                self.log_debug('switch not detected, send click')
-                self.click()
-                self.sleep(0.001)
-            in_team, current_index, size = self.in_team()
+            if not already_switched:
+                if switch_to.wait_switch():
+                    self.click()
+                    self.sleep(0.1)
+                    continue
+                if index_known:
+                    if now - last_click > 0.1:
+                        self.send_key(switch_to.index + 1)
+                        self.sleep(0.001)
+                        last_click = now
+                        self.log_debug('switch not detected, send click')
+                        self.click()
+                        self.sleep(0.001)
+                    in_team, current_index, _ = self.in_team()
+                else:
+                    # 4.0 三格都显示数字，in_team() 读不到当前编号（返回 -1）：按下切人键后
+                    # 短暂重按并确认，之后按“数字键 K 对应第 K 个角色”继续跟踪。
+                    if not unknown_key_time:
+                        self.send_key(switch_to.index + 1)
+                        self.sleep(0.001)
+                        self.click()
+                        self.sleep(0.001)
+                        unknown_key_time = now
+                        unknown_confirm_at = now + UNKNOWN_ACTIVE_SWITCH_SETTLE
+                        used_tracking = True
+                        logger.info(f'current char index unknown, sent switch key {switch_to.index + 1}')
+                    elif now - unknown_key_time >= 0.2 and now < unknown_confirm_at:
+                        self.send_key(switch_to.index + 1)
+                        self.sleep(0.001)
+                        self.click()
+                        self.sleep(0.001)
+                    if time.time() >= unknown_confirm_at:
+                        current_index = switch_to.index
+                        self._known_current_index = current_index
             if not in_team:
                 logger.info(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
                 # if self.debug:
@@ -881,6 +1000,10 @@ class BaseCombatTask(CombatCheck):
                         self.screenshot(f'switch_not_detected_{current_char}_to_{switch_to}')
                     self.raise_not_in_combat('failed switch chars')
             else:
+                self._known_current_index = switch_to.index
+                if used_tracking:
+                    # 跟踪切人期间协奏环颜色可能归属过错位猜想的角色，切入后重新识别属性。
+                    switch_to.ring_index = -1
                 self.in_liberation = False
                 if not has_intro:
                     current_char.f_break(check_f_on_switch=True)
@@ -980,7 +1103,12 @@ class BaseCombatTask(CombatCheck):
     def switch_healer(self):
         if self.switch_healer_enabled():
             current_char = self.get_current_char()
-            has_healer = any(char and char.is_healer for char in self.chars)
+            has_healer = any(
+                char and char.is_healer
+                and char.get_switch_priority(current_char=current_char, has_intro=False)
+                > SwitchPriority.NO
+                for char in self.chars
+            )
             if current_char and not current_char.is_healer and has_healer:
                 current_char.switch_other_char(allow_auto_combat=True)
 
@@ -1062,6 +1190,13 @@ class BaseCombatTask(CombatCheck):
         in_team, current_index, count = self.in_team()
         if not in_team:
             return
+        if current_index < 0:
+            # 4.0 三格都显示按键数字时无法从画面判断当前角色，沿用跟踪索引（首次默认 0 号位，
+            # 第一次切人按键后自动与真实登场角色对齐）。
+            current_index = self.tracked_current_index()
+        if current_index >= count:
+            current_index = 0
+        self._known_current_index = current_index
         previous_char_identity = self._char_identity(self.chars)
         # self.log_info('load chars')
         self.chars[0] = get_char_by_pos(self, self.get_box_by_name('box_char_1'), 0, safe_get(self.chars, 0))

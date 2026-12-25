@@ -18,7 +18,7 @@ NAME_BOX = (0.524, 0.148, 0.750, 0.222)
 COUNTER_BOX = (0.589, 0.763, 0.720, 0.813)
 FULL_FAVOR_BOX = (0.789, 0.188, 0.832, 0.252)
 SEND_BUTTON = (0.656, 0.787)
-COUNTER_RE = re.compile(r"(\d+)\s*/\s*3")
+COUNTER_RE = re.compile(r"(?<!\d)([0-3])\s*/\s*3(?!\d)")
 MAX_TOTAL_GIFTS = 10
 NAME_MATCH_THRESHOLD = 0.82
 GIFT_MATCH_THRESHOLD = 0.80
@@ -48,6 +48,17 @@ UNLIMIT_X_OFFSET = 0.10
 UNLIMIT_Y_OFFSET = 0.74
 UNLIMIT_WIDTH_REDUCTION = 0.45
 FULL_FAVOR_RE = re.compile(r"(?<!\d)10(?!\d)")
+# The pink chat badge sits at the lower-right of an avatar and must not be
+# mistaken for the pink selection ring.
+CHAT_BADGE_ANGLE_MIN = 0.2
+CHAT_BADGE_ANGLE_MAX = 1.8
+# After clicking an avatar the character panel needs a moment to refresh; the
+# old name would otherwise be matched and the configured character skipped.
+PANEL_WAIT_TIMEOUT = 3.0
+PANEL_POLL_INTERVAL = 0.25
+PANEL_CHANGE_THRESHOLD = 4.0
+CLICK_SETTLE = 0.35
+MAX_AVATAR_CLICK_ATTEMPTS = 2
 
 
 class NteGiftTask(NteDailyStep):
@@ -72,6 +83,8 @@ class NteGiftTask(NteDailyStep):
             if item.get("enabled") and item.get("selected_slots")
         }
         if not profiles:
+            self.result_state = "empty"
+            self.evidence = "无启用的赠礼档案"
             self.log_info("没有已启用且配置了礼物的赠礼档案，跳过羁遇赠礼")
             return True
         self.status("打开羁遇赠礼")
@@ -131,9 +144,14 @@ class NteGiftTask(NteDailyStep):
             self.log_warning(f"羁遇赠礼未完成：{names} 送礼失败")
             self.log_info(f"羁遇赠礼结束，共赠送 {self._sent} 次")
             return False
-        if remaining and self._sent < MAX_TOTAL_GIFTS:
+        if remaining:
+            # Configured characters are part of the daily routine: not finding
+            # one must fail the task instead of silently reporting success.
             names = "、".join(item["display_name"] for item in remaining.values())
             self.log_warning(f"未在角色列表中找到：{names}")
+            self.log_warning(f"羁遇赠礼未完成：已启用档案未匹配（{'、'.join(names)}）")
+            self.log_info(f"羁遇赠礼结束，共赠送 {self._sent} 次")
+            return False
         self.log_info(f"羁遇赠礼结束，共赠送 {self._sent} 次")
         return True
 
@@ -302,10 +320,14 @@ class NteGiftTask(NteDailyStep):
         if crop.size == 0:
             return False
         yy, xx = np.ogrid[: crop.shape[0], : crop.shape[1]]
-        distance = np.sqrt(
-            (xx + left - x) ** 2 + (yy + top - y) ** 2
-        )
+        dx = xx + left - x
+        dy = yy + top - y
+        distance = np.sqrt(dx**2 + dy**2)
         ring = (distance >= radius * 0.84) & (distance <= radius * 1.18)
+        # Exclude the lower-right chat badge area so a pink badge alone never
+        # marks an unselected avatar as selected (and skipped).
+        angle = np.arctan2(dy, dx)
+        ring &= ~((angle > CHAT_BADGE_ANGLE_MIN) & (angle < CHAT_BADGE_ANGLE_MAX))
         if not ring.any():
             return False
         blue = crop[:, :, 0].astype(np.int16)
@@ -406,14 +428,14 @@ class NteGiftTask(NteDailyStep):
         for box in self.texts(COUNTER_BOX):
             match = COUNTER_RE.search(box.name)
             if match:
-                return min(3, max(0, int(match.group(1))))
+                return int(match.group(1))
         return None
 
     def _wait_count_decrease(self, before: int, time_out: float = 4.0) -> int | None:
         deadline = time.time() + time_out
         while time.time() < deadline:
             remaining = self._read_remaining()
-            if remaining is not None and remaining < before:
+            if remaining == before - 1 and self._read_remaining() == remaining:
                 return remaining
             self.sleep(0.2)
         return None
@@ -529,25 +551,68 @@ class NteGiftTask(NteDailyStep):
             return
         profile = remaining.pop(profile_id)
         self.log_info(f"匹配角色：{profile['display_name']}")
-        if not self._give(profile):
+        if not self._give(profile_id, profile):
             self._failed_profiles.append(profile["display_name"])
+
+    def _name_signature(self, frame) -> np.ndarray | None:
+        if frame is None or frame.size == 0:
+            return None
+        crop = self._crop_ratio(frame, NAME_BOX)
+        if crop.size == 0:
+            return None
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, (96, 32), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+    @staticmethod
+    def _signature_diff(first, second) -> float:
+        if first is None or second is None or first.shape != second.shape:
+            return 255.0
+        return float(np.abs(first - second).mean())
+
+    def _wait_panel_change(self, before, timeout: float = PANEL_WAIT_TIMEOUT) -> bool:
+        """Wait until the character panel shows a name different from *before*."""
+        deadline = time.time() + timeout
+        while True:
+            self.next_frame()
+            after = self._name_signature(self.frame)
+            if self._signature_diff(before, after) >= PANEL_CHANGE_THRESHOLD:
+                return True
+            if time.time() >= deadline:
+                return False
+            self.sleep(PANEL_POLL_INTERVAL)
 
     def _visit_avatar(self, avatar: dict, remaining: dict) -> None:
         frame = self.frame if self.frame is not None else self.next_frame()
         height, width = frame.shape[:2]
-        self.click_ratio(avatar["x"] / width, avatar["y"] / height, after_sleep=1.0)
-        self.next_frame()
+        before = self._name_signature(frame)
+        x = avatar["x"] / width
+        y = avatar["y"] / height
+        changed = False
+        for _attempt in range(MAX_AVATAR_CLICK_ATTEMPTS):
+            self.click_ratio(x, y, after_sleep=CLICK_SETTLE)
+            changed = self._wait_panel_change(before)
+            if changed:
+                break
+        if not changed:
+            self.log_info("点击角色头像后人物面板没有刷新")
         profile_id = self._match_current_profile(remaining)
         if not profile_id:
+            if changed:
+                name = self._read_name()
+                if name:
+                    self.log_info(f"跳过角色：{name}")
             return
         profile = remaining.pop(profile_id)
         self.log_info(f"匹配角色：{profile['display_name']}")
-        if not self._give(profile):
+        if not self._give(profile_id, profile):
             # Stop the roster traversal instead of continuing to click
             # through unrelated characters after a failed gift.
             self._failed_profiles.append(profile["display_name"])
 
-    def _give(self, profile: dict) -> bool:
+    def _give(self, profile_id, profile: dict) -> bool:
+        from ...action_log import DailyActions
+
+        records = DailyActions("nte_gifts")
         self.next_frame()
         if any(
             FULL_FAVOR_RE.search(box.name.replace(" ", ""))
@@ -556,10 +621,17 @@ class NteGiftTask(NteDailyStep):
             self.log_info(f"{profile['display_name']} 好感度已满，跳过赠送")
             return True
         remaining = self._read_remaining()
-        if remaining is None:
+        if remaining is None or self._read_remaining() != remaining:
             self.log_warning(f"{profile['display_name']}：无法读取赠送次数")
             self.screenshot("gift_count_unreadable")
             return False
+        pending = records.pending(profile_id)
+        if pending:
+            if remaining != pending["before"] - 1:
+                self.failure_state = "uncertain"
+                self.log_warning(f"{profile['display_name']}：上次送礼待核验，未重复赠送")
+                return False
+            records.finish([profile_id], remaining)
         requested = min(3, max(1, int(profile.get("target_count", 3))))
         sent = 3 - remaining
         if sent >= requested:
@@ -574,12 +646,16 @@ class NteGiftTask(NteDailyStep):
             height, width = self.frame.shape[:2]
             x1, y1, x2, y2 = box
             self.click_ratio((x1 + x2) / 2 / width, (y1 + y2) / 2 / height, after_sleep=0.3)
+            self.check_stop()
+            records.begin({profile_id: before})
             self.click_ratio(*SEND_BUTTON, after_sleep=3.0)
             new_remaining = self._wait_count_decrease(before)
             if new_remaining is None:
+                self.failure_state = "uncertain"
                 self.log_warning(f"{profile['display_name']}：点击后剩余赠送次数未减少")
                 self.screenshot("gift_count_unchanged")
                 return False
+            records.finish([profile_id], new_remaining)
             remaining = new_remaining
             sent += 1
             self._sent += 1

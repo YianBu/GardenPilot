@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..ui_flow import StatusDot, StepRow, format_elapsed, repolish, status_tone
+from ..ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ..ui_theme import page_qss
 from .settings import (
     FARM_CULTIVATION,
@@ -41,6 +41,7 @@ from .settings import (
     FARM_SIMULATION,
     FARM_TACET,
     load_settings,
+    save_settings,
 )
 
 _CORE_STEPS = ("launch", "login", "monthly", "farm", "reward", "mail", "pass")
@@ -48,6 +49,7 @@ _EXTRA_STEPS = (
     ("garden", "检查每周乐园", "garden_check"),
     ("merge", "融合已弃置声骸", "merge_check"),
     ("fourc", "刷取 4C 声骸", "fourc_check"),
+    ("echo_box", "声骸箱子", "echo_box_check"),
 )
 _STEP_LABELS = {
     "launch": "游戏启动",
@@ -60,6 +62,7 @@ _STEP_LABELS = {
     "garden": "周常乐园",
     "merge": "声骸融合",
     "fourc": "4C 声骸",
+    "echo_box": "声骸箱子",
 }
 _STEP_DETAILS = {
     "launch": "正在启动游戏并等待登录…",
@@ -71,6 +74,7 @@ _STEP_DETAILS = {
     "garden": "检查并完成周常乐园",
     "merge": "清理超过 1000 个已弃置声骸",
     "fourc": "传送到 Boss 并刷取 4C 声骸",
+    "echo_box": "活跃度不足 100 时使用一个声骸箱子并领取奖励",
 }
 # 引擎日志（bridge.py 转译后的文案）到流程步骤的映射。
 _LOG_TRIGGERS = (
@@ -85,6 +89,18 @@ _LOG_TRIGGERS = (
     (("步骤：检查每周乐园",), "garden"),
     (("步骤：检查并融合声骸",), "merge"),
     (("start teleport to farm 4C echo",), "fourc"),
+    (
+        (
+            "步骤：检查日常活跃度",
+            "步骤：查找声骸箱子",
+            "步骤：打开背包并定位特殊分类",
+            "步骤：滚动背包分类栏",
+            "步骤：读取物品名称与数量",
+            "步骤：使用声骸箱子",
+            "步骤：使用声骸箱子后领取每日奖励",
+        ),
+        "echo_box",
+    ),
 )
 _LOG_DONE_MARKERS = ("每日任务已完成", "Daily Task Completed")
 _TIMESTAMP = re.compile(r"^\d{1,2}:\d{2}:\d{2}\s*")
@@ -129,7 +145,7 @@ class RunLogView(QPlainTextEdit):
         self.line_added.emit(text)
 
 
-class WwDailyPage(QWidget):
+class WwDailyPage(DailyFlowMixin, QWidget):
     """鸣潮（WW）· 每日任务完整流程页。"""
 
     run_requested = Signal()
@@ -341,11 +357,17 @@ class WwDailyPage(QWidget):
         self.garden_check = QCheckBox("检查每周乐园")
         self.merge_check = QCheckBox("已弃置声骸超过 1000 时融合")
         self.fourc_check = QCheckBox("传送并刷取 4C 声骸")
-        self.exit_check = QCheckBox("完成后退出游戏")
+        self.echo_box_check = QCheckBox("活跃度不足时使用声骸箱子")
+        self.echo_box_check.setToolTip(
+            "日常领取完成后若活跃度仍未满 100，从背包特殊分类使用一个声骸箱子获得声骸，"
+            "再领取日常奖励补足活跃度；默认关闭。"
+        )
+        self.exit_check = QCheckBox("完成后退出游戏并关闭启动器")
         extra_grid.addWidget(self.garden_check, 0, 0)
         extra_grid.addWidget(self.merge_check, 0, 1)
         extra_grid.addWidget(self.fourc_check, 1, 0)
-        extra_grid.addWidget(self.exit_check, 1, 1)
+        extra_grid.addWidget(self.echo_box_check, 1, 1)
+        extra_grid.addWidget(self.exit_check, 2, 0)
         editor_layout.addLayout(extra_grid)
         editor_layout.addStretch(1)
         self.editor.setVisible(False)
@@ -419,6 +441,7 @@ class WwDailyPage(QWidget):
         self.garden_check.setChecked(bool(settings.get("check_garden", True)))
         self.merge_check.setChecked(bool(settings.get("merge_echo", False)))
         self.fourc_check.setChecked(bool(settings.get("farm_4c", False)))
+        self.echo_box_check.setChecked(bool(settings.get("echo_box", False)))
         self.exit_check.setChecked(bool(settings.get("exit_after", False)))
 
         # 连接信号
@@ -432,6 +455,7 @@ class WwDailyPage(QWidget):
         self.garden_check.toggled.connect(self._on_config_changed)
         self.merge_check.toggled.connect(self._on_config_changed)
         self.fourc_check.toggled.connect(self._on_config_changed)
+        self.echo_box_check.toggled.connect(self._on_config_changed)
         self.exit_check.toggled.connect(self._on_config_changed)
         self.edit_button.clicked.connect(self._toggle_editor)
         self.status_label.text_changed.connect(self._on_status_changed)
@@ -485,6 +509,7 @@ class WwDailyPage(QWidget):
             self._refresh_config_summary()
 
     def _on_config_changed(self, *_args) -> None:
+        save_settings(self.settings())
         self._refresh_config_summary()
 
     def _farm_summary(self) -> str:
@@ -499,7 +524,11 @@ class WwDailyPage(QWidget):
 
     def _enabled_extra_keys(self) -> list[str]:
         keys: list[str] = []
+        from .settings import should_check_weekly_garden
+
         for key, _label, attr in _EXTRA_STEPS:
+            if key == "garden" and not should_check_weekly_garden():
+                continue
             box = getattr(self, attr, None)
             if box is not None and box.isChecked():
                 keys.append(key)
@@ -514,8 +543,10 @@ class WwDailyPage(QWidget):
             extras.append("融合已弃置声骸")
         if self.fourc_check.isChecked():
             extras.append("刷取 4C 声骸")
+        if self.echo_box_check.isChecked():
+            extras.append("使用声骸箱子补足日常")
         if self.exit_check.isChecked():
-            extras.append("完成后退出游戏")
+            extras.append("完成后退出游戏并关闭启动器")
         self.summary_extras.setText("　".join("✓ " + item for item in extras) if extras else "无附加任务")
         if not self._running:
             self._reset_flow_to_config()
@@ -531,6 +562,7 @@ class WwDailyPage(QWidget):
                 "check_garden": self.garden_check.isChecked(),
                 "merge_echo": self.merge_check.isChecked(),
                 "farm_4c": self.fourc_check.isChecked(),
+                "echo_box": self.echo_box_check.isChecked(),
                 "exit_after": self.exit_check.isChecked(),
             }
         )
@@ -572,43 +604,7 @@ class WwDailyPage(QWidget):
         else:
             self.flow_count.setText(f"共 {total} 步")
 
-    def _advance_to(self, key: str) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if key not in keys:
-            return
-        target = keys.index(key)
-        current = keys.index(self._current_step) if self._current_step in keys else -1
-        if target < current:
-            return
-        for index in range(target):
-            self._step_states[keys[index]] = "done"
-        self._step_states[key] = "running"
-        self._current_step = key
-        self._render_flow()
-
-    def _finish_steps(self, final_state: str) -> None:
-        if not self._flow_started or self._flow_finished:
-            return
-        keys = self._run_step_keys
-        if final_state == "done":
-            for key in keys:
-                self._step_states[key] = "done"
-        else:
-            current = self._current_step
-            if current not in keys:
-                pending = next(
-                    (key for key in keys if self._step_states.get(key, "pending") == "pending"),
-                    None,
-                )
-                if pending is not None:
-                    self._step_states[pending] = final_state
-            else:
-                self._step_states[current] = final_state
-        self._flow_finished = True
-        self._current_step = None
-        self._render_flow()
+    result_keys = {}
 
     def _on_log_line(self, line: str) -> None:
         message = _strip_timestamp(line)

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..hotkeys import HotkeySettings
-from ..ui_theme import FAILED, TEXT_MUTED
+from ..ui_theme import FAILED, TEXT_MUTED, set_themed_style
 from .hotkey_edit import HotkeyEdit
 
 
@@ -158,6 +158,6 @@ class HotkeyPanel(QWidget):
 
     def set_status(self, message: str, error: bool = False) -> None:
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(
+        set_themed_style(self.status_label,
             f"color: {FAILED[0]};" if error else f"color: {TEXT_MUTED};"
         )

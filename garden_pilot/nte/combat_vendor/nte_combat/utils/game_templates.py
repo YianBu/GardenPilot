@@ -183,3 +183,9 @@ WEEKLYBOSS_ITEM = GameTemplateSet(
     reference_height=1440,
     interpolation=cv2.INTER_AREA,
 )
+WORLDBOSS_ITEM = GameTemplateSet(
+    nte_asset("assets", "game", "worldboss_item"),
+    reference_scale=0.43,
+    reference_height=1440,
+    interpolation=cv2.INTER_AREA,
+)

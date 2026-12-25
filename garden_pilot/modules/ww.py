@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..games import WW
-from ..tasks.spec import TaskSpec
-from .base import RunContext
+from ..task_spec import TaskSpec
+from .base import BaseGameModule, RunContext
 
 
 DAILY_TASK = TaskSpec(
@@ -23,15 +25,23 @@ GARDEN_TASK = TaskSpec(
     description="自动完成周常乐园并领取每周积分奖励。",
     badge="周常",
     group="周常任务",
-    requires_ocr=False,
+    requires_ocr=True,
     requires_foreground=False,
     game="wuthering",
+    weekly=True,
+    weekly_day=0,
+    factory="garden_pilot.ww.runner:GardenRunner",
 )
 
 
-class WwModule:
+class WwModule(BaseGameModule):
     key = "wuthering"
     profile = WW
+    plan_lane = "client"
+    keeps_window_size = True
+    launchable_without_window = True
+    tray_enabled = True
+    selftest_path = "garden_pilot.ww.selftest"
 
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return (DAILY_TASK, GARDEN_TASK)
@@ -41,12 +51,17 @@ class WwModule:
             ("daily", "鸣潮每日", "鸣潮每日：自动完成登录、月卡、体力副本与日常领奖。"),
         )
 
-    def build_task(self, key: str, ctx: RunContext):
-        if key != "garden":
-            raise KeyError(f"unknown wuthering task: {key}")
-        from ..ww.runner import GardenRunner
+    def daily_entry(self) -> str:
+        return "daily"
 
-        return GardenRunner(
+    def hoists_daily_label(self) -> bool:
+        return True
+
+    def build_task(self, key: str, ctx: RunContext):
+        task_class = self.task_class(key)
+        if task_class is None:
+            raise KeyError(f"unknown wuthering task: {key}")
+        return task_class(
             ctx.templates,
             ctx.capture,
             ctx.input,
@@ -56,7 +71,115 @@ class WwModule:
             on_frame=ctx.on_frame,
         )
 
+    def launch_executor(self, window, keys):
+        from ..ww.runtime import WwLaunchExecutor
+
+        return WwLaunchExecutor(window, keys)
+
     def close_session(self, on_log) -> bool:
         from ..session import close_game_session
 
         return close_game_session("wuthering", on_log)
+
+    def start_daily(self, window) -> bool:
+        """托盘入口：切到鸣潮每日页并启动每日引擎。"""
+        window.show_main_window()
+        window._show_nav(self.profile.name)
+        page = window.game_pages.get(self.key)
+        if page is not None and hasattr(page, "show_tab"):
+            page.show_tab(0)
+        window.start_ww_daily()
+        return True
+
+    def sync_page_settings(self, window) -> None:
+        page = getattr(window, "ww_page", None)
+        daily = getattr(page, "daily", None)
+        if daily is None or not hasattr(daily, "settings"):
+            return
+        from ..ww import save_settings as save_daily_settings
+
+        save_daily_settings(daily.settings())
+
+    def diagnostics(self) -> list:
+        from ..diagnostics import CheckResult
+
+        configs = Path(__file__).resolve().parent.parent / "ww" / "engine" / "configs"
+        if (configs / "DailyTask.json").is_file():
+            return [CheckResult("鸣潮引擎配置", "ok", str(configs))]
+        return [CheckResult("鸣潮引擎配置", "warn", f"未找到 {configs / 'DailyTask.json'}")]
+
+    def load_templates(self, template_root, screen):
+        """鸣潮模板放在共享模板根目录，并对齐中心特征使用宽松搜索。"""
+        from pathlib import Path
+
+        from run_garden import HCENTER_FEATURES, VCENTER_FEATURES
+
+        from ..features import TemplateSet
+
+        return TemplateSet(
+            Path(template_root),
+            screen=screen,
+            hcenter=HCENTER_FEATURES,
+            vcenter=VCENTER_FEATURES,
+        )
+
+    def build_page(self, window):
+        from ..ww.ui import WwPage
+
+        page = WwPage()
+        page.daily.run_requested.connect(lambda: window.start_ww_daily())
+        page.daily.stop_requested.connect(window.stop_ww_engine)
+        page.weekly.run_requested.connect(window.start)
+        page.weekly.stop_requested.connect(window.stop)
+        page.weekly.snapshot_requested.connect(window.snapshot)
+        return page
+
+    def start_hotkey(self, window, page) -> None:
+        if page.current_index() == 0:
+            from ..ww.runtime import append_ww_engine_log
+
+            append_ww_engine_log(
+                window,
+                getattr(page.daily, "log_view", None),
+                "快捷键：启动鸣潮每日流程",
+            )
+            window.start_ww_daily()
+        else:
+            window._hotkey_start_board(window.boards.get(self.key))
+
+    def engine_executor(self, window, keys):
+        """鸣潮每日引擎步骤：读取并保存每日页设置，返回 WwEngineExecutor。"""
+        from ..ui_common import is_admin
+        from ..window import find_game_window
+        from ..ww import save_settings as save_daily_settings
+        from ..ww.runtime import WwEngineExecutor
+
+        mode = "character" if list(keys) == ["character"] else "daily"
+        page = getattr(window, "ww_page", None)
+        daily = getattr(page, "daily", None)
+        settings = {}
+        if daily is not None and hasattr(daily, "settings"):
+            try:
+                settings = daily.settings()
+            except Exception:  # noqa: BLE001 - fall back to engine defaults
+                settings = {}
+        if mode == "daily":
+            try:
+                save_daily_settings(settings)
+            except Exception:  # noqa: BLE001 - saving settings must not block runs
+                pass
+        launching = find_game_window(self.profile) is None
+        return WwEngineExecutor(
+            window,
+            mode,
+            settings,
+            daily_page=daily,
+            launching=launching,
+            admin=is_admin(),
+        )
+
+    def bundle_dirs(self) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (f"ww/engine/{folder}", f"garden_pilot/ww/engine/{folder}")
+            for folder in ("assets", "configs", "i18n")
+        )

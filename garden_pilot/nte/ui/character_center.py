@@ -43,6 +43,7 @@ from garden_pilot.window import find_game_window
 
 from ...ui_common import frame_to_pixmap
 from ...ui_theme import (
+    set_themed_style,
     ACCENT,
     BORDER,
     FAILED,
@@ -165,7 +166,7 @@ class NteFeatureCard(QFrame):
         self.feature_id = feature_id
         self.setObjectName("featureCard")
         self.setFixedSize(104, 104)
-        self.setStyleSheet(
+        set_themed_style(self,
             f"QFrame#featureCard {{ background: {SURFACE}; border: 1px solid {BORDER};"
             " border-radius: 10px; }"
             f"QFrame#featureCard:hover {{ border-color: {ACCENT}; background: {SURFACE_ALT}; }}"
@@ -177,7 +178,7 @@ class NteFeatureCard(QFrame):
         self.delete_button = QPushButton("×", self)
         self.delete_button.setFixedSize(22, 22)
         self.delete_button.setToolTip("删除这张特征图")
-        self.delete_button.setStyleSheet(
+        set_themed_style(self.delete_button,
             f"QPushButton {{ background: {FAILED[1]}; color: {FAILED[0]}; border: 1px solid {FAILED[2]};"
             " border-radius: 11px; padding: 0; font-weight: 700; }"
             "QPushButton:hover { background: #FECACA; }"
@@ -451,7 +452,7 @@ class NteCharManagerPage(QWidget):
         title_row = QHBoxLayout()
         self.title_label = QLabel("请在左侧选择一个角色以管理特征和出招表")
         self.title_label.setObjectName("sectionTitle")
-        self.title_label.setStyleSheet(f"font-size: 19px; font-weight: 700; color: {TEXT};")
+        set_themed_style(self.title_label, f"font-size: 19px; font-weight: 700; color: {TEXT};")
         self.title_label.setWordWrap(True)
         title_row.addWidget(self.title_label, 1)
         self.rename_button = QPushButton("重命名")
@@ -947,7 +948,7 @@ class NteTeamSlotCard(QFrame):
         header.addStretch(1)
         self.relink_button = QPushButton("不是该角色?")
         self.relink_button.setObjectName("ghost")
-        self.relink_button.setStyleSheet("QPushButton { padding: 2px 6px; font-size: 11px; }")
+        set_themed_style(self.relink_button, "QPushButton { padding: 2px 6px; font-size: 11px; }")
         self.relink_button.clicked.connect(lambda: self.page._relink_slot(self))
         self.relink_button.hide()
         header.addWidget(self.relink_button)
@@ -957,7 +958,7 @@ class NteTeamSlotCard(QFrame):
         self.image_label = QLabel()
         self.image_label.setFixedSize(82, 82)
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setStyleSheet(
+        set_themed_style(self.image_label,
             f"QLabel {{ background: {SURFACE_ALT}; border: 1px solid {BORDER}; border-radius: 10px;"
             " color: #8A8474; font-size: 11px; }"
         )
@@ -1203,14 +1204,14 @@ class NteTeamManagerPage(QWidget):
         self.new_preset_button = QPushButton("+ 新增")
         self.new_preset_button.setToolTip("新建队伍方案")
         self.new_preset_button.setFixedHeight(28)
-        self.new_preset_button.setStyleSheet(
+        set_themed_style(self.new_preset_button,
             f"QPushButton {{ padding: 2px 10px; font-weight: 600; color: {TEXT}; }}"
         )
         self.new_preset_button.clicked.connect(self._create_preset)
         list_header.addWidget(self.new_preset_button)
         self.delete_preset_button = QPushButton("删除")
         self.delete_preset_button.setFixedHeight(28)
-        self.delete_preset_button.setStyleSheet(
+        set_themed_style(self.delete_preset_button,
             f"QPushButton {{ padding: 2px 10px; color: {TEXT_SECONDARY}; }}"
         )
         self.delete_preset_button.clicked.connect(self._delete_preset)
@@ -1862,7 +1863,7 @@ class NteCharacterCenterPanel(QWidget):
         self.stack = QTabWidget()
         self.stack.setDocumentMode(True)
         self.stack.tabBar().hide()
-        self.stack.setStyleSheet("QTabWidget::pane { border: none; background: transparent; }")
+        set_themed_style(self.stack, "QTabWidget::pane { border: none; background: transparent; }")
         self.char_page = NteCharManagerPage(self.manager, self._feedback)
         self.team_page = NteTeamManagerPage(self.manager, self._feedback)
         self.char_page.changed.connect(lambda: self.team_page.refresh(refresh_options=True))

@@ -158,22 +158,41 @@ class Hiyuki(BaseChar):
         return bool(self.task.wait_until(self.has_long_action2, post_action=self.click, time_out=time_out))
 
     def hold_liberation(self):
-        if not self.task.use_liberation:
+        if not self.task.use_liberation or not self.task.in_team()[0]:
             return False
-        last_click = 0
-        self.logger.debug('hold_liberation start')
+        key = self.get_liberation_key()
         start = time.time()
-        while self.task.in_team()[0] and (self.liberation_available() or self.task.get_cd('liberation') <= self.HOLD_LIB_CD_WAIT) and time.time() - start < self.HOLD_LIB_TIME_OUT:
-            if time.time() - start > last_click:
-                self.task.send_key_down(self.get_liberation_key())
-                last_click += 0.2
-            self.sleep(0.05)
+        next_press = start
+        pressed = False
+        try:
+            while time.time() - start < self.HOLD_LIB_TIME_OUT and self.task.in_team()[0]:
+                if not self.liberation_available() and self.task.get_cd('liberation') > self.HOLD_LIB_CD_WAIT:
+                    break
+                if time.time() >= next_press:
+                    pressed = True
+                    self.task.send_key_down(key)
+                    next_press = time.time() + 0.2
+                self.sleep(0.05)
+        finally:
+            if pressed:
+                self.task.send_key_up(key)
+
+        # 长按结束时技能可能尚未进入演出，不能把按过 R 当成释放成功。
+        if not pressed or (self.task.in_team()[0] and not self.task.wait_until(
+                lambda: not self.task.in_team()[0], time_out=0.4)):
+            return False
+        animation = time.time()
         self.task.in_liberation = True
-        self.task.send_key_up(self.get_liberation_key())
-        self.task.wait_until(lambda: self.task.in_team()[0], time_out=3)
-        self.task.in_liberation = False
-        self.add_freeze_duration(start, time.time() - start)
-        self.logger.info(f'hold_liberation end {time.time() - start}')
+        try:
+            # 二段演出可能超过 3 秒。队伍栏稳定恢复前不切人，也不因锁定图标消失判定脱战。
+            if not self.task.wait_until(lambda: self.task.in_team()[0], time_out=7, settle_time=0.1):
+                self.task.raise_not_in_combat('绯雪解放后队伍栏未恢复，重新核对战斗')
+        finally:
+            self.task.in_liberation = False
+        self.add_freeze_duration(animation, time.time() - animation)
+        self.record_liberation_use()
+        self._liberation_available = False
+        self.logger.info(f'绯雪解放结束，演出 {time.time() - animation:.2f} 秒')
         return True
 
     def get_switch_priority(self, current_char=None, has_intro=False, target_low_con=False):

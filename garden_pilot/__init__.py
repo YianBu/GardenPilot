@@ -5,7 +5,19 @@ the game UI. Third-party licensed material is documented in
 assets/THIRD_PARTY_LICENSE.txt.
 """
 
-from .features import TemplateSet
-from .ww.runner import GardenRunner
+from __future__ import annotations
 
 __all__ = ["TemplateSet", "GardenRunner"]
+
+
+def __getattr__(name: str):
+    """延迟导入公开对象：只导入子模块（如 build_manifest、modules）时不加载 cv2 与引擎。"""
+    if name == "TemplateSet":
+        from .features import TemplateSet
+
+        return TemplateSet
+    if name == "GardenRunner":
+        from .ww.runner import GardenRunner
+
+        return GardenRunner
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

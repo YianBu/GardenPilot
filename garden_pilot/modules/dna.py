@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..games import DNA
-from ..tasks.spec import TaskSpec
-from .base import RunContext
+from ..task_spec import TaskSpec
+from .base import BaseGameModule, RunContext
 
 
 DNA_TASKS: tuple[TaskSpec, ...] = (
@@ -20,6 +22,7 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
         requires_ocr=False,
         requires_foreground=False,
         game="dna",
+        factory="garden_pilot.dna.tasks:DnaDailyTask",
     ),
     TaskSpec(
         key="dna_mijin",
@@ -30,16 +33,21 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
         requires_ocr=False,
         requires_foreground=False,
         game="dna",
+        weekly=True,
+        weekly_day=0,
+        factory="garden_pilot.dna.tasks:DnaMijinTask",
     ),
 )
 
 
-class DnaModule:
+class DnaModule(BaseGameModule):
     key = "dna"
     profile = DNA
+    plan_lane = "cloud"
     # The cloud client lives in a Playwright-controlled Edge window, so the
     # generic window lookup must not expect a game process.
     owns_game_session = True
+    selftest_path = "garden_pilot.dna.selftest"
 
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return DNA_TASKS
@@ -49,13 +57,11 @@ class DnaModule:
             ("dna_daily", "二重螺旋每日", "二重螺旋每日：自动完成夜航手册 3 轮与每日领奖。"),
         )
 
-    def build_task(self, key: str, ctx: RunContext):
-        from ..dna.tasks import DnaDailyTask, DnaMijinTask
+    def daily_entry(self) -> str:
+        return "dna_daily"
 
-        task_class = {
-            "dna_daily": DnaDailyTask,
-            "dna_mijin": DnaMijinTask,
-        }.get(key)
+    def build_task(self, key: str, ctx: RunContext):
+        task_class = self.task_class(key)
         if task_class is None:
             raise KeyError(f"unknown dna task: {key}")
         return task_class(
@@ -70,3 +76,58 @@ class DnaModule:
 
     def close_session(self, on_log) -> bool:
         return True
+
+    def close_after_run(self, on_log) -> bool:
+        """运行成功后的「完成后退出」：关闭云游戏客户端进程。"""
+        from ..session import close_game_session
+
+        return close_game_session(self.key, on_log)
+
+    def diagnostics(self) -> list:
+        from ..diagnostics import CheckResult
+
+        entry = Path(__file__).resolve().parent.parent / "dna" / "engine_main.py"
+        if entry.is_file():
+            return [CheckResult("二重螺旋引擎", "ok", str(entry))]
+        return [CheckResult("二重螺旋引擎", "warn", f"未找到 {entry}")]
+
+    def prepare_run(self, keys: list[str], *, auto: bool = False) -> None:
+        """云游戏子进程在自动计划 / 后台计划运行时结束后自动关闭。"""
+        from ..dna.tasks import set_close_on_finish
+
+        set_close_on_finish(bool(auto))
+
+    def build_page(self, window):
+        from ..dna.ui import DnaPage
+
+        page = DnaPage()
+        page.run_requested.connect(window.start)
+        page.stop_requested.connect(window.stop)
+        page.snapshot_requested.connect(window.snapshot)
+        return page
+
+    def board_for_keys(self, page, keys):
+        panels = getattr(page, "panels", None)
+        if not panels:
+            return self.primary_board(page)
+        return panels[1] if "dna_mijin" in keys else panels[0]
+
+    def start_hotkey(self, window, page) -> None:
+        window._hotkey_start_board(window._current_board())
+
+    def bundle_dirs(self) -> tuple[tuple[str, str], ...]:
+        return (("dna/assets", "garden_pilot/dna/assets"),)
+
+    def bundle_hidden_imports(self) -> tuple[str, ...]:
+        return (
+            "garden_pilot.dna.tasks",
+            "garden_pilot.dna.engine_main",
+            "garden_pilot.dna.engine_config",
+            "garden_pilot.dna.runtime",
+            "garden_pilot.dna.engine.mijin",
+            "garden_pilot.dna.engine.config_tasks",
+            "garden_pilot.dna.engine.daily",
+            "garden_pilot.dna.engine.hedge",
+            "garden_pilot.dna.engine.defence",
+            "garden_pilot.dna.engine.dungeon_flow",
+        )

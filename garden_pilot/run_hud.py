@@ -37,7 +37,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .tasks import NTE_DAILY_KEYS, schedule_plan_name
+from .ui_theme import current_theme
+from .modules.registry import REGISTRY
+from .tasks import get_spec, schedule_plan_name
 
 
 @dataclass
@@ -89,24 +91,35 @@ def hud_key_label(key: str) -> str:
 def hud_group_labels(kind: str, keys) -> list[tuple[str, frozenset[str]]]:
     """Visible (label, folded keys) rows for one plan group.
 
-    The NTE daily routine and its configured extras read as one task; every
-    other key keeps its own row so queued tasks stay visible.
+    模块声明的每日入口（例如异环每日「nte_routine」）与其子任务读作一项；
+    其余 key 各自保留一行，让排队中的任务始终可见。
     """
     ordered = [str(key) for key in keys if key]
     if not ordered:
         return []
     if kind == "engine":
-        return [("鸣潮每日", frozenset(ordered))]
-    if "nte_routine" in ordered:
-        folded = frozenset(key for key in ordered if key in NTE_DAILY_KEYS)
-        rows = [("异环每日", folded)]
-        rows.extend(
-            (hud_key_label(key), frozenset((key,)))
-            for key in ordered
-            if key not in NTE_DAILY_KEYS
-        )
-        return rows
-    return [(hud_key_label(key), frozenset((key,))) for key in ordered]
+        label = ""
+        try:
+            label = REGISTRY.get(get_spec(ordered[0]).game).daily_label()
+        except Exception:
+            label = ""
+        return [(label or "鸣潮每日", frozenset(ordered))]
+    rows: list[tuple[str, frozenset[str]]] = []
+    folded_keys: set[str] = set()
+    for module in REGISTRY.modules:
+        entry = module.daily_entry()
+        if not entry or entry not in ordered or not module.collapses_daily_labels():
+            continue
+        grouped = module.daily_group_keys()
+        folded = frozenset(key for key in ordered if key in grouped)
+        folded_keys.update(folded)
+        rows.append((module.daily_label(), folded))
+    rows.extend(
+        (hud_key_label(key), frozenset((key,)))
+        for key in ordered
+        if key not in folded_keys
+    )
+    return rows
 
 
 def hud_group_rows(
@@ -498,24 +511,17 @@ class RunHud(QWidget):
         self._tick.setInterval(1000)
         self._tick.timeout.connect(self._refresh_elapsed)
 
-        try:
-            hints = QGuiApplication.styleHints()
-            if hints is not None and hasattr(hints, "colorSchemeChanged"):
-                hints.colorSchemeChanged.connect(lambda *_: self._apply_palette())
-        except Exception:  # noqa: BLE001 - theme following is best effort
-            pass
         self._apply_palette()
 
     # ------------------------------------------------------------------ view
     def _apply_palette(self) -> dict:
-        dark = False
-        try:
-            hints = QGuiApplication.styleHints()
-            dark = bool(hints is not None and hints.colorScheme() == Qt.ColorScheme.Dark)
-        except Exception:  # noqa: BLE001
-            dark = False
-        key = "dark" if dark else "light"
-        palette = _DARK if dark else _LIGHT
+        theme = current_theme()
+        dark = theme.dark
+        key = theme.key
+        palette = dict(_DARK if dark else _LIGHT)
+        palette.update(card=theme.card, border=theme.line, text=theme.text,
+                       secondary=theme.muted, muted=theme.muted, divider=theme.line,
+                       run=theme.accent, pending_ring=theme.edge, glyph_mark=theme.card)
         if key != self._palette_key:
             self._palette_key = key
             self._palette = palette

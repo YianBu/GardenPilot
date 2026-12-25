@@ -38,7 +38,8 @@ class DailyClaimTask(BaseStaminaTask):
     def run(self):
         super().run()
         try:
-            self.do_run()
+            if not self.do_run():
+                raise RuntimeError("领取子项或返回大世界未确认")
         except TaskDisabledException:
             raise
         except Exception as e:
@@ -46,30 +47,24 @@ class DailyClaimTask(BaseStaminaTask):
             raise
 
     def do_run(self) -> bool:
-        results = []
+        self.claim_results = {}
         tasks = {
             self.CONF_CLAIM_MAIL: self.claim_mail,
             self.CONF_CLAIM_ACTIVITY: self.claim_activity_rewards,
             self.CONF_CLAIM_BATTLE_PASS: self.claim_battle_pass_rewards,
         }
-        try:
-            for key, task in tasks.items():
-                if not self.config.get(key, True):
-                    continue
-                self.ensure_main(check_exit=True)
-                try:
-                    results.append(task())
-                except (CannotFindException, WaitFailedException) as error:
-                    self.log_error(f"领取失败: {key}", error)
-                    results.append(False)
-        finally:
-            # Never leave the last opened panel on screen after claiming.
+        for key, task in tasks.items():
+            if not self.config.get(key, True):
+                continue
+            self.ensure_main(check_exit=True)
             try:
-                self._return_to_world()
-            except Exception:
-                pass
-
-        return all(result is not False for result in results)
+                self.claim_results[key] = task() is True
+            except (CannotFindException, WaitFailedException) as error:
+                self.log_error(f"领取失败: {key}", error)
+                self.claim_results[key] = False
+        # 停止或未知异常时不补按返回。
+        returned = self._return_to_world()
+        return returned and all(self.claim_results.values())
 
     def _return_to_world(self, attempts: int = 4) -> bool:
         for _ in range(attempts):

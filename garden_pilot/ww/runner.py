@@ -30,7 +30,8 @@ from .garden_logic import (
     choose_best_garden_match,
     garden_feature_names,
     is_garden_settlement_done,
-    is_weekly_garden_completed,
+    garden_progress,
+    POINTS_TOTAL,
 )
 
 LOGGER = logging.getLogger("gardenpilot.runner")
@@ -312,7 +313,7 @@ class GardenRunner:
             )
             if box is not None:
                 exists += 1
-        return exists in (1, 2)
+        return exists in (1, 2, 3)
 
     def in_team_relaxed(self) -> bool:
         if self.in_team():
@@ -340,8 +341,7 @@ class GardenRunner:
         return max(0.0, min(1.0, best))
 
     def book_visible(self) -> bool:
-        '''The guidebook icon scores ~0.69 in the current UI, so use the same
-        low threshold and tab-column region as wait_book.'''
+        """指南用独立的页签和标题核验。"""
         if self.frame is None or "box_gray_book" not in self.templates:
             return self.find_one("gray_book_quest") is not None
         meta = self.templates.meta("box_gray_book")
@@ -351,16 +351,21 @@ class GardenRunner:
             (meta.x + meta.width) / self.screen_width,
             (meta.y + meta.height) / self.screen_height,
         )
-        return (
-            self.matcher.find("gray_book_quest", self.frame, limit=1, threshold=0.3, region=region)
-            is not None
-        )
+        tab = self.matcher.find("gray_book_quest", self.frame, limit=1, threshold=0.52, region=region)
+        if tab is None:
+            return False
+        # 指南左栏图标独立于左上标题，避免启动页的浅色图案误放行。
+        titles = self.ocr_texts((0.0, 0.0, 0.45, 0.18), frame=self.frame) or []
+        return any("指南" in title or "索拉" in title for title in titles) or tab.confidence >= 0.80
 
     def detect_world(self) -> bool:
-        self.refresh()
-        if self.in_team_relaxed():
+        self.book_open = False
+        if not self.refresh() or self.capture.last_black_frame:
+            return False
+        if self.in_team():
             return True
-        return self.book_visible()
+        self.book_open = self.book_visible()
+        return self.book_open
 
     def ensure_main(self, time_out: float = 60.0) -> None:
         self.status("等待进入游戏大世界")
@@ -371,19 +376,16 @@ class GardenRunner:
         while time.time() < deadline:
             self.check_stop()
             if self.detect_world():
+                was_book = self.book_open
                 self.sleep(0.5)
-                return
+                if self.detect_world() and self.book_open == was_book:
+                    return
             now = time.time()
             if now >= probe_at:
                 self.log("未识别到队伍栏，按 F2 打开索拉指南确认界面")
                 self.input.send_key("f2")
                 self.sleep(1.5)
                 probe_at = time.time() + 6.0
-                if self.detect_world():
-                    self.log("索拉指南已打开，判定当前处于大世界")
-                    self.book_open = True
-                    self.sleep(0.5)
-                    return
                 continue
             if now - last_log > 5:
                 last_log = now
@@ -443,15 +445,18 @@ class GardenRunner:
 
     def is_weekly_completed(self, frame: np.ndarray | None = None) -> bool:
         if self.ocr is None:
-            self.log("未启用 OCR，跳过每周进度检查")
-            return False
-        texts = self.ocr_texts(GARDEN_PROGRESS_REGION, frame=frame)
-        if texts is None:
-            self.log("未启用 OCR，跳过每周进度检查")
-            return False
-        current = " ".join(texts)
-        self.log(f"乐园进度文本：{current!r}")
-        return is_weekly_garden_completed(texts)
+            return False  # 仅命令行显式关闭 OCR 时允许单局，不记周常完成。
+        for attempt in range(3):
+            if attempt:
+                self.sleep(0.5)
+            texts = self.ocr_texts(GARDEN_PROGRESS_REGION, frame=frame if not attempt else None)
+            self.log(f"乐园进度文本：{texts!r}")
+            progress = garden_progress(texts)
+            if progress is not None:
+                self.last_points = progress
+                return progress == POINTS_TOTAL
+        self.failure_state = "uncertain"
+        raise RuntimeError("乐园周积分读数待核验，已停止开局")
 
     def is_garden_done(self, texts: list[str]) -> bool:
         return is_garden_settlement_done(texts)
@@ -505,6 +510,8 @@ class GardenRunner:
         self.ensure_main()
         self.open_garden_weekly_page()
         if self.is_weekly_completed():
+            self.evidence = "周积分 6000/6000"
+            self.result_state = "already"
             self.status("本周已完成")
             self.log("周常乐园已达上限，无需执行")
             return
@@ -558,11 +565,20 @@ class GardenRunner:
                     if self.wait_feature("garden_start_game", time_out=5, settle_time=1):
                         self.input.back()
                         self.sleep(1)
-                    if self.wait_book("gray_book_quest", time_out=30):
+                    if self.ocr is not None and not self.wait_book("gray_book_quest", time_out=30):
+                        self.failure_state = "uncertain"
+                        raise RuntimeError("未返回乐园进度页，周积分待核验")
+                    if self.ocr is not None:
                         self.click_norm(*GARDEN_BACK_PAGE_CLICKS[0], after_sleep=2)
                         self.click_norm(*GARDEN_BACK_PAGE_CLICKS[1], after_sleep=1)
                     break
                 self.click_box(restart, after_sleep=1)
             self.sleep(0.2)
+        if not self.is_weekly_completed():
+            self.failure_state = "uncertain"
+            if self.ocr is None:
+                raise RuntimeError("未启用 OCR，本次单局结束，周进度待核验")
+            raise RuntimeError(f"本周乐园进度 {self.last_points}/6000，尚未完成")
+        self.evidence = "周积分 6000/6000"
         self.status("已完成")
         self.log("乐园任务结束")

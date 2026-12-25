@@ -80,7 +80,7 @@ def task_arguments(task_keys, exit_after: bool = False, wait_previous: bool = Fa
 
 
 def background_arguments() -> str:
-    """Arguments for the logon task: start hidden in the tray."""
+    """Arguments for an explicit tray launch, including legacy logon tasks."""
     _, leading, _ = launch_parts()
     return f"{leading} --background".strip()
 
@@ -103,14 +103,25 @@ def _start_boundary(hour: int, minute: int) -> str:
     return candidate.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def build_wake_task_xml(entries, executable: str, workdir: str) -> str:
+def build_wake_task_xml(
+    entries,
+    executable: str,
+    workdir: str,
+    wake_to_run: bool = True,
+    launch_args: str = "",
+) -> str:
     """Build the hidden wake-up task for the local plan dispatcher.
 
     The task only starts GardenPilot in the tray.  It deliberately carries no
     ``--tasks`` list: plan cards are read from config/schedule_plans.json every
     time, so editing a card never leaves a stale flow behind in Task Scheduler.
     ``entries`` are the daily "HH:MM" start times of the enabled plans.
+    ``WakeToRun`` lets Windows wake the PC from sleep/hibernate; a full
+    shutdown (S5) cannot be started by a wake timer.  ``launch_args`` carries
+    the script path when running from source (pythonw needs garden_app.py).
     """
+    wake_flag = "true" if wake_to_run else "false"
+    arguments = f"{launch_args} --background".strip()
     seen: set[str] = set()
     triggers: list[str] = []
     for time_text in entries:
@@ -159,14 +170,14 @@ def build_wake_task_xml(entries, executable: str, workdir: str) -> str:
     <Enabled>true</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
+    <WakeToRun>{wake_flag}</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>
       <Command>{escape(executable)}</Command>
-      <Arguments>--background</Arguments>
+      <Arguments>{escape(arguments)}</Arguments>
       <WorkingDirectory>{escape(workdir)}</WorkingDirectory>
     </Exec>
   </Actions>
@@ -260,17 +271,25 @@ class TaskScheduler:
                 continue
         return sorted(rows, key=lambda row: (row.time_text, row.name))
 
-    def sync_wake_task(self, entries, enabled: bool = True) -> bool:
+    def sync_wake_task(self, entries, enabled: bool = True, wake_to_run: bool = True) -> bool:
         """Create or remove the hidden wake-up task.
 
         Returns True when the task matches the requested trigger set.  Callers
         should keep legacy trigger tasks enabled when this returns False so a
         missing administrator token cannot silently stop all schedules.
+        ``wake_to_run`` enables WakeToRun so the task also wakes the PC from
+        sleep/hibernate.
         """
         if not enabled or not entries:
             return self.delete_wake_task()
-        executable, _, workdir = launch_parts()
-        template = build_wake_task_xml(entries, executable, workdir)
+        executable, leading, workdir = launch_parts()
+        template = build_wake_task_xml(
+            entries,
+            executable,
+            workdir,
+            wake_to_run=wake_to_run,
+            launch_args=leading,
+        )
         folder = self._ensure_folder()
         last_error = None
         # The wake task must start GardenPilot with the same privileges as the
@@ -437,18 +456,37 @@ class TaskScheduler:
                 pass
             raise SchedulerError(_friendly("关闭开机自启", exc)) from exc
 
+    def ensure_logon_task(self) -> None:
+        """已开启自启时，仅迁移本程序旧版生成的托盘登录任务。"""
+        folder = self._folder()
+        try:
+            task = folder.GetTask(AUTOSTART_TASK_NAME) if folder is not None else None
+        except Exception:
+            task = None
+        if task is not None:
+            actions = task.Definition.Actions
+            if actions.Count != 1 or not task.Enabled:
+                return
+            action = actions.Item(1)
+            executable, _, _ = launch_parts()
+            if (Path(action.Path) != Path(executable)
+                    or str(action.Arguments).strip() != background_arguments()):
+                return
+        self.create_logon_task()
+
     def create_logon_task(
         self,
         name: str = AUTOSTART_TASK_NAME,
         arguments: str | None = None,
     ) -> None:
-        executable, _, workdir = launch_parts()
-        arguments = arguments or background_arguments()
+        executable, leading, workdir = launch_parts()
+        if arguments is None:
+            arguments = leading
         template = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>GardenPilot</Author>
-    <Description>GardenPilot 登录后自动启动到托盘</Description>
+    <Description>GardenPilot 登录后自动显示主窗口</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>

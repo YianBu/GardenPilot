@@ -172,6 +172,10 @@ class BrowserCaptureMethod(BaseCaptureMethod):
         self.keep_browser_on_close = False
         self._cdp_browser = None
         self._close_lock = threading.Lock()
+        # start_browser() 会被 MainThread(check_device_error)、RefreshAdb 的 do_refresh
+        # 并发调用：不加锁会同时 launch/Popen 两次 Edge、互相 close 掉对方的 CDP 页面，
+        # 最后挂到一个正在退出的旧窗口上导致 WGC 一直拿不到帧。
+        self._start_lock = threading.Lock()
         self._webrtc = None
         self._tap_offset = (0.0, 0.0)
         self._next_tap_check = 0.0
@@ -218,6 +222,13 @@ class BrowserCaptureMethod(BaseCaptureMethod):
             self.page = None
             self._cdp_browser = None
             self.hwnd = 0
+            # Wait for a failed detached Edge to actually release the CDP port,
+            # otherwise the retry attaches to the dying instance and its window
+            # handle goes stale (WGC then never receives frames).
+            for _ in range(20):
+                if not await asyncio.to_thread(self._cdp_endpoint_ready, self.cdp_port):
+                    break
+                await asyncio.sleep(0.25)
             raise
 
     @staticmethod
@@ -637,12 +648,13 @@ class BrowserCaptureMethod(BaseCaptureMethod):
     def start_browser(self):
         if not windows_graphics_available():
             raise CaptureException("Windows Graphics Capture is not supported on this system.")
-        if self.page is not None and not self.page.is_closed():
-            if self.wgc_capture is not None and self.hwnd > 0:
+        with self._start_lock:
+            if self.page is not None and not self.page.is_closed():
+                if self.wgc_capture is not None and self.hwnd > 0:
+                    return
+                self.run_in_loop(self._reattach_window_async())
                 return
-            self.run_in_loop(self._reattach_window_async())
-            return
-        self.run_in_loop(self._start_browser_async())
+            self.run_in_loop(self._start_browser_async())
 
     async def _reattach_window_async(self):
         """Re-attach WGC after the page stayed open but the window handle was lost."""

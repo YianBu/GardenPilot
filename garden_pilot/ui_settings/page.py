@@ -1,4 +1,4 @@
-"""全局设置页：快捷键 / 后台与启动 / 通知 / 运行维护 四个分段。"""
+"""全局设置页：快捷键 / 后台与启动 / 通知 / 运行维护 / 主题。"""
 
 from __future__ import annotations
 
@@ -21,12 +21,15 @@ from .background_panel import BackgroundPanel
 from .hotkey_panel import HotkeyPanel
 from .maintenance_panel import MaintenancePanel
 from .notification_panel import NotificationPanel
+from .theme_panel import ThemePanel
 
-TAB_LABELS = ("快捷键", "后台与启动", "通知", "运行维护")
+TAB_LABELS = ("快捷键", "后台与启动", "通知", "运行维护", "主题")
 
 
 class SettingsPage(QWidget):
-    """Global settings split into four functional segments."""
+    """Global settings grouped by function."""
+
+    theme_requested = Signal(str)
 
     apply_requested = Signal(object)
     recording_changed = Signal(bool)
@@ -82,7 +85,9 @@ class SettingsPage(QWidget):
         self.background_panel = background
         self.notification_panel = notification
         self.maintenance_panel = maintenance
-        self.panels = [hotkeys, background, notification, maintenance]
+        self.theme_panel = ThemePanel(app_settings.theme)
+        self.theme_panel.requested.connect(self.theme_requested.emit)
+        self.panels = [hotkeys, background, notification, maintenance, self.theme_panel]
 
         self.stack = QStackedWidget()
         for panel in self.panels:
@@ -124,6 +129,7 @@ class SettingsPage(QWidget):
         self.close_action_combo = background.close_action_combo
         self.autostart_check = background.autostart_check
         self.background_schedule_check = background.background_schedule_check
+        self.wake_for_plans_check = background.wake_for_plans_check
         self.catch_up_spin = background.catch_up_spin
         self.reset_hour_spin = background.reset_hour_spin
         self.background_save_button = background.save_button

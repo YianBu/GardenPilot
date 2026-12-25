@@ -1,0 +1,140 @@
+"""运行编排 · 计划编译：把有序任务 key 编译为可执行的步骤分组。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from ..modules import REGISTRY
+from ..tasks import get_spec, group_by_game, group_task_keys
+
+ENGINE_STEP = "engine"
+WORKER_STEP = "worker"
+
+# 单个可执行步骤：(step kind, task keys)。kind 与 HUD / 报告的步骤类型保持一致。
+Step = tuple[str, list[str]]
+
+
+def plan_target_game(kind: str, keys: list[str]) -> str:
+    """Return the game key a compiled step belongs to."""
+    try:
+        return get_spec(keys[0]).game
+    except Exception:
+        return ""
+
+
+def worker_execution_order(keys) -> list[str]:
+    """Worker execution order, matching the game grouping inside Worker.run()."""
+    ordered: list[str] = []
+    for _game_key, group in group_by_game(list(keys or [])):
+        ordered.extend(group)
+    return ordered
+
+
+def report_keys(keys, original=(), board=None):
+    """只为报告与页面保留每日入口，不向执行器补回未勾选的主任务。"""
+    keys = list(keys)
+    if keys:
+        module = REGISTRY.get(get_spec(keys[0]).game)
+        entry = module.daily_entry()
+        if (module.daily_alias and entry not in keys and
+                (entry in original or entry == getattr(board, "daily_entry_key", None))):
+            keys.insert(0, entry)
+    return keys
+
+
+def current_actions(keys, started_at, now=None):
+    """切换客户端可能耗时很长，实际启动前丢弃上周的周常和已过期的待办。"""
+    from ..weekly import week_key, weekly_weekday
+
+    now = now or datetime.now()
+    week = week_key(datetime.fromisoformat(started_at)) if started_at else week_key(now)
+    return [
+        key for key in keys
+        if (weekly_weekday(key) is None or week == week_key(now))
+        and REGISTRY.get(get_spec(key).game).allows_scheduled(key, now)
+    ]
+
+
+def pending_group(keys=None):
+    """计划队尾只取本计划各模块的待办。空闲轮询可恢复重启前的待办。"""
+    allowed = {get_spec(key).game for key in keys} if keys is not None else None
+    for module in REGISTRY.modules:
+        if allowed is not None and module.key not in allowed:
+            continue
+        key = module.pending_task()
+        if key:
+            return [(WORKER_STEP, [key])]
+    return []
+
+
+def continues_same_game(keys, groups) -> bool:
+    return bool(keys and groups and get_spec(keys[0]).game == plan_target_game(*groups[0]))
+
+
+def has_following_client(keys, groups) -> bool:
+    current = get_spec(keys[0]).game
+    return any(
+        game != current and REGISTRY.get(game).plan_lane == "client"
+        for kind, group in groups if (game := plan_target_game(kind, group))
+    )
+
+
+def build_plan_groups(keys: list[str], *, nte_extras: list[str] | None = None) -> list[Step]:
+    """Turn the ordered schedule keys into executable plan groups.
+
+    - 模块每日入口（``daily_entry()``）单独成组：引擎类每日（如鸣潮每日）编译为
+      ``engine`` 步骤；普通每日入口按模块的 ``daily_expansion()`` 附带展开子任务。
+    - 其余同游戏卡片合并进上一个 ``worker`` 步骤，保持计划卡片顺序。
+    - ``nte_extras`` 仅供测试显式指定异环每日附加任务，否则读取 config/nte.json。
+    """
+    plans: list[Step] = []
+    ordered = list(group_task_keys(keys))
+    # 兼容旧计划同时含每日入口和同一主任务的独立卡片。
+    pending = set(ordered)
+    seen: set[str] = set()
+    for key in ordered:
+        if not key or key in seen:
+            continue
+        try:
+            spec = get_spec(key)
+            module = REGISTRY.get(spec.game)
+        except KeyError:
+            spec = None
+            module = None
+        if module is not None and module.daily_alias == key and module.daily_entry() in pending:
+            continue
+        if module is not None and module.daily_entry() == key:
+            if spec.kind == "engine":
+                plans.append((ENGINE_STEP, [key]))
+                seen.add(key)
+                continue
+            actions = module.daily_actions()
+            if nte_extras is not None and not module.daily_alias:
+                actions = [key, *nte_extras]
+            group = []
+            for action in actions:
+                if not action or action in seen:
+                    continue
+                try:
+                    if get_spec(action).game != module.key:
+                        continue
+                except KeyError:
+                    continue
+                group.append(action)
+                seen.add(action)
+            seen.add(key)
+            if group:
+                plans.append((WORKER_STEP, group))
+            continue
+        game = get_spec(key).game
+        previous = plans[-1] if plans else None
+        if (
+            previous is not None
+            and previous[0] == WORKER_STEP
+            and get_spec(previous[1][0]).game == game
+        ):
+            previous[1].append(key)
+        else:
+            plans.append((WORKER_STEP, [key]))
+        seen.add(key)
+    return plans

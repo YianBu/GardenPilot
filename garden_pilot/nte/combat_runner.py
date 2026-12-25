@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
-from ..window import ensure_game_window_size
+from ..window import ensure_game_window_size, watch_game_window_size
 from .assets import ensure_nte_home, nte_home
 
 VENDOR_ROOT = Path(__file__).resolve().parent / "combat_vendor"
@@ -290,6 +290,8 @@ def _task_entry(task_class) -> list[str]:
 
 def _task_error(task) -> str:
     """Return the error text gpcore recorded for a finished task, if any."""
+    if getattr(task, "_fatal_error", None):
+        return str(task._fatal_error)
     info = getattr(task, "info", None)
     if not info:
         return ""
@@ -377,6 +379,20 @@ def ensure_nte_window_before_run(on_log: Callable[[str], None]) -> None:
         pass
 
 
+def start_nte_window_watch(on_log: Callable[[str], None]) -> threading.Event:
+    """运行期间持续把异环窗口拉回 1920x1080：游戏登录/读图/切场景后会自己改回 2K。"""
+    stop = threading.Event()
+
+    def _watch() -> None:
+        try:
+            watch_game_window_size("nte", on_log, stop)
+        except Exception:
+            pass
+
+    threading.Thread(target=_watch, name="nte-window-watch", daemon=True).start()
+    return stop
+
+
 def _run_headless_task(
     label: str,
     task_class,
@@ -386,6 +402,7 @@ def _run_headless_task(
     stop_requested: Callable[[], bool],
     max_seconds: float = 0,
     result_out: dict | None = None,
+    idle_timeout: float = 600.0,
 ) -> bool:
     """Create a headless gpcore app, configure one vendor task, and run it."""
     config["locale"] = "zh_CN"
@@ -402,8 +419,10 @@ def _run_headless_task(
         original_on_log(message)
 
     on_log = _activity_log
+    window_watch_stop = None
     try:
         ensure_nte_window_before_run(on_log)
+        window_watch_stop = start_nte_window_watch(original_on_log)
         app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
         try:
@@ -500,8 +519,8 @@ def _run_headless_task(
                             "10 秒后重试"
                         )
                         next_resolution_retry = time.time() + 10.0
-                if time.time() - last_activity[0] > 600.0:
-                    on_log(f"{label} 已 10 分钟没有进度，自动结束当前任务")
+                if idle_timeout > 0 and time.time() - last_activity[0] > idle_timeout:
+                    on_log(f"{label} 已 {int(idle_timeout // 60)} 分钟没有进度，自动结束当前任务")
                     watchdog_stopped.set()
                     try:
                         app.task_executor.stop_current_task()
@@ -547,6 +566,8 @@ def _run_headless_task(
             on_log(f"{label}原版任务失败：{exc}")
         return False
     finally:
+        if window_watch_stop is not None:
+            window_watch_stop.set()
         finished.set()
         tail_stop.set()
         session.close()
@@ -613,19 +634,21 @@ def run_volleyball_task(
     minutes = max(1.0, float(getattr(settings, "volleyball_minutes", 15.0)))
     # Player slots are part of the game layout, not a user preference.
     p1, p2 = WEEKLY_PLAYER_POINTS
-    repeat_pass = bool(getattr(settings, "volleyball_repeat_pass", True))
+    auto_chase = bool(getattr(settings, "volleyball_auto_chase", True))
     on_log(
         f"排球参数：{mode}，运行 {minutes:g} 分钟；"
-        f"复读接球/传球：{'开' if repeat_pass else '关'}"
+        f"自动追球：{'开' if auto_chase else '关'}"
     )
 
     def prepare(task) -> None:
         task.config["模式"] = "自动周赛"
-        task.config["复读接球/传球"] = repeat_pass
+        task._wc_completed = False
         task.config["测试模式"] = test_mode
+        task.config["自动追球"] = auto_chase
         task.record_config[RECORD_OPERATIONS_KEY] = volleyball_replay_operations(p1, p2)
 
-    return _run_headless_task(
+    result_out = {}
+    ok = _run_headless_task(
         "异环-排球之星",
         VolleyballTask,
         config,
@@ -633,11 +656,14 @@ def run_volleyball_task(
         on_log,
         stop_requested,
         max_seconds=minutes * 60,
+        result_out=result_out,
     )
+    return ok and (test_mode or bool(getattr(result_out.get("task"), "_wc_completed", False)))
 
 
 def run_volleyball_energy_task(
-    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool],
+    *, probe_only=False, can_start=lambda: True, progress=None,
 ) -> dict:
     """Run the rookie-volleyball energy clearing loop until it is empty.
 
@@ -655,12 +681,19 @@ def run_volleyball_energy_task(
         onetime_tasks=[_task_entry(VolleyballEnergyTask)],
         trigger_tasks=[_task_entry(AutoLoginTask), _task_entry(SkipDialogTask)],
     )
-    on_log("排球清活力：新秀赛事「热身时间 01」，胜利消耗 40，失败不扣活力")
+    auto_chase = bool(getattr(settings, "volleyball_auto_chase", True))
+    on_log(
+        "排球清活力：新秀赛事「热身时间 01」，胜利消耗 40，失败不扣活力；"
+        f"自动追球：{'开' if auto_chase else '关'}"
+    )
 
     def prepare(task) -> None:
         task.config["模式"] = "自动周赛"
-        task.config["复读接球/传球"] = True
         task.config["测试模式"] = False
+        task.config["自动追球"] = auto_chase
+        task.probe_only = probe_only
+        task.can_start = can_start
+        task.energy_progress = progress
         # RecordTask.run() shows a blocking recording prompt when this list is
         # empty.  This task selects players directly and never replays these
         # operations, so a harmless placeholder keeps the headless run quiet.
@@ -687,12 +720,83 @@ def run_volleyball_energy_task(
     error = _task_error(task) if task is not None else ""
     return {
         "ok": bool(ok) and not need_relaunch,
-        "completed": completed and not stop_requested(),
+        "completed": completed and ok and not stop_requested(),
+        "balance": info.get("EnergyBalance"),
         "need_relaunch": need_relaunch,
         "stopped": bool(stop_requested()),
         "reason": reason,
         "error": error,
     }
+
+
+def run_trackless_task(
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+) -> bool:
+    """Run the upstream trackless-realm (轨外之境) task from the open world."""
+    _prepare_path()
+    from nte_combat.tasks.TracklessRealmTask import TracklessRealmTask  # noqa: PLC0415
+
+    config = build_config(onetime_tasks=[_task_entry(TracklessRealmTask)])
+    route = str(getattr(settings, "trackless_route", "限时环线") or "限时环线")
+    auto_start = bool(getattr(settings, "trackless_auto_start", True))
+    start_station = max(1, min(12, int(getattr(settings, "trackless_start_station", 1) or 1)))
+    station_count = max(1, min(12, int(getattr(settings, "trackless_station_count", 12) or 12)))
+    upper_team = max(1, min(4, int(getattr(settings, "trackless_upper_team", 2) or 2)))
+    lower_team = max(1, min(4, int(getattr(settings, "trackless_lower_team", 4) or 4)))
+    claim_reward = bool(getattr(settings, "trackless_claim_reward", False))
+    on_log(
+        f"轨外之境参数：路线 {route}，"
+        + ("从最低未满星站开始" if auto_start else f"起始站序 {start_station}")
+        + f"，连打 {station_count} 站；上行线预设 {upper_team}，下行线预设 {lower_team}"
+        + ("，满星后自动领取奖励" if claim_reward else "")
+    )
+
+    def prepare(task) -> None:
+        task.config["目标路线"] = route
+        task.config["从最低未满星站开始"] = auto_start
+        task.config["起始站序"] = start_station
+        task.config["连打站数"] = station_count
+        task.config["上行线预设队伍"] = upper_team
+        task.config["下行线预设队伍"] = lower_team
+        task.config["满星后自动领取奖励"] = claim_reward
+
+    return _run_headless_task(
+        "异环-轨外之境",
+        TracklessRealmTask,
+        config,
+        prepare,
+        on_log,
+        stop_requested,
+        max_seconds=0,
+        idle_timeout=1800.0,
+    )
+
+
+def run_fish_frenzy_task(
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+) -> bool:
+    """Run the upstream fish-frenzy (渔获大作战) leveling loop until stopped."""
+    _prepare_path()
+    from nte_combat.tasks.FishFrenzyTask import FishFrenzyTask  # noqa: PLC0415
+    from nte_combat.tasks.trigger.AutoLoginTask import AutoLoginTask  # noqa: PLC0415
+    from nte_combat.tasks.trigger.SkipDialogTask import SkipDialogTask  # noqa: PLC0415
+
+    config = build_config(
+        onetime_tasks=[_task_entry(FishFrenzyTask)],
+        trigger_tasks=[_task_entry(AutoLoginTask), _task_entry(SkipDialogTask)],
+    )
+    on_log("渔获大作战：在可进行 NPC 交互的位置启动，只刷等级不自动卖鱼，运行到手动停止")
+
+    return _run_headless_task(
+        "异环-渔获大作战",
+        FishFrenzyTask,
+        config,
+        lambda task: None,
+        on_log,
+        stop_requested,
+        max_seconds=0,
+        idle_timeout=0.0,
+    )
 
 
 def run_city_delivery_task(
@@ -730,7 +834,7 @@ def run_city_delivery_task(
     )
     task = result_out.get("task")
     info = getattr(task, "info", {}) or {}
-    if ok and info.get("CityDeliveryCompleted") is False:
+    if ok and info.get("CityDeliveryCompleted") is not True:
         error = str(info.get("Error") or "未能派出任何订单")
         on_log(f"运通全城未完成：{error}")
         return False
@@ -798,8 +902,10 @@ def run_anomaly_task(
     session = _HeadlessEngineSession(config)
     tail_stop = session.tail_stop
     app = None
+    window_watch_stop = None
     try:
         ensure_nte_window_before_run(on_log)
+        window_watch_stop = start_nte_window_watch(on_log)
         app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
         try:
@@ -841,7 +947,7 @@ def run_anomaly_task(
         threading.Thread(target=stop_later, daemon=True).start()
         on_log(f"异环原版任务：{label} 开始执行")
         app.run_task(task)
-        if stop_requested():
+        if stop_requested() or (deadline is not None and time.time() >= deadline):
             return False
         error = _task_error(task)
         if error:
@@ -856,6 +962,8 @@ def run_anomaly_task(
         on_log(f"{label}原版任务失败：{exc}")
         return False
     finally:
+        if window_watch_stop is not None:
+            window_watch_stop.set()
         tail_stop.set()
         session.close()
 
@@ -866,6 +974,7 @@ def run_daily_nte_task(
     on_log: Callable[[str], None],
     stop_requested: Callable[[], bool],
     max_seconds: float = 1800,
+    claim_results=None,
 ) -> bool:
     """Run one full original daily task from the vendored engine."""
     _prepare_path()
@@ -916,8 +1025,10 @@ def run_daily_nte_task(
     session = _HeadlessEngineSession(config)
     tail_stop = session.tail_stop
     app = None
+    window_watch_stop = None
     try:
         ensure_nte_window_before_run(on_log)
+        window_watch_stop = start_nte_window_watch(on_log)
         app = session.open()
         on_log(f"异环原版任务：{label} 初始化…")
         try:
@@ -957,9 +1068,15 @@ def run_daily_nte_task(
         threading.Thread(target=stop_later, daemon=True).start()
         on_log(f"异环原版任务：{label} 开始执行")
         app.run_task(task)
-        if stop_requested():
+        if stop_requested() or (deadline is not None and time.time() >= deadline):
             return False
-        error = _task_error(task)
+        if mode == "daily":
+            rows = getattr(task, "claim_results", {})
+            if claim_results is not None:
+                claim_results.update(rows)
+            if not rows or not all(rows.values()):
+                return False
+        error = getattr(task, "_fatal_error", None) or _task_error(task)
         if error:
             on_log(f"{label}未完成：{error}")
             return False
@@ -968,6 +1085,8 @@ def run_daily_nte_task(
         on_log(f"{label}原版任务失败：{exc}")
         return False
     finally:
+        if window_watch_stop is not None:
+            window_watch_stop.set()
         tail_stop.set()
         if interaction_class is not None:
             interaction_class.allow_auto_activate = previous_auto_activate

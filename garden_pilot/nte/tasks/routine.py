@@ -45,6 +45,9 @@ class NteRoutineTask(NteDailyStep):
             return True
 
         self.log_info("日常任务顺序：" + "、".join(ROUTINE_NAMES[key] for key in enabled))
+        from ...results import task_result
+
+        self.step_results = []
         results: dict[str, bool] = {}
         for key, name, task_class in ROUTINE_STEPS:
             if key not in enabled:
@@ -54,6 +57,8 @@ class NteRoutineTask(NteDailyStep):
             # A login/world failure must abort the whole routine instead of
             # spending another timeout on every remaining step.
             self.ensure_main()
+            step = None
+            reason = ""
             try:
                 step_input = self.input
                 if (
@@ -85,7 +90,20 @@ class NteRoutineTask(NteDailyStep):
                 raise
             except Exception as exc:  # noqa: BLE001 - one step must not abort the routine
                 ok = False
+                reason = str(exc)
                 self.log_warning(f"{name}失败：{exc}")
+            self.step_results.extend(getattr(step, "step_results", ()))
+            safe = ok or self.safe_to_continue()
+            self.step_results.append(task_result(
+                task_class.key, "success" if ok else "failed", reason or ("流程完成" if ok else "未确认完成"),
+                safe=None if ok else safe,
+            ))
+            if not safe:
+                self.step_results.extend(
+                    task_result(cls.key, "blocked", "未确认返回大世界", attempts=0)
+                    for other, _, cls in ROUTINE_STEPS if other in enabled[enabled.index(key)+1:]
+                )
+                raise RuntimeError(f"{name}未完成，未确认返回大世界")
             results[name] = ok
             self.log_info(f"{name}{'完成' if ok else '失败'}")
 

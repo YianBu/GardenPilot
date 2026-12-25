@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -26,6 +27,14 @@ def enable_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+def _is_zoomed(hwnd: int) -> bool:
+    """pywin32 的 win32gui 没有 IsZoomed，直接问 user32。"""
+    try:
+        return bool(ctypes.windll.user32.IsZoomed(hwnd))
+    except Exception:
+        return False
 
 
 @dataclass
@@ -52,6 +61,38 @@ class GameWindow:
         client_x, client_y = win32gui.ClientToScreen(self.hwnd, (0, 0))
         return int(client_x - left), int(client_y - top)
 
+    def _show_title_bar(self) -> bool:
+        """给无边框全屏窗口补上标题栏，让它能接受 SetWindowPos。
+
+        与内置引擎 ``gpcore.util.window.show_title_bar`` 同一做法：无边框全屏的
+        Unreal 窗口是 WS_POPUP 且没有 WS_CAPTION，外部调 SetWindowPos 会被游戏
+        立刻改回显示器尺寸；先把它变成带标题栏的窗口再调尺寸才会生效。
+        """
+        try:
+            style = win32gui.GetWindowLong(self.hwnd, win32con.GWL_STYLE)
+            if style & win32con.WS_CAPTION and not style & win32con.WS_POPUP:
+                return True
+            new_style = (style | win32con.WS_CAPTION) & ~win32con.WS_POPUP
+            win32gui.SetWindowLong(self.hwnd, win32con.GWL_STYLE, new_style)
+            win32gui.SetWindowPos(
+                self.hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                win32con.SWP_FRAMECHANGED
+                | win32con.SWP_NOMOVE
+                | win32con.SWP_NOSIZE
+                | win32con.SWP_NOZORDER
+                | win32con.SWP_NOACTIVATE,
+            )
+            time.sleep(0.05)
+            updated = win32gui.GetWindowLong(self.hwnd, win32con.GWL_STYLE)
+            return bool(updated & win32con.WS_CAPTION)
+        except Exception:
+            return False
+
     def resize_client(self, width: int, height: int, settle: float = 0.6) -> bool:
         """Resize the outer window so the client area becomes *width* x *height*."""
         width, height = int(width), int(height)
@@ -60,34 +101,41 @@ class GameWindow:
         try:
             # Maximized windows ignore SetWindowPos until they are restored;
             # borderless fullscreen games usually start maximized on a 2K desktop.
-            if win32gui.IsIconic(self.hwnd) or win32gui.IsZoomed(self.hwnd):
+            if win32gui.IsIconic(self.hwnd) or _is_zoomed(self.hwnd):
                 win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
                 time.sleep(0.2)
-            for _ in range(2):
+            # 先按引擎做法把无边框全屏窗口变成带标题栏的窗口，否则外部
+            # SetWindowPos 会被游戏当成无边框全屏重置回 2560x1440。
+            self._show_title_bar()
+            for _ in range(3):
                 if self.client_rect() == (width, height):
                     return True
                 left, top, window_width, window_height = self.window_rect()
                 client_width, client_height = self.client_rect()
                 border_x = max(0, window_width - client_width)
                 border_y = max(0, window_height - client_height)
-                win32gui.SetWindowPos(
-                    self.hwnd,
-                    0,
-                    int(left),
-                    int(top),
-                    width + border_x,
-                    height + border_y,
-                    win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
-                )
+                try:
+                    win32gui.SetWindowPos(
+                        self.hwnd,
+                        0,
+                        int(left),
+                        int(top),
+                        width + border_x,
+                        height + border_y,
+                        win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+                    )
+                except Exception:
+                    pass
                 deadline = time.time() + max(0.2, settle)
                 while time.time() < deadline:
                     if self.client_rect() == (width, height):
                         return True
                     time.sleep(0.1)
-                if not win32gui.IsZoomed(self.hwnd):
-                    break
-                win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
-                time.sleep(0.2)
+                if _is_zoomed(self.hwnd):
+                    win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+                    time.sleep(0.2)
+                self._show_title_bar()
+                time.sleep(0.1)
         except Exception:
             return False
         return self.client_rect() == (width, height)
@@ -132,6 +180,8 @@ _WINDOW_CACHE_TTL = 0.4
 _PROCESS_NAME_TTL = 5.0
 _windows_cache: tuple[float, list[tuple[int, int, str, str]]] | None = None
 _process_name_cache: dict[int, tuple[float, str]] = {}
+# GUI、运行报告抓图与取证录像可能在不同线程同时找窗口；串行化枚举避免并发回调。
+_WINDOW_CACHE_LOCK = threading.RLock()
 
 
 def _process_name(pid: int) -> str:
@@ -156,16 +206,17 @@ def _process_name(pid: int) -> str:
 
 def _windows_snapshot(force: bool = False) -> list[tuple[int, int, str, str]]:
     global _windows_cache
-    now = time.monotonic()
-    if (
-        not force
-        and _windows_cache is not None
-        and now - _windows_cache[0] < _WINDOW_CACHE_TTL
-    ):
-        return _windows_cache[1]
-    windows = _iter_windows()
-    _windows_cache = (now, windows)
-    return windows
+    with _WINDOW_CACHE_LOCK:
+        now = time.monotonic()
+        if (
+            not force
+            and _windows_cache is not None
+            and now - _windows_cache[0] < _WINDOW_CACHE_TTL
+        ):
+            return _windows_cache[1]
+        windows = _iter_windows()
+        _windows_cache = (now, windows)
+        return windows
 
 
 def _collect_game_candidates(
@@ -246,6 +297,50 @@ def ensure_game_window_size(
         "如果游戏是无边框全屏，请先在游戏内改成窗口化。"
     )
     return False
+
+
+def watch_game_window_size(
+    profile: GameProfile | str,
+    on_log: Callable[[str], None] | None = None,
+    stop_event: threading.Event | None = None,
+    interval: float = 0.5,
+) -> None:
+    """运行期间持续把游戏窗口客户区拉回 ``GameProfile.screen``。
+
+    游戏在登录/读图/切场景后会按自身显示设置把窗口改回 2K（2560x1440），
+    只在任务开始时调一次不够；这里定时检查，失败只警告一次并放慢重试。
+    """
+    if isinstance(profile, str):
+        profile = get_game(profile)
+    target_width, target_height = int(profile.screen[0]), int(profile.screen[1])
+    warned = False
+    while stop_event is None or not stop_event.is_set():
+        wait = interval
+        try:
+            window = find_game_window(profile)
+            if window is not None and win32gui.IsWindowVisible(window.hwnd):
+                if window.client_rect() != (target_width, target_height):
+                    if window.resize_client(target_width, target_height):
+                        if on_log is not None:
+                            on_log(
+                                f"{profile.name}窗口已固定为 {target_width}x{target_height}。"
+                            )
+                        warned = False
+                    elif not warned:
+                        if on_log is not None:
+                            on_log(
+                                f"警告：{profile.name}窗口未能调整到 "
+                                f"{target_width}x{target_height}，"
+                                "如果游戏是无边框全屏，请先在游戏内改成窗口化。"
+                            )
+                        warned = True
+                        wait = 2.0
+        except Exception:
+            pass
+        if stop_event is not None:
+            stop_event.wait(wait)
+        else:
+            time.sleep(wait)
 
 
 def find_window_by_exe(

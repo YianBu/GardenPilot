@@ -1,0 +1,195 @@
+"""咖啡工坊结算。仅在本轮预算和授权范围内允许一次提交。"""
+# Two/three-button layouts and red cost check adapted from
+# silverpalace-auto/coffee/coffee.py (cb9afc49).
+# Copyright (c) 2026 Gloaming02 MIT — licenses/silverpalace-auto-MIT.txt
+from dataclasses import dataclass
+import re
+
+from sp_engine.daily_flow.contracts import ActionPlan
+from sp_engine.daily_flow.ocr import read_region_words as _read
+from sp_engine.daily_flow.reward_budget import claim_allowed
+from sp_engine.daily_flow.window_retry import WindowRetry, read_guarded
+
+COST = 20
+AMOUNT = 20000
+# 点击前有一项一时没读到时，最多取这么多次新画面重读，间隔 .15 秒，连读图约两秒。
+REREADS = 6
+
+
+@dataclass(frozen=True)
+class Reward:
+    state: str
+    energy: int
+    cost: int
+    point: tuple[int, int] | None
+    amount: int
+    two_buttons: bool = False
+
+
+def _layout(frame, task, hit):
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
+        return None
+    if not hit('coffee_complete', 839, 151, 1080, 244, .90):
+        return None
+    if not hit('coffee_stars', 960, 216, 1138, 300, .83):
+        # 速刷可能仅一星，仍必须看清标题和经营评分。按钮和费用另行独立确认。
+        if not task or _read(frame, task, 820, 150, 1130, 316) != ('营业完成', '经营评分'):
+            return None
+    # 两种布局一起搜索，出现两个领取目标时由 unique_hit 拒绝。
+    claim = hit('coffee_claim', 1110, 945, 1496, 1040, .84)
+    paid = hit('coffee_paid', 853, 520, 1067, 652, .85)
+    if bool(claim) == bool(paid):
+        return None
+    skip = hit('coffee_skip', 520, 945, 752, 1040, .85)
+    if claim and 1270 <= claim[0] <= 1320:
+        again = hit('coffee_again', 853, 946, 1067, 1039, .84)
+        if again and skip:
+            return 'three', claim, again, None
+        return None
+    if claim:
+        if (1180 <= claim[0] <= 1240 and not hit('coffee_again', 853, 946, 1067, 1039, .84)
+                and (_read(frame, task, 560, 956, 820, 1022) in (('跳过',), ('跳过并退出',), ('退出',))
+                     or _read(frame, task, 490, 956, 745, 1022) in (('跳过',), ('跳过并退出',), ('退出',)))):
+            return 'two', claim, None, None
+        return None
+    # “跳过并退出”也会匹配“退出”，必须排除跳过并核对两个按钮。
+    exit_point = hit('coffee_exit', 616, 945, 795, 1040, .85)
+    again = hit('coffee_again', 1110, 946, 1310, 1039, .84)
+    if exit_point and again and not skip:
+        return 'paid', None, again, exit_point
+
+
+def result_view(frame, task, hit):
+    layout = _layout(frame, task, hit)
+    if layout:
+        kind, _, again, exit_point = layout
+        return {'page': 'result', 'won': True, 'again': again, 'next': None, 'last': None,
+                'exit': exit_point, 'layout': kind}
+
+
+def read_reward(frame, task, hit, *, why=None):
+    """只支持能确认的 20 行程、1/1 和 20000 奖励。不得按营业模式推定单价。
+
+    why 为列表时，返回 None 前追加没有确认的那一项，只供提示。"""
+    def miss(item):
+        if why is not None:
+            why.append(item)
+
+    layout = _layout(frame, task, hit)
+    if not layout:
+        return miss('结算页标题或按钮')
+    kind, claim, _, _ = layout
+    words = _read(frame, task, 1735, 29, 1843, 91)
+    found = len(words) == 1 and re.fullmatch(r'([0-9]{1,3})/300', words[0])
+    if not found or int(found[1]) > 300:
+        return miss('空闲行程余额')
+    energy = int(found[1])
+    if claim:
+        if not 968 <= claim[1] <= 1010:
+            return miss('领取按钮位置')
+        dx = 0 if kind == 'three' else claim[0]-1298
+        cost = frame[925:952, 1332+dx:1362+dx, :3]
+        if ((cost[:, :, 2] > 150) & (cost[:, :, 1] < 100)).sum() > 30:
+            return miss('价格显示为红色')
+        # 分行取字，避开右侧指针与 1/1 上方的宝箱花纹。
+        if _read(frame, task, 1190+dx, 900, 1384+dx, 953) != ('消耗:', '20'):
+            return miss('领取价格')
+        if _read(frame, task, 1228+dx, 958, 1346+dx, 1012) != ('领取奖励',):
+            return miss('领取按钮文字')
+        if _read(frame, task, 895, 574, 1026, 657) != ('1/1', '耗费空闲行程'):
+            return miss('领取份数')
+        if _read(frame, task, 895, 705, 1034, 768) != (str(AMOUNT),):
+            return miss('奖励数量')
+        if energy < COST:
+            # GardenPilot：自动领取时行程不足单笔消耗即停止，单独标记便于与识别失败区分。
+            miss(f'空闲行程不足 {COST}')
+            return Reward('insufficient', energy, 0, None, 0, kind == 'two')
+        return Reward('ready', energy, COST, claim, 0, kind == 'two')
+    if (_read(frame, task, 864, 372, 1054, 450) != ('获得道具',)
+            or _read(frame, task, 899, 534, 1026, 648) != (str(AMOUNT),)):
+        return miss('到账画面')
+    return Reward('paid', energy, 0, None, AMOUNT)
+
+
+def verified(before, after):
+    """核对领取前后界面和行程差额。仅说明显示获得道具，不等于已核对库存。"""
+    return bool(before and after and before.state == 'ready' and before.point
+                and before.cost == COST and before.amount == 0 and after.state == 'paid'
+                and after.point is None and after.cost == 0 and after.amount == AMOUNT
+                and 0 <= after.energy < before.energy <= 300
+                and before.energy - after.energy == before.cost)
+
+
+def _claimable(value):
+    if (not value or value.state != 'ready' or value.cost != COST
+            or not COST <= value.energy <= 300 or value.amount != 0 or not value.point):
+        return False
+    x, y = value.point
+    return (1180 <= x <= 1240 if value.two_buttons else 1270 <= x <= 1320) and 968 <= y <= 1010
+
+
+def claim_once(task, native, lease, journal, read, guard, budget) -> int:
+    """read 每次使用新的游戏帧，须接受关键字 why（见 read_reward）。
+    只返回已核验的消耗，结果不明时停机并保留记录。未提交时返回 0。"""
+    if not claim_allowed(task.config, budget, COST):
+        return 0
+    scope = journal.coffee_reward() if hasattr(journal, 'coffee_reward') else journal
+    retry = WindowRetry(task)
+
+    def check():
+        lease.assert_valid()
+        guard()
+
+    def observe(why=None):
+        return read_guarded(retry, check, read if why is None else lambda: read(why=why))
+
+    scope.assert_clear()
+    # 此时什么都没有提交，可以重读。仍须连续三帧读到同样的内容才点击，点击后不走这里。
+    for attempt in range(1, REREADS+1):
+        why = []
+        before = observe(why)
+        if before is not None and before.state == 'insufficient':
+            # GardenPilot：已确认剩余行程不足单笔消耗，属于正常停止，不再重读。
+            return 0
+        if _claimable(before):
+            task.sleep(.12)
+            if observe(why) == before and observe(why) == before:
+                break
+            why = why or ['前后读数不一致']
+        missing = why[-1] if why else ''
+        task.info_set('领奖前复核', f'未确认{missing or "可领取的画面"}，重新读取 {attempt}/{REREADS}')
+        task.sleep(.15)
+    else:
+        return 0
+    if not claim_allowed(task.config, budget, COST):
+        return 0
+    plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
+                      f'空闲行程 {before.energy} → {before.energy-COST}，获得道具 {AMOUNT}', mutating=True)
+    token = scope.begin(plan)
+    if not token:
+        raise RuntimeError('咖啡工坊领奖记录缺失，未提交')
+    try:
+        def input_guard():
+            check()
+            if not claim_allowed(task.config, budget, COST):
+                raise RuntimeError('咖啡领取次数或剩余行程无效')
+
+        input_guard()
+        native.click_client('coffee_claim', before.point, input_guard)
+        previous = None
+        for _ in range(26):
+            task.sleep(.15)
+            after = observe()
+            if verified(before, after):
+                if after == previous:
+                    scope.confirm(token, plan.expected_effect)
+                    return COST
+                previous = after
+            else:
+                previous = None
+        raise RuntimeError('未确认连续两帧一致的到账画面')
+    except Exception as error:
+        scope.mark_uncertain(token, '咖啡工坊领奖未核验：' + type(error).__name__)
+        raise RuntimeError('咖啡工坊领奖结果不明，保留待核验记录，不重试') from error

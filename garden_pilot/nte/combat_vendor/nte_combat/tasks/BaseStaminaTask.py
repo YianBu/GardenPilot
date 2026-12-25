@@ -1,12 +1,18 @@
 import re
 import time
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from gpcore import Box, CannotFindException
 
 from nte_combat.Labels import Labels
 from nte_combat.tasks.BaseNTETask import BaseNTETask
 from nte_combat.tasks.NTEOneTimeTask import NTEOneTimeTask
 from nte_combat.utils import game_filters as gf
 from nte_combat.utils.i18n_format import register_i18n_format
+
+if TYPE_CHECKING:
+    from nte_combat.utils.game_templates import GameTemplateSet
 
 
 @dataclass(frozen=True)
@@ -52,18 +58,28 @@ class BaseStaminaTask(NTEOneTimeTask, BaseNTETask):
             action=action, reset_action=self.ensure_main, raise_if_failed=True
         )
 
-    def read_daily_activity(self) -> DailyActivity:
-        self.open_f1_activity()
-
+    def ocr_daily_activity(self) -> int | None:
         activity_re = re.compile(r"(\d+)")
-        mission_re = re.compile(r"^(\d+)\s*/\s*180$")
-        used_stamina = None
-        daily_activity = None
-        mission_box = self.box_of_screen(0.184, 0.652, 0.781, 0.710, name="mission", hcenter=True)
         activity_box = self.box_of_screen(0.184, 0.188, 0.256, 0.255, name="activity", hcenter=True)
         activity = self.ocr(
             box=activity_box, match=activity_re, frame_processor=gf.isolate_dialog_to_black
         )
+        daily_activity = None
+        if activity and (match := activity_re.search(activity[0].name)):
+            daily_activity = int(match.group(1))
+            self.log_info(f"ocr found daily activity {daily_activity}")
+        else:
+            self.log_info("ocr not found daily activity")
+        self.info_set("daily activity", daily_activity)
+        return daily_activity
+
+    def read_daily_activity(self) -> DailyActivity:
+        self.open_f1_activity()
+        daily_activity = self.ocr_daily_activity()
+
+        mission_re = re.compile(r"^(\d+)\s*/\s*180$")
+        used_stamina = None
+        mission_box = self.box_of_screen(0.184, 0.652, 0.781, 0.710, name="mission", hcenter=True)
         for attempt in range(2):
             mission = self.ocr(
                 box=mission_box, match=mission_re, frame_processor=gf.isolate_dialog_to_black
@@ -78,23 +94,16 @@ class BaseStaminaTask(NTEOneTimeTask, BaseNTETask):
                 break
             if attempt == 0:
                 self.operate(
-                    lambda: self.scroll_relative(0.2379, 0.7285, -42),
+                    lambda: self.scroll(0.2379, 0.7285, -42),
                     block=True,
                 )
                 self.sleep(0.25)
-
-        if activity:
-            match = activity_re.search(activity[0].name)
-            if match:
-                daily_activity = int(match.group(1))
-                self.log_info(f"ocr found daily activity {daily_activity}")
 
         if used_stamina is None:
             self.log_info("未识别到今日已消耗体力, 按0计算")
             used_stamina = 0
 
         self.info_set("used stamina", used_stamina)
-        self.info_set("daily activity", daily_activity)
         return DailyActivity(used_stamina, daily_activity)
 
     def find_stamina_icon(self):
@@ -187,6 +196,39 @@ class BaseStaminaTask(NTEOneTimeTask, BaseNTETask):
         if must_use == 0:
             self.log_info("体力消耗目标或每日活跃度已达标, 跳过每日体力任务")
         return must_use
+
+    def find_domain_target(
+        self,
+        templates: "GameTemplateSet",
+        target: str,
+        *,
+        label: str = "目标",
+    ) -> Box:
+        """Match before scrolling and check the last view too using task-specific list settings."""
+        prepared = templates.get_template(target, self.height)
+        if prepared is None:
+            raise ValueError(f"无法读取{label}素材: {target}")
+        template, mask = prepared
+        mask_function = (lambda _: mask) if mask is not None else None
+        box = self.get_target_list_box()
+        if template.shape[1] > box.width or template.shape[0] > box.height:
+            raise ValueError(f"{label}素材大于列表搜索区域, 请检查尺寸适配: {target}")
+        self.reset_target_list(box)
+        end_reached = False
+        for step in range(self.MAX_LIST_SCROLLS + 1):
+            match = self.find_one(
+                target,
+                template=template,
+                box=box,
+                threshold=self.MATCH_THRESHOLD,
+                mask_function=mask_function,
+            )
+            if match is not None:
+                return match
+            if end_reached or step == self.MAX_LIST_SCROLLS:
+                break
+            end_reached = self.scroll_target_list(box, -self.SCROLL_STEP)
+        raise CannotFindException(f"{label}列表中未找到目标: {target}")
 
 
 register_i18n_format(BaseStaminaTask.DESC_STAMINA_TARGET_FMT)

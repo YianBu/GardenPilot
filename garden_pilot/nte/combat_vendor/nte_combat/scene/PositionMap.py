@@ -27,6 +27,15 @@ class Position_6_panels__2_f1__6_domain:
         self._parent = parent
 
 
+class Position_6_panels__2_f1__6_hunter:
+    goto = ScreenRatio(0.857812, 0.274306)
+    scroll_area = ScreenRatio(0.124219, 0.529861, 0.220703, 0.801389)
+    search_area = ScreenRatio(0.453906, 0.223611, 0.516016, 0.877083)
+
+    def __init__(self, parent):
+        self._parent = parent
+
+
 class Position_6_panels__2_f1:
     activity = ScreenRatio(0.055469, 0.30625)
     entry_area = ScreenRatio(0.031641, 0.129861, 0.080469, 0.874306)
@@ -34,6 +43,7 @@ class Position_6_panels__2_f1:
     def __init__(self, parent):
         self._parent = parent
         self.domain = Position_6_panels__2_f1__6_domain(parent)
+        self.hunter = Position_6_panels__2_f1__6_hunter(parent)
 
 
 class Position_6_panels__2_f2:
@@ -61,6 +71,13 @@ class Position_6_panels:
         self.f5 = Position_6_panels__2_f5(parent)
 
 
+class Position_6_screen__7_minimap:
+    player_arrow = ScreenRatio(0.064844, 0.113194, 0.111719, 0.196528)
+
+    def __init__(self, parent):
+        self._parent = parent
+
+
 class ScreenPosition:
     center = ScreenRatio(0.25, 0.25, 0.75, 0.75)
     dialog_icon = ScreenRatio(0.844922, 0.047222, 0.975, 0.074306)
@@ -68,6 +85,7 @@ class ScreenPosition:
 
     def __init__(self, parent):
         self._parent = parent
+        self.minimap = Position_6_screen__7_minimap(parent)
 
 
 class PositionMap:

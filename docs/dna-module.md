@@ -20,7 +20,7 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 
 `DnaPage` 集中承载每日/周常两个分段，`garden_app.py` 只保留页面构建和任务信号接线。`DnaTaskPage` 沿用 `WeeklyTasksPage` 的共享设置行；`DnaDailyOptions` 与 `DnaWeeklyPage` 统一经 `dna/settings.py` 读写任务配置；页面截图/帧转换统一使用 `ui_common.frame_to_pixmap`。
 
-`DnaDailyRunPage` 的步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的 `starting / running / 每日入口 … / 每日战斗 … / 每日领奖 / 吟游诗集领奖 / 协会领奖 / 周一检查迷津进度` 经 `engine_runner` 的 `on_status` 进入 `set_status`，结束由 `已完成 / 运行失败 / 已停止` 收尾；运行中的「每日入口 避险 1/5」「每日战斗 避险 1/5」等实时阶段显示为当前步骤的说明。步骤为 启动云游戏并登录 → 进入大世界 → 夜航手册 · 战斗 3 轮 → 今日行程领奖 → 吟游诗集领奖 → 协会领奖（勾选附加任务时再加 检查每周迷津）。「本次配置」默认折叠为摘要，点「编辑」展开 `DnaDailyOptions`。对外控件名与 `selected_keys()` 不变。
+`DnaDailyRunPage` 的步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的 `starting / running / 每日入口 … / 每日战斗 … / 每日领奖 / 吟游诗集领奖 / 协会领奖 / 检查迷津进度` 经 `engine_runner` 的 `on_status` 进入 `set_status`，结束由 `已完成 / 运行失败 / 已停止` 收尾；运行中的「每日入口 避险 1/5」「每日战斗 避险 1/5」等实时阶段显示为当前步骤的说明。步骤为 启动云游戏并登录 → 进入大世界 → 夜航手册 · 战斗 3 轮 → 今日行程领奖 → 吟游诗集领奖 → 协会领奖（勾选附加任务时再加 检查每周迷津）。「本次配置」默认折叠为摘要，点「编辑」展开 `DnaDailyOptions`。对外控件名与 `selected_keys()` 不变。
 
 ## 任务
 
@@ -89,6 +89,6 @@ config/dna/ 下的 Game Hotkey Config、挂机设置、Monthly Card Config 与�
 
 ## 计划
 
-二重螺旋模块向计划列表注册一项：「二重螺旋每日」。周一的迷津检查已集成到每日流程的
+二重螺旋模块向计划列表注册一项：「二重螺旋每日」。迷津从周一起随每日检查，确认周进度已满且领奖完成后本周跳过。该项在每日流程的
 附加任务里，「二重螺旋每日」与「二重螺旋-迷津」仍可从二重螺旋页面的「每日任务 /
 周常任务」分段单独运行；计划执行顺序按任务卡片排列，前一项结束并退出云游戏后再执行下一项。

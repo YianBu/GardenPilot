@@ -1,90 +1,18 @@
-import re
-import unicodedata
-from difflib import SequenceMatcher
-
 import cv2
 import numpy as np
-
-from gpcore import Box, WaitFailedException
+from gpcore import Box, CannotFindException
+from gpcore.util.config import Config
 
 from nte_combat.combat.BaseCombatTask import BaseCombatTask, TeamSurvivalStatus
 from nte_combat.Labels import Labels
 from nte_combat.tasks.BaseNTETask import BaseNTETask
 from nte_combat.tasks.BaseStaminaTask import BaseStaminaTask
 from nte_combat.ui.icons import task_icon
+from nte_combat.utils.game_templates import WORLDBOSS_ITEM
 
 
 class _KeepRewardDungeonError(RuntimeError):
     pass
-
-
-def normalize_hunter_text(text: str) -> str:
-    normalized = unicodedata.normalize("NFKC", str(text or ""))
-    return re.sub(r"[\s·.,，。:：\-_/]+", "", normalized)
-
-
-def hunter_text_match_score(text: str, target: str) -> float:
-    """Score OCR text against a boss name, tolerating one misread character."""
-    candidate = normalize_hunter_text(text)
-    wanted = normalize_hunter_text(target)
-    if not candidate or not wanted:
-        return 0.0
-    if candidate == wanted:
-        return 1.0
-    if wanted in candidate or candidate in wanted:
-        return min(len(candidate), len(wanted)) / max(len(candidate), len(wanted))
-    return SequenceMatcher(None, candidate, wanted).ratio()
-
-
-def pick_hunter_target_row(ocr_boxes, target: str, threshold: float = 0.5):
-    """Return the OCR row box whose text best matches *target*."""
-    rows: list[list] = []
-    for box in sorted(ocr_boxes or [], key=lambda item: (item.y, item.x)):
-        raw = normalize_hunter_text(getattr(box, "name", ""))
-        text = "".join(re.findall(r"[\u4e00-\u9fff]+", raw))
-        if not text:
-            continue
-        for row in rows:
-            row_box, row_text = row
-            overlap = min(
-                row_box.y + row_box.height, box.y + box.height
-            ) - max(row_box.y, box.y)
-            if overlap >= 0.45 * min(row_box.height, box.height):
-                x1 = min(row_box.x, box.x)
-                y1 = min(row_box.y, box.y)
-                x2 = max(row_box.x + row_box.width, box.x + box.width)
-                y2 = max(row_box.y + row_box.height, box.y + box.height)
-                merged = f"{row_text}{text}" if box.x >= row_box.x else f"{text}{row_text}"
-                row[0] = Box(x1, y1, x2 - x1, y2 - y1, confidence=box.confidence, name=merged)
-                row[1] = merged
-                break
-        else:
-            rows.append([box, text])
-
-    best_box = None
-    best_score = 0.0
-    for row_box, row_text in rows:
-        score = hunter_text_match_score(row_text, target)
-        if score > best_score:
-            best_score = score
-            best_box = row_box
-    if best_score < threshold:
-        return None
-    return best_box
-
-
-def pick_hunter_action_button(buttons, name_box, tolerance: float):
-    """Choose the travel button on the same row as the matched boss name."""
-    target_y = name_box.y + name_box.height / 2
-    best = None
-    best_distance = tolerance
-    for button in buttons or []:
-        center_y = button.y + button.height / 2
-        distance = abs(center_y - target_y)
-        if distance <= best_distance:
-            best = button
-            best_distance = distance
-    return best
 
 
 class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
@@ -93,28 +21,23 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
     CONF_KEEP_DUNGEON = "领奖失败时留在副本"
 
     # --- 追猎目标选项 ---
-    TARGET_SOUND_KING = "音霸魔王"
-    TARGET_HEADLESS_RIDER = "无首铁驭"
-    TARGET_SERENITY = "塞润尼缇"
-    TARGET_BLACK_BOOK = "黑之书"
-    TARGET_SEA_PRISONER = "海囚"
-    TARGET_NEST_BIRD = "围巢鸟"
-    TARGET_SPOTTED_BUTTERFLY = "斑蝶"
+    TARGET_CHARGING_KNIGHT_SPARK_PLUG = "Charging Knight Spark Plug"
+    TARGET_COLORFUL_TICKET_STUB = "Colorful Ticket Stub"
 
-    WALK_METHOD = {
-        TARGET_HEADLESS_RIDER: [["w", 0.5], ["w", "d"]],
-        TARGET_SPOTTED_BUTTERFLY: [["s"]],
+    LEGACY_TARGET_MAP = {
+        "音霸魔王": "Water Moon Pick",
+        "无首铁驭": TARGET_CHARGING_KNIGHT_SPARK_PLUG,
+        "塞润尼缇": "Confessional Flower Seed",
+        "黑之书": "A Page from Delusion's Shore",
+        "海囚": "Tear of the Sea",
+        "围巢鸟": "Nest Guard Fragment",
+        "斑蝶": TARGET_COLORFUL_TICKET_STUB,
     }
 
-    HUNTER_TARGETS = [
-        TARGET_SOUND_KING,
-        TARGET_HEADLESS_RIDER,
-        TARGET_SERENITY,
-        TARGET_BLACK_BOOK,
-        TARGET_SEA_PRISONER,
-        TARGET_NEST_BIRD,
-        TARGET_SPOTTED_BUTTERFLY,
-    ]
+    WALK_METHOD = {
+        TARGET_CHARGING_KNIGHT_SPARK_PLUG: [["w", 0.5], ["w", "d"]],
+        TARGET_COLORFUL_TICKET_STUB: [["s"]],
+    }
 
     DEFAULT_TREASURE_FEATURES = [
         Labels.boss_treasure,
@@ -125,24 +48,10 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
 
     TASK_COST = 60
     MAX_CONSECUTIVE_FAILURES = 3
-    HUNTER_TRAVEL_X = 0.867
-    HUNTER_NAME_REGION = (0.22, 0.20, 0.50, 0.94)
-    HUNTER_ACTION_REGION = (0.78, 0.20, 0.99, 0.95)
-    HUNTER_LIST_REGION = (0.22, 0.21, 0.95, 0.89)
-    HUNTER_SCROLL_X = 0.5
-    HUNTER_SCROLL_Y = 0.5
-    HUNTER_SCROLL_STEP = -8
-    HUNTER_SCROLL_UP_STEP = 8
-    HUNTER_MAX_SCROLLS = 16
-    HUNTER_LIST_READY_TIMEOUT = 6.0
-    HUNTER_SCROLL_CHANGE_TIMEOUT = 1.5
-    HUNTER_SCROLL_SETTLE_TIMEOUT = 2.5
-    HUNTER_SCROLL_SETTLE_STEP = 0.18
-    HUNTER_STATIC_MAE = 1.0
-    HUNTER_BUTTON_THRESHOLD = 0.62
-    HUNTER_NAME_MATCH_THRESHOLD = 0.5
-    HUNTER_ACTION_Y_TOLERANCE = 0.09
-    HUNTER_NAME_TO_BUTTON_OFFSET = 0.026
+    MAX_LIST_SCROLLS = 20
+    SCROLL_STEP = 20
+    SCROLL_SETTLE_TIME = 0.3
+    MATCH_THRESHOLD = 0.8
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -158,25 +67,40 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
         """初始化异象追猎配置。"""
         if daily:
             cls.setup_daily_stamina_config(instance, reward_cost=cls.TASK_COST)
-            
-        instance.default_config.update(
-            {
-                cls.CONF_HUNTER_TARGET: cls.TARGET_SOUND_KING,
-            }
-        )
 
-        instance.config_type.update(
-            {
-                cls.CONF_HUNTER_TARGET: {
-                    "type": "drop_down",
-                    "options": cls.HUNTER_TARGETS,
-                }
-            }
-        )
+        options = list(WORLDBOSS_ITEM.list_names())
+        instance.default_config[cls.CONF_HUNTER_TARGET] = options[0] if options else ""
+        instance.config_type[cls.CONF_HUNTER_TARGET] = {
+            "type": "drop_down",
+            "options": options,
+        }
         if not daily:
             instance.add_claim_reward_count_config()
             instance.default_config[cls.CONF_KEEP_DUNGEON] = False
             instance.config_description[cls.CONF_KEEP_DUNGEON] = "领奖失败时停留在副本并通知"
+
+    @classmethod
+    def migrate_target(cls, target: str | None) -> str | None:
+        replacement = cls.LEGACY_TARGET_MAP.get(target) if isinstance(target, str) else None
+        if replacement is not None and replacement in WORLDBOSS_ITEM.list_names():
+            return replacement
+        return target
+
+    def load_config(self):
+        target_key = self.CONF_HUNTER_TARGET
+
+        # Validate the mapped target during loading so Config keeps the old value until we save it.
+        def validate_saved_value(key, value):
+            if key == target_key:
+                value = self.migrate_target(value)
+            return self.validate(key, value)
+
+        config = Config(
+            self.__class__.__name__, self.default_config, validator=validate_saved_value
+        )
+        config.validator = self.validate
+        config[target_key] = self.migrate_target(config[target_key])
+        self.config = config
 
     def run(self):
         super().run()
@@ -191,12 +115,9 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
                 self.exit_anomaly()
 
     def do_run(self) -> bool | None:
-        target = self.normalize_target(
-            self.config.get(self.CONF_HUNTER_TARGET, self.TARGET_SOUND_KING)
-        )
-        target_idx = self.get_target_idx(target)
+        target = self.normalize_target(self.config.get(self.CONF_HUNTER_TARGET))
         self.info_set("追猎目标", target)
-        self.log_info(f"开始异象追猎任务: {target}, 目标索引: {target_idx}")
+        self.log_info(f"开始异象追猎任务: {target}")
 
         self.ensure_main()
         stamina_target = self.resolve_stamina_target()
@@ -239,8 +160,9 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
             self.info_set("尝试次数", attempt_count)
             self.log_info(f"准备挑战异象追猎目标: {target}")
 
-            self.start_hunter_attempt(target, target_idx, reopen_page=attempt_count > 1)
+            self.start_hunter_attempt(target, reopen_page=attempt_count > 1)
             self.wait_in_team(settle_time=0.25)
+            self.sleep(1)
 
             if self.do_combat_and_claim():
                 success_count += 1
@@ -270,197 +192,64 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
         )
         return ret
 
-    def start_hunter_attempt(self, target: str, target_idx: int, reopen_page=False):
+    def start_hunter_attempt(self, target: str, reopen_page=False):
         if reopen_page:
             self.open_hunter_page()
-        self.travel_to_hunter_target(target, target_idx)
+        self.travel_to_hunter_target(target)
         self.enter_hunter(target)
 
     def open_hunter_page(self):
-        self.ensure_main()
+        self.ensure_main(check_exit=True)
         self.log_info("打开F1面板并切换至异象追猎页签")
         self.open_f1_domain()
-        self.sleep(0.5)
-        self.operate_click(*self.pos.panels.f1.domain.hunter)
-        self.sleep(0.5)
+        self.operate_click(*self.pos.panels.f1.domain.hunter, after_sleep=1.5)
 
-    def normalize_target(self, target: str) -> str:
-        if target not in self.HUNTER_TARGETS:
-            self.log_warning(f"未知追猎目标: {target}，默认执行第一个目标")
-            return self.TARGET_SOUND_KING
+    def normalize_target(self, target: str | None) -> str:
+        names = WORLDBOSS_ITEM.list_names()
+        if not names:
+            raise ValueError("没有可用的追猎素材, 请检查资源是否完整")
+        if target is None:
+            return names[0]
+        if target not in names:
+            self.log_warning(f"未知追猎目标: {target}, 默认执行: {names[0]}")
+            return names[0]
         return target
 
-    def get_target_idx(self, target: str):
-        target = self.normalize_target(target)
-        return self.HUNTER_TARGETS.index(target)
+    def get_target_list_box(self) -> Box:
+        """Keep icon matching within the worldboss material search region."""
+        return self.pos.panels.f1.hunter.search_area.to_box()
 
-    def travel_to_hunter_target(self, target: str, target_idx: int):
-        self.log_info(f"正在选择第 {target_idx} 个异象追猎目标并前往传送: {target}")
-        button = self.locate_hunter_target_button(target)
-        if button is None:
-            visible = self._hunter_visible_names() or "未识别到"
-            raise WaitFailedException(
-                f"异象追猎列表中没有找到目标: {target}（当前可见: {visible}）"
-            )
-        _, button_y = button.center()
-        self.log_info(f"找到异象追猎目标 {target} 的前往按钮: Y={button_y}/{self.height}")
-        self.operate_click(self.HUNTER_TRAVEL_X, button_y / max(1, self.height))
-        self.click_traval_button(find_time_out=30)
-        self.wait_in_team(time_out=300)
-
-    def _hunter_name_box(self) -> Box:
-        return self.box_of_screen(*self.HUNTER_NAME_REGION)
-
-    def _hunter_action_box(self) -> Box:
-        return self.box_of_screen(*self.HUNTER_ACTION_REGION)
-
-    def _hunter_list_box(self) -> Box:
-        return self.box_of_screen(*self.HUNTER_LIST_REGION)
-
-    def _recognize_hunter_rows(self):
-        return self.ocr(box=self._hunter_name_box()) or []
-
-    def _hunter_target_visible(self, rows) -> bool:
-        return any(
-            hunter_text_match_score(getattr(box, "name", ""), target)
-            >= self.HUNTER_NAME_MATCH_THRESHOLD
-            for box in rows
-            for target in self.HUNTER_TARGETS
+    def scroll_target_list(self, box: Box, count: int) -> bool:
+        """Return whether the list stopped moving, using the existing UI helper."""
+        x, y = self.pos.panels.f1.hunter.scroll_area.to_box().center()
+        return self.scroll_and_is_end(
+            x,
+            y,
+            count,
+            snap_box=box,
+            check_box=box,
+            after_sleep=self.SCROLL_SETTLE_TIME,
         )
 
-    def _hunter_visible_names(self) -> str:
-        names = []
-        for box in self._recognize_hunter_rows():
-            raw = normalize_hunter_text(getattr(box, "name", ""))
-            name = "".join(re.findall(r"[\u4e00-\u9fff]+", raw))
-            if name and name not in names:
-                names.append(name)
-        return "、".join(names)
-
-    def _hunter_action_buttons(self):
-        try:
-            buttons = self.find_feature(
-                Labels.teleport,
-                box=self._hunter_action_box(),
-                threshold=self.HUNTER_BUTTON_THRESHOLD,
-                limit=0,
-            )
-        except Exception:
-            return []
-        return list(buttons or [])
-
-    def find_hunter_target_button(self, target: str, ocr_boxes=None) -> Box | None:
-        if ocr_boxes is None:
-            ocr_boxes = self._recognize_hunter_rows()
-        name_box = pick_hunter_target_row(
-            ocr_boxes, target, self.HUNTER_NAME_MATCH_THRESHOLD
-        )
-        if name_box is None:
-            return None
-        button = pick_hunter_action_button(
-            self._hunter_action_buttons(),
-            name_box,
-            self.height * self.HUNTER_ACTION_Y_TOLERANCE,
-        )
-        if button is not None:
-            return button
-        center_y = name_box.y + name_box.height / 2
-        if self.height * 0.24 <= center_y <= self.height * 0.86:
-            button_y = center_y - self.height * self.HUNTER_NAME_TO_BUTTON_OFFSET
-            half = max(8, round(self.height * 0.02))
-            return Box(
-                round(self.HUNTER_TRAVEL_X * self.width),
-                round(button_y - half),
-                max(16, round(self.width * 0.08)),
-                half * 2,
-                name=f"hunter_travel_fallback_{target}",
-            )
-        return None
-
-    def _hunter_list_sample(self, snap_box: Box, frame=None):
-        frame = self.frame if frame is None else frame
-        if frame is None:
-            return None
-        crop = snap_box.crop_frame(frame)
-        if crop is None or crop.size == 0:
-            return None
-        small = cv2.resize(crop, (80, 40), interpolation=cv2.INTER_AREA)
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
-        return gray.astype(np.float32)
-
-    def _hunter_sample_static(self, previous, current) -> bool:
-        if previous is None or current is None or previous.shape != current.shape:
-            return False
-        return float(np.abs(previous - current).mean()) <= self.HUNTER_STATIC_MAE
-
-    def _scroll_hunter_list_once(self, count: int) -> bool:
-        snap_box = self._hunter_list_box()
-        before = self._hunter_list_sample(snap_box)
-        if before is None:
-            return False
-        self.operate(
-            lambda: self.scroll_relative(
-                self.HUNTER_SCROLL_X, self.HUNTER_SCROLL_Y, count
-            ),
-            block=True,
-            restore_cursor=False,
-        )
-        timer = self.clock.timer(timeout=self.HUNTER_SCROLL_CHANGE_TIMEOUT)
-        changed = False
-        while not timer.expired():
-            self.sleep(0.15)
-            current = self._hunter_list_sample(snap_box)
-            if not self._hunter_sample_static(before, current):
-                changed = True
-                break
-        if not changed:
-            return False
-        previous = self._hunter_list_sample(snap_box)
-        stable = 0
-        settle_timer = self.clock.timer(timeout=self.HUNTER_SCROLL_SETTLE_TIMEOUT)
-        while not settle_timer.expired():
-            self.sleep(self.HUNTER_SCROLL_SETTLE_STEP)
-            current = self._hunter_list_sample(snap_box)
-            if self._hunter_sample_static(previous, current):
-                stable += 1
-                if stable >= 2:
-                    break
-            else:
-                stable = 0
-                previous = current
-        return True
-
-    def _scroll_hunter_list(self, count: int) -> bool:
-        if self._scroll_hunter_list_once(count):
-            return True
-        retry_count = int(count * 1.5) if count else count
-        return self._scroll_hunter_list_once(retry_count or count)
-
-    def _reset_hunter_list_scroll(self):
-        for _ in range(self.HUNTER_MAX_SCROLLS):
-            if not self._scroll_hunter_list(self.HUNTER_SCROLL_UP_STEP):
+    def reset_target_list(self, box: Box) -> None:
+        """Start each search at the top, even after returning from another boss."""
+        for _ in range(self.MAX_LIST_SCROLLS):
+            if self.scroll_target_list(box, self.SCROLL_STEP):
                 return
+        raise CannotFindException("无法将追猎列表滚动到顶部")
 
-    def locate_hunter_target_button(self, target: str) -> Box | None:
-        timer = self.clock.timer(timeout=self.HUNTER_LIST_READY_TIMEOUT)
-        while True:
-            rows = self._recognize_hunter_rows()
-            if self._hunter_target_visible(rows):
-                break
-            if timer.expired():
-                break
-            self.sleep(0.25)
+    def find_hunter_target(self, target: str) -> Box:
+        """Match before scrolling and check the last view too."""
+        return self.find_domain_target(WORLDBOSS_ITEM, target, label="追猎")
 
-        self._reset_hunter_list_scroll()
-        for step in range(self.HUNTER_MAX_SCROLLS + 1):
-            button = self.find_hunter_target_button(target)
-            if button is not None:
-                return button
-            if step >= self.HUNTER_MAX_SCROLLS:
-                break
-            if not self._scroll_hunter_list(self.HUNTER_SCROLL_STEP):
-                break
-        return self.find_hunter_target_button(target)
+    def travel_to_hunter_target(self, target: str):
+        self.log_info(f"正在选择异象追猎目标并前往传送: {target}")
+        match = self.find_hunter_target(target)
+        _, y = match.center()
+        x, _ = self.pos.panels.f1.hunter.goto
+        self.operate_click(x, y / self.height, after_sleep=0.5)
+        self.click_traval_button()
+        self.wait_in_team(time_out=300)
 
     def enter_hunter(self, target: str):
         self.sleep(3)
@@ -532,7 +321,11 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
                     return result
 
     def rotate_and_find_treasure(self):
-        return self.rotate_and_find(self.find_boss_treasure, self.is_boss)
+        def find():
+            interacs = self.find_interac()
+            return interacs[0] if interacs else self.find_boss_treasure()
+
+        return self.rotate_and_find(find, self.is_boss)
 
     def walk_to_boss_treasure(self):
         if self.rotate_and_find_treasure():
@@ -559,12 +352,39 @@ class AnomalyHunter(BaseStaminaTask, BaseCombatTask):
         self.sleep(1)
         self.operate_click(0.609, 0.659, after_sleep=2)
 
+    def _restore_heading(self, initial_angle: float | None) -> None:
+        if initial_angle is None:
+            return
+        for remaining in range(3, -1, -1):
+            current_angle = self.world_angle()
+            delta = (
+                self._normalize_angle(initial_angle - current_angle)
+                if current_angle is not None
+                else None
+            )
+            if delta is not None and abs(delta) <= 45:
+                return
+            if not remaining:
+                break
+            if delta is None:
+                self.sleep(0.2)
+            else:
+                key = "s" if abs(delta) > 135 else ("a" if delta > 0 else "d")
+                self.send_key(key)
+                self.sleep(0.3)
+                self.middle_click()
+                self.sleep(0.75)
+            self.next_frame()
+        self.log_warning("未能确认朝向恢复, 继续战斗流程")
+
     def do_combat_and_claim(self):
         self.log_info("战斗前检查是否有上次未领取的BOSS宝箱")
+        initial_angle = self.world_angle()
         if self.rotate_and_find_treasure():
             self.log_info("发现BOSS宝箱, 跳过战斗")
         else:
             self.log_info("未发现BOSS宝箱, 调用战斗模块")
+            self._restore_heading(initial_angle)
             if self.walk_until_combat(run=True, delay=1):
                 if self.combat_once(retarget_turn=False) is TeamSurvivalStatus.WIPED:
                     self.log_warning("检测到团灭")

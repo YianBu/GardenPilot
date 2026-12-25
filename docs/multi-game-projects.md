@@ -192,6 +192,10 @@ def run_game_tasks(module, keys, ctx, on_finished):
 游戏数量少时可以直接放在左侧导航；超过五六个后，再加一个「游戏库」首页，
 用卡片进入各游戏页面。第一版不必提前做游戏库。
 
+> 2026-12-22 更新：已有五个游戏，已实现「游戏库」页（`garden_pilot/ui_library.py`）。
+> 左侧导航固定为 计划任务 / 游戏库 / 运行报告 / 日志 / 设置；各游戏页从游戏库卡片进入，
+> 侧栏高亮游戏库，页头带「← 游戏库」返回按钮；`_show_nav()` 仍接受游戏名以便自动流程切页。
+
 ### 6. 设置和资源
 
 - 每个游戏使用 `config/<game>.json`，模块负责默认值、字段校验和旧版本迁移；
@@ -344,7 +348,7 @@ def run_game_tasks(module, keys, ctx, on_finished):
 3. 新建 `garden_pilot/modules/<game>.py`，提供 `task_specs()`、`schedule_modules()`、
    `build_task()` 和 `close_session()`。
 4. 在 `garden_pilot/modules/registry.py` 的 `REGISTRY` 里登记新模块。
-5. 如果页面需要专属设置表单，在 `garden_app.py` 增加页面构建器；否则通用分段页（每日任务 / 周常任务）会自动出现。
+5. 如果页面需要专属设置表单，在游戏模块里重写 `build_page(window)` 返回自定义页面；否则 `GenericGamePage` 通用分段页（每日任务 / 周常任务）会自动出现，不需要改 `garden_app.py`。
 6. 在 `GardenPilot.spec` 收集新模块的模板、模型和图标，并运行离线自检。
 
 接入时优先复用 `garden_pilot/capture.py`、`input.py`、`ocr.py`、`run_reports.py` 和

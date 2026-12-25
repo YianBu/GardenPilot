@@ -60,7 +60,7 @@ def stamina_target(stamina: int, per_win: int = ENERGY_PER_WIN) -> int:
 
 
 def parse_stamina_text(text: str) -> tuple[int, int] | None:
-    """Parse ``current/cap`` from one OCR string, clamping bad values."""
+    """Parse ``current/cap`` from one OCR string, rejecting contradictory values."""
     if not text:
         return None
     cleaned = text.replace(" ", "").replace("／", "/").replace(",", "")
@@ -70,10 +70,8 @@ def parse_stamina_text(text: str) -> tuple[int, int] | None:
     current, cap = int(match.group(1)), int(match.group(2))
     if cap < 50 or cap > 99999:
         return None
-    if current < 0:
-        current = 0
     if current > cap:
-        current = cap
+        return None
     return current, cap
 
 
@@ -121,14 +119,24 @@ class VolleyballEnergyTask(VolleyballTask):
         self._action_until = 0.0
         self._pending_finish = False
         self._pending_completed = False
+        self.probe_only = False
+        self.can_start = lambda: True
+        self.energy_progress = None
+
+    def _observe_balance(self, balance):
+        self.info_set("EnergyBalance", balance)
+        if self.energy_progress:
+            self.energy_progress(balance)
 
     # ------------------------------------------------------------------ run
     def do_run(self):
         self.config[self.CONF_MODE] = self.MODE_WC
-        self.config[self.CONF_REPEAT_RECEIVE_PASS] = True
         try:
             while not self.exit_is_set() and not self._done:
                 try:
+                    if not self.can_start():
+                        self.info_set("EnergyReason", "停止开局，等待下次核验")
+                        return
                     self._cycle()
                 except _BatchFinished as finished:
                     self._safe_finish_batch(finished)
@@ -173,31 +181,22 @@ class VolleyballEnergyTask(VolleyballTask):
             raise _NeedRecovery("游戏画面不可用")
 
         if self._result_state() is not None:
-            if self._start_stamina is None:
-                self._assume_default_batch()
             self.handle_match_end()
             return
 
         scene = self._scene()
         if scene == "match":
-            if self._start_stamina is None:
-                self._assume_default_batch()
             self._play_match()
             return
-
         if self._start_stamina is None:
-            # 流程一开始（还在大世界/球场）就先按 M 打开地图查看活力：
-            # 已经是 0/上限时直接视为完成，不再进入都市大亨、排球之星等界面。
-            if scene in ("world", "court", "weekly"):
-                self._prepare_batch(initial=True)
-                if self._done:
-                    return
+            if scene not in ("world", "court"):
+                self._signal_relaunch("未确认大世界或新秀球场，取消开局")
+                return
+            self._prepare_batch(initial=True)
+            if self._done:
+                return
             if not self._ensure_court():
                 raise _NeedRecovery("未能到达排球场")
-            if self._start_stamina is None:
-                self._prepare_batch()
-                if self._done:
-                    return
 
         if self._target and self._wins >= self._target:
             self._safe_finish_batch(_BatchFinished())
@@ -546,23 +545,15 @@ class VolleyballEnergyTask(VolleyballTask):
 
     # --------------------------------------------------------------- stamina
     def _prepare_batch(self, initial: bool = False) -> None:
-        value = None
-        for attempt in range(1, 6):
-            value = self._read_stamina_map()
-            if value is not None:
-                break
-            if initial:
-                self.log_warning(f"排球清活力：开局活力读取 {attempt}/5 失败")
-                self.sleep(1.0)
-            else:
-                self.log_warning(f"排球清活力：开始活力读取 {attempt}/5 失败")
-                self._ensure_court()
+        value = self._read_stamina_map()
         if value is None:
-            self.log_warning("排球清活力：开始活力连续 5 次读取失败，按 700/700 处理")
-            value = (DEFAULT_STAMINA_CAP, DEFAULT_STAMINA_CAP)
+            self.info_set("EnergyReason", "地图活力读数待核验，未开赛")
+            self._done = True
+            return
 
         self._start_stamina, self._cap = value
-        self._target = stamina_target(self._start_stamina)
+        self._observe_balance(self._start_stamina)
+        self._target = min(3, stamina_target(self._start_stamina))
         self._wins = 0
         self._losses = 0
         self.log_info(
@@ -576,26 +567,25 @@ class VolleyballEnergyTask(VolleyballTask):
             self.info_set("EnergyReason", "开始活力为 0")
             self.log_info("排球清活力：开始活力已经是 0/上限，直接完成")
 
-    def _assume_default_batch(self) -> None:
-        self._start_stamina = DEFAULT_STAMINA_CAP
-        self._cap = DEFAULT_STAMINA_CAP
-        self._target = stamina_target(DEFAULT_STAMINA_CAP)
-        self._wins = 0
-        self._losses = 0
-        self.log_info("排球清活力：从比赛/结算中途启动，先按 700/700 估算，结束后再读图校正")
+        elif self.probe_only:
+            self.info_set("EnergyReason", "余额已核验，延后开赛")
+            self._done = True
 
     def _read_stamina_map(self, tries: int = 3) -> tuple[int, int] | None:
         for _ in range(max(1, tries)):
-            if not self._open_map():
-                self._close_map()
-                continue
-            for _ in range(3):
+            if not self.can_start() or not self._open_map():
+                return None
+            previous = None
+            for _ in range(4):
+                if self.next_frame() is None or not self.find_one(Labels.map_zoom_in, threshold=0.70):
+                    return None
                 value = self._ocr_stamina()
-                if value is not None:
-                    self._close_map()
-                    return value
+                if value is not None and value == previous:
+                    return value if self._close_map() else None
+                previous = value
                 self.sleep(0.6)
-            self._close_map()
+            if not self._close_map():
+                return None
         return None
 
     def _open_map(self) -> bool:
@@ -642,7 +632,7 @@ class VolleyballEnergyTask(VolleyballTask):
                 continue
             text = "".join(item.name for item in items)
             value = parse_stamina_text(text)
-            if value is not None:
+            if value is not None and value[1] == DEFAULT_STAMINA_CAP:
                 self.log_info(f"排球清活力：读图活力 {value[0]}/{value[1]}")
                 return value
         return None
@@ -768,6 +758,8 @@ class VolleyballEnergyTask(VolleyballTask):
 
     def _click_start_button(self, wait_players: float = 0.0) -> bool:
         item = self._ocr_find("开始比赛|開始比賽", START_BUTTON_BOX)
+        if not self.can_start() or self._start_stamina is None or self.probe_only:
+            raise _NeedRecovery("未获准开局")
         if item is not None:
             self.operate_click(item, after_sleep=1.2, down_time=self.CLICK_DOWN_TIME)
         else:
@@ -780,8 +772,6 @@ class VolleyballEnergyTask(VolleyballTask):
 
     # ------------------------------------------------------------------ match
     def _play_match(self) -> None:
-        self._play_count = 0
-        self._landing_seen = False
         self._set_move_keys(set())
         try:
             self.auto_play()
@@ -836,7 +826,6 @@ class VolleyballEnergyTask(VolleyballTask):
 
         if self._has_insufficient_energy():
             self._wins += 1
-            self._losses += 0
             self.log_info(
                 f"排球清活力：第 {self._wins} 场结算出现「都市活力不足」，活力已清空"
             )
@@ -846,6 +835,7 @@ class VolleyballEnergyTask(VolleyballTask):
             raise _BatchFinished(completed=True)
 
         if state == "WIN":
+            self._losses = 0
             self._wins += 1
             remaining = max(0, (self._start_stamina or 0) - self._wins * ENERGY_PER_WIN)
             self.log_info(
@@ -855,7 +845,7 @@ class VolleyballEnergyTask(VolleyballTask):
         elif state == "LOSE":
             self._losses += 1
             self.log_info(
-                f"排球清活力：第 {self._wins} 场后 LOSE（累计失败 {self._losses}，不扣活力）"
+                f"排球清活力：第 {self._wins} 场后 LOSE（连续失败 {self._losses}，不扣活力）"
             )
         else:
             self.log_warning("排球清活力：结算未识别 WIN/LOSE，按安全策略离开后读图")
@@ -864,7 +854,7 @@ class VolleyballEnergyTask(VolleyballTask):
             self._leave_result()
             raise _BatchFinished(unknown=True)
 
-        if self._wins >= self._target:
+        if self._wins >= self._target or self._losses >= 3 or not self.can_start():
             self.log_info(
                 f"排球清活力：本批胜利 {self._wins}/{self._target}，离开结算并读图验证"
             )
@@ -885,6 +875,9 @@ class VolleyballEnergyTask(VolleyballTask):
                 vertical_variance=0.005,
             )
             if box is not None:
+                if not self.can_start() or self._start_stamina is None or self.probe_only:
+                    self._leave_result()
+                    raise _BatchFinished()
                 self.operate_click(box, after_sleep=1.2, down_time=self.CLICK_DOWN_TIME)
                 self._action_until = time.time() + 3.0
                 if self.wait_until(self._in_match, time_out=25.0):
@@ -920,7 +913,7 @@ class VolleyballEnergyTask(VolleyballTask):
 
     def _has_insufficient_energy(self) -> bool:
         text = self._ocr_text(INSUFFICIENT_BOX)
-        return "活力不足" in text
+        return "都市活力不足" in text.replace(" ", "")
 
     def _finish_batch(self, finished: _BatchFinished) -> None:
         self._pending_finish = False
@@ -944,6 +937,7 @@ class VolleyballEnergyTask(VolleyballTask):
             self._signal_relaunch("结束活力连续读取失败")
             return
         end, cap = value
+        self._observe_balance(end)
         consumed = max(0, (self._start_stamina or 0) - end)
         self.log_info(f"排球清活力：结束活力 {end}/{cap}，本批实际消耗 {consumed}")
         if end <= 0:
@@ -959,10 +953,10 @@ class VolleyballEnergyTask(VolleyballTask):
             self._no_progress += 1
             self.log_warning(
                 f"排球清活力：本批实际活力没有下降（{start} -> {end}），"
-                f"连续 {self._no_progress}/5 批"
+                f"连续 {self._no_progress}/2 批"
             )
-            if self._no_progress >= 5:
-                self._signal_relaunch("连续 5 批实际活力未下降")
+            if self._no_progress >= 2:
+                self._signal_relaunch("连续 2 批实际活力未下降")
                 return
         else:
             self._no_progress = 0
@@ -970,7 +964,7 @@ class VolleyballEnergyTask(VolleyballTask):
         self._batch += 1
         self._start_stamina = end
         self._cap = cap
-        self._target = stamina_target(end)
+        self._target = min(3, stamina_target(end))
         self._wins = 0
         self._losses = 0
         self.log_info(
@@ -990,21 +984,7 @@ class VolleyballEnergyTask(VolleyballTask):
                 self._signal_relaunch(str(error))
 
     def _read_end_stamina(self) -> tuple[int, int] | None:
-        for attempt in range(1, 6):
-            value = self._read_stamina_map()
-            if value is not None:
-                return value
-            self.log_warning(f"排球清活力：结束活力读取 {attempt}/5 失败")
-            self._ensure_court()
-        # Re-walk the pre-match flow once before escalating to a game relaunch.
-        self.log_warning("排球清活力：结束读图重试 5 次失败，重走赛前流程后再读")
-        if self._ensure_court():
-            for attempt in range(1, 6):
-                value = self._read_stamina_map()
-                if value is not None:
-                    return value
-                self.log_warning(f"排球清活力：结束活力二次读取 {attempt}/5 失败")
-        return None
+        return self._read_stamina_map()
 
     def _log_end_stamina(self, best_effort: bool = False) -> None:
         if best_effort:
@@ -1015,6 +995,7 @@ class VolleyballEnergyTask(VolleyballTask):
             self.log_info("排球清活力：未能读取结束活力，按结算「活力不足」判定清空")
             return
         end, cap = value
+        self._observe_balance(end)
         consumed = max(0, (self._start_stamina or 0) - end)
         self.log_info(f"排球清活力：结束活力 {end}/{cap}，实际消耗 {consumed}")
 

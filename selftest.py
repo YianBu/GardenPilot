@@ -21,17 +21,11 @@ from garden_pilot.ww.runner import GardenRunner
 from garden_pilot.vision import Matcher
 from garden_pilot.window import find_game_window
 
-# 让 QApplication 实例在整个进程期间存活，避免检查函数返回后 Qt 对象提前析构导致退出时崩溃。
-_QT_APP = None
+from garden_pilot import selftest_kit
 
 
 def _qt_app():
-    global _QT_APP
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication.instance() or QApplication([])
-    _QT_APP = app
-    return app
+    return selftest_kit.qt_app()
 
 
 def check_templates() -> TemplateSet:
@@ -119,9 +113,13 @@ def check_logic(templates: TemplateSet) -> None:
     assert runner.in_team(), "team HUD detection failed"
     best = runner.find_best_garden_feature()
     assert best is not None and best.name == "garden_get_skip", best
-    assert runner.is_garden_done(["6000", "6000"]), "double 6000 should mean finished"
-    assert not runner.is_garden_done(["6000"]), "single 6000 should mean not finished"
     from garden_pilot.ww import garden_logic as gl
+
+    assert runner.is_garden_done(["6000", "6000"]), "double 6000 should mean finished"
+    assert runner.is_garden_done(["6000"]), "未知读数要退出并复核，不能自动再开"
+    assert not gl.is_weekly_garden_completed(["6000"])
+    assert gl.garden_progress(["4200/6000"]) == 4200
+    assert gl.garden_progress(["4200/6000", "6000/6000"]) is None
     assert gl.is_weekly_garden_completed(["6000/6000"])
     assert gl.is_weekly_garden_completed(["本周 6000/6000"])
     assert not gl.is_weekly_garden_completed(["0/6000"])
@@ -180,7 +178,12 @@ def check_daily_tasks() -> None:
         build_wake_task_xml,
         task_arguments,
     )
-    from garden_pilot.tasks import TASK_SPECS, get_spec, report_task_label
+    from garden_pilot.tasks import (
+        TASK_SPECS,
+        get_spec,
+        notification_task_label,
+        report_task_label,
+    )
 
     keys = [spec.key for spec in TASK_SPECS]
     assert keys == [
@@ -189,6 +192,8 @@ def check_daily_tasks() -> None:
         "nte_fishing",
         "nte_volleyball",
         "nte_volleyball_energy",
+        "nte_trackless",
+        "nte_fish_frenzy",
         "nte_daily",
         "nte_coffee",
         "nte_store",
@@ -200,6 +205,18 @@ def check_daily_tasks() -> None:
         "nte_hunter",
         "dna_daily",
         "dna_mijin",
+        "ap_daily",
+        "ap_home_daily",
+        "ap_commission_daily",
+        "ap_claim_daily",
+        "ap_home_order",
+        "sp_daily",
+        "sp_estate",
+        "sp_mail",
+        "sp_training",
+        "sp_roam",
+        "sp_detective",
+        "sp_coffee",
     ], keys
     spec = get_spec("garden")
     assert spec.name == "鸣潮-周常乐园"
@@ -210,8 +227,25 @@ def check_daily_tasks() -> None:
     assert get_spec("nte_volleyball").name == "异环-排球之星"
     assert get_spec("nte_volleyball_energy").name == "异环-排球清活力"
     assert get_spec("nte_fishing").name == "异环-钓鱼"
+    assert get_spec("nte_trackless").name == "异环-轨外之境"
+    assert get_spec("nte_fish_frenzy").name == "异环-渔获大作战"
+    assert get_spec("nte_trackless").weekly and get_spec("nte_fish_frenzy").weekly
     assert get_spec("nte_city_delivery").name == "运通全城"
     assert get_spec("dna_mijin").name == "二重螺旋-迷津"
+    assert get_spec("ap_daily").name == "蓝色星原每日"
+    assert get_spec("ap_home_daily").name == "家园每日"
+    assert get_spec("ap_commission_daily").name == "委托每日"
+    assert get_spec("ap_claim_daily").name == "每日收菜"
+    assert get_spec("ap_home_order").name == "一键家园订单"
+    assert get_spec("sp_daily").name == "白银之城每日"
+    assert get_spec("sp_estate").name == "城市地产"
+    assert get_spec("sp_mail").name == "邮件"
+    assert get_spec("sp_training").name == "历练"
+    assert get_spec("sp_roam").name == "城中漫游/足迹"
+    assert get_spec("sp_detective").name == "侦探行令"
+    assert get_spec("sp_coffee").name == "白银之城-咖啡工坊"
+    assert get_spec("sp_coffee").weekly and get_spec("sp_coffee").weekly_day == 0
+    assert get_spec("sp_coffee").group == "周常任务"
 
     assert _parse_time("09:30") == (9, 30)
     assert _start_boundary(9, 30)
@@ -279,7 +313,8 @@ def check_daily_tasks() -> None:
     scheduler.create_logon_task()
     assert captured["name"] == AUTOSTART_TASK_NAME
     assert "LogonTrigger" in captured["xml"]
-    assert "--background" in captured["xml"]
+    assert "--background" not in captured["xml"]
+    assert "--tray" not in captured["xml"]
 
     wake_xml = build_wake_task_xml(
         ["07:00", "10:00", "07:00"],
@@ -291,10 +326,32 @@ def check_daily_tasks() -> None:
     assert "<ScheduleByWeek>" not in wake_xml
     assert "--background" in wake_xml
     assert "--tasks" not in wake_xml
+    assert "<WakeToRun>true</WakeToRun>" in wake_xml
+    no_wake_xml = build_wake_task_xml(
+        ["07:00"],
+        r"C:\GardenPilot\GardenPilot.exe",
+        r"C:\GardenPilot",
+        wake_to_run=False,
+    )
+    assert "<WakeToRun>false</WakeToRun>" in no_wake_xml
+    source_wake_xml = build_wake_task_xml(
+        ["07:00"],
+        r"C:\venv\Scripts\pythonw.exe",
+        r"C:\GardenPilot",
+        wake_to_run=True,
+        launch_args='"C:\\GardenPilot\\garden_app.py"',
+    )
+    assert (
+        '<Arguments>"C:\\GardenPilot\\garden_app.py" --background</Arguments>'
+        in source_wake_xml
+    )
     scheduler.sync_wake_task(["07:00"])
     assert captured["name"] == WAKE_TASK_NAME
     assert "--tasks" not in captured["xml"]
-    assert "--background" in captured["xml"]
+    assert "garden_app.py\" --background</Arguments>" in captured["xml"]
+    assert "<WakeToRun>true</WakeToRun>" in captured["xml"]
+    scheduler.sync_wake_task(["07:00"], wake_to_run=False)
+    assert "<WakeToRun>false</WakeToRun>" in captured["xml"]
 
     class FakeAction:
         def __init__(self, path="", arguments=""):
@@ -400,6 +457,12 @@ def check_daily_tasks() -> None:
     loaded_app = load_app_settings(app_path)
     assert loaded_app.close_action == "exit"
     assert loaded_app.autostart_enabled is True
+    assert loaded_app.wake_for_plans is True
+    save_app_settings(
+        AppSettings(close_action="exit", autostart_enabled=True, wake_for_plans=False),
+        app_path,
+    )
+    assert load_app_settings(app_path).wake_for_plans is False
     app_path.unlink(missing_ok=True)
 
     from garden_pilot.tasks.base import PilotTask
@@ -445,9 +508,18 @@ def check_daily_tasks() -> None:
         "daily",
         "nte_routine",
         "dna_daily",
+        "ap_daily",
+        "sp_daily",
     ]
     assert schedule_plan_name(["daily"]) == "鸣潮每日"
     assert schedule_plan_name(["nte_routine"]) == "异环每日"
+    assert schedule_plan_name(["ap_daily"]) == "蓝色星原每日"
+    assert schedule_plan_name(["sp_daily"]) == "白银之城每日"
+    assert schedule_plan_name(["sp_coffee"]) == "白银之城-咖啡工坊"
+    assert report_task_label(["ap_daily", "ap_home_daily"]) == "蓝色星原每日"
+    assert report_task_label(["sp_daily", "sp_estate"]) == "白银之城每日"
+    assert report_task_label(["sp_daily", "sp_coffee"]) == "白银之城每日"
+    assert notification_task_label(["sp_coffee"]) == "白银之城-咖啡工坊"
     assert schedule_plan_name(["garden"]) == "鸣潮-周常乐园"
     assert schedule_plan_name(["nte_volleyball"]) == "异环-排球之星"
     assert schedule_plan_name(["nte_volleyball_energy"]) == "异环-排球清活力"
@@ -484,1054 +556,12 @@ def check_daily_tasks() -> None:
     print("每日任务与计划任务核心逻辑通过")
 
 
-def check_ww() -> None:
-    """WuWa package split: paths, settings, bridge helpers and offscreen UI."""
-    import tempfile
-    from datetime import datetime
 
-    from garden_pilot import daily_bridge
-    from garden_pilot.ww import (
-        DEFAULT_SETTINGS,
-        ENGINE_DIR,
-        FARM_CULTIVATION,
-        FARM_FORGERY,
-        FARM_SIMULATION,
-        FARM_TACET,
-        GAME_START_TIMEOUT,
-        RUNTIME_DIR,
-        load_settings,
-        prepare_configs,
-        save_settings,
-        should_check_weekly_garden,
-    )
-    from garden_pilot.ww import bridge
-    from garden_pilot.ww import settings as ww_settings
-    from garden_pilot.ww.runtime import WwEngineController, WwEngineWorker
-    from garden_pilot.runner import GardenRunner as LegacyGardenRunner
-    from garden_pilot.ww.runner import GardenRunner
 
-    assert ENGINE_DIR == GARDEN_DIR / "garden_pilot" / "ww" / "engine"
-    assert RUNTIME_DIR == GARDEN_DIR / "garden_pilot" / "runtime"
-    assert daily_bridge.ENGINE_DIR == ENGINE_DIR
-    assert daily_bridge.RUNTIME_DIR == RUNTIME_DIR
-    assert daily_bridge.GAME_START_TIMEOUT == GAME_START_TIMEOUT == 900
-    assert (ENGINE_DIR / "config.py").is_file()
-    assert (ENGINE_DIR / "assets" / "echo_model" / "echo.onnx").is_file()
-    assert (RUNTIME_DIR / "gpcore" / "__init__.py").is_file()
-    assert (RUNTIME_DIR / "pyappify" / "__init__.py").is_file()
-    assert LegacyGardenRunner is GardenRunner
 
-    assert should_check_weekly_garden(datetime(2026, 12, 14, 9, 0)) is True
-    assert should_check_weekly_garden(datetime(2026, 12, 18, 9, 0)) is False
-    assert bridge._stage_text("wait main") == "等待进入大世界"
-    assert bridge._stage_text("in main") == "已进入大世界"
-    assert bridge._log_text("wait_login") == "等待登录界面"
-    assert bridge._log_text("Click Start Game!") == "点击开始游戏"
-    assert bridge._log_text("Daily Task Completed") == "每日任务已完成"
-    assert bridge._is_noisy_log("angle: 1")
-    assert bridge._engine_error_text("Start task failed: boom") == "任务启动失败：boom"
-    assert bridge._wants_raw_log_line("2026 ERROR boom")
-    assert not bridge._wants_raw_log_line("windows_graphics: frame")
-    assert bridge._FARM_LABELS[FARM_CULTIVATION] == "培养目标"
-    assert bridge._FARM_LABELS[FARM_TACET] == "凝素领域（声骸）"
-    assert bridge._FARM_LABELS[FARM_FORGERY] == "铸境研炼"
-    assert bridge._FARM_LABELS[FARM_SIMULATION] == "模拟领域"
-    assert bridge.WINDOW_SIZE == (1920, 1080)
-    assert callable(bridge.ensure_window_size) and callable(bridge._watch_game_window_size)
-    engine_config_text = (ENGINE_DIR / "config.py").read_text(encoding="utf-8")
-    assert "'resize_to': [(1920, 1080)" in engine_config_text
 
-    with tempfile.TemporaryDirectory(prefix="gp_ww_check_") as temp:
-        root = Path(temp)
-        old_settings_path = ww_settings.SETTINGS_PATH
-        old_config_dir = ww_settings.CONFIG_DIR
-        old_week_check = ww_settings.should_check_weekly_garden
-        try:
-            ww_settings.SETTINGS_PATH = root / "config" / "daily_settings.json"
-            ww_settings.CONFIG_DIR = root / "configs"
-            assert ww_settings.load_settings() == DEFAULT_SETTINGS
-            custom = dict(DEFAULT_SETTINGS)
-            custom.update(
-                {
-                    "farm": FARM_FORGERY,
-                    "tacet_index": 7,
-                    "forgery_index": 9,
-                    "material": "Resonator EXP",
-                    "check_garden": True,
-                    "merge_echo": True,
-                    "farm_4c": True,
-                    "exit_after": True,
-                    "auto_target": False,
-                    "use_liberation": False,
-                    "switch_healer": False,
-                    "iuno_c6": True,
-                    "roccia_c6": True,
-                    "chisa_dps": True,
-                    "suoming_dps": True,
-                }
-            )
-            ww_settings.save_settings(custom)
-            assert ww_settings.load_settings()["farm"] == FARM_FORGERY
-            ww_settings.should_check_weekly_garden = lambda _now=None: True
-            ww_settings.prepare_configs(custom)
-            daily = json.loads(
-                (ww_settings.CONFIG_DIR / "DailyTask.json").read_text(encoding="utf-8")
-            )
-            assert daily["Which to Farm"] == FARM_FORGERY
-            assert daily["Which Tacet Suppression to Farm"] == 7
-            assert daily["Which Forgery Challenge to Farm"] == 9
-            assert daily["Material Selection"] == "Resonator EXP"
-            assert daily["Additional Tasks to Run After Daily Task"] == [
-                "Check Weekly Garden",
-                "Merge Echo If discarded > 1000",
-                "Teleport and Farm 4C Echo",
-            ]
-            assert daily["Exit After Task"] is True
-            assert "Farm Nightmare Nest for Daily Echo" not in daily
-            chars = json.loads(
-                (ww_settings.CONFIG_DIR / "Character Config.json").read_text(encoding="utf-8")
-            )
-            assert all(
-                chars[key] is True
-                for key in ("Iuno C6", "Roccia C6", "Chisa DPS", "Suoming DPS")
-            )
-            combat = json.loads(
-                (ww_settings.CONFIG_DIR / "AutoCombatTask.json").read_text(encoding="utf-8")
-            )
-            assert combat["_enabled"] is True
-            assert combat["Auto Target"] is False
-            assert combat["Use Liberation"] is False
-            assert combat["Switch to Healer before and after Combat"] is False
-            echo = json.loads(
-                (ww_settings.CONFIG_DIR / "FarmEchoTask.json").read_text(encoding="utf-8")
-            )
-            assert echo["Teleport to Boss"] == "Boss Challenge"
-            assert echo["Repeat Farm Count"] == 10000
-        finally:
-            ww_settings.SETTINGS_PATH = old_settings_path
-            ww_settings.CONFIG_DIR = old_config_dir
-            ww_settings.should_check_weekly_garden = old_week_check
 
-    worker = WwEngineWorker("daily", {"farm": FARM_CULTIVATION})
-    assert not worker.stop_event.is_set()
-    worker.stop()
-    assert worker.stop_event.is_set()
-    controller = WwEngineController()
-    assert controller.worker is None and controller.thread is None
-    assert controller.stop() is False
-    assert controller.shutdown(10) is True
 
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import (
-        QApplication,
-        QCheckBox,
-        QGroupBox,
-        QLabel,
-        QPushButton,
-        QRadioButton,
-    )
-
-    from garden_pilot.ww.ui import WwDailyPage, WwPage, WwWeeklyPage
-
-    app = _qt_app()
-    page = WwPage()
-    assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务"]
-    assert page.current_index() == 0
-    page.show_tab(1)
-    assert page.current_index() == 1 and page.tab_buttons[1].isChecked()
-    assert page.weekly.TASKS[0][0] == "garden"
-    assert isinstance(page.daily, WwDailyPage)
-    assert isinstance(page.weekly, WwWeeklyPage)
-    daily = page.daily
-    assert sorted(button.text() for button in daily.findChildren(QPushButton)) == [
-        "停止",
-        "编辑",
-        "运行任务",
-    ]
-    # 方向 A 运行台：原有 QGroupBox 换成卡片与步骤流水线。
-    assert not daily.findChildren(QGroupBox)
-    from PySide6.QtWidgets import QFrame
-
-    card_names = [
-        frame.objectName()
-        for frame in daily.findChildren(QFrame)
-        if frame.objectName() in ("daCard", "daActionBar")
-    ]
-    assert card_names.count("daCard") == 3 and card_names.count("daActionBar") == 1
-    assert [radio.text() for radio in daily.findChildren(QRadioButton)] == [
-        "培养目标",
-        "凝素领域（声骸）",
-        "铸境研炼",
-        "模拟领域",
-    ]
-    assert [box.text() for box in daily.findChildren(QCheckBox)] == [
-        "检查每周乐园",
-        "已弃置声骸超过 1000 时融合",
-        "传送并刷取 4C 声骸",
-        "完成后退出游戏",
-    ]
-    hints = [label.text() for label in daily.findChildren(QLabel)]
-    assert "登录后领取月卡、日常奖励和邮件，并按所选目标刷取体力副本。" in hints
-    assert "流程日志" in hints
-    # 配置默认折叠为摘要，点「编辑」展开 / 收起。
-    assert daily.editor.isHidden() and not daily.summary.isHidden()
-    daily.edit_button.click()
-    assert not daily.editor.isHidden() and daily.summary.isHidden()
-    daily.edit_button.click()
-    assert daily.editor.isHidden() and not daily.summary.isHidden()
-    # 步骤流水线：由日志行与状态文本驱动。
-    daily.log_view.clear()
-    daily.set_running(True)
-    assert daily._step_states.get("launch") == "running"
-    daily.log_view.appendPlainText("07:12:04 每日任务：等待进入大世界…")
-    assert daily._step_states.get("launch") == "done"
-    assert daily._step_states.get("login") == "running"
-    daily.log_view.appendPlainText("07:12:40 打开每日任务")
-    assert daily._step_states.get("farm") == "running"
-    daily.log_view.appendPlainText("07:15:00 步骤：领取每日任务奖励")
-    assert daily._step_states.get("farm") == "done"
-    assert daily._step_states.get("reward") == "running"
-    daily.status_label.setText("已完成")
-    assert all(daily._step_states[key] == "done" for key in daily._run_step_keys)
-    daily.set_running(False)
-    daily.set_running(True)
-    assert daily._step_states.get("launch") == "running"
-    daily.status_label.setText("运行失败")
-    assert daily._step_states.get("launch") == "failed"
-    daily.set_running(False)
-    daily.status_label.setText("空闲")
-    daily.log_view.clear()
-    clicked: list[str] = []
-    daily.run_requested.connect(lambda: clicked.append("run"))
-    daily.run_button.click()
-    daily.stop_requested.connect(lambda: clicked.append("stop"))
-    daily.stop_button.setEnabled(True)
-    daily.stop_button.click()
-    assert clicked == ["run", "stop"]
-    page.deleteLater()
-    app.processEvents()
-    print("鸣潮模块结构、设置与界面自检通过")
-
-
-def check_nte_ui() -> None:
-    """NTE UI package split, shared config page factory and launcher helper."""
-    from copy import deepcopy
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QEventLoop, QTimer
-    from PySide6.QtWidgets import QApplication
-
-    from garden_pilot.nte import runtime as nte_runtime
-    from garden_pilot.nte.character_center_ui import (
-        NteCharacterCenterPanel as LegacyNteCharacterCenterPanel,
-    )
-    from garden_pilot.nte.settings import NteSettings
-    from garden_pilot.nte.ui import (
-        NTE_DAILY_ORDER,
-        NTE_DAILY_STEPS,
-        NteDailyPage,
-        NteGiftPanel,
-        NtePage,
-        NteWeeklyPage,
-    )
-    from garden_pilot.nte.ui import daily as nte_daily_ui
-    from garden_pilot.nte.ui.character_center import NteCharacterCenterPanel
-    from garden_pilot.nte.runtime import NteLaunchWorker, launch_nte_thread
-    from garden_pilot.ui_common import frame_to_pixmap
-
-    assert LegacyNteCharacterCenterPanel is NteCharacterCenterPanel
-    assert NTE_DAILY_STEPS["nte_gift"] == "gift"
-    assert NTE_DAILY_ORDER[0] == "nte_pilgrimage"
-    assert len(NTE_DAILY_STEPS) == 9
-    sample = frame_to_pixmap(np.zeros((8, 12, 3), dtype=np.uint8))
-    assert sample.width() == 12 and sample.height() == 8
-    colour_frame = np.zeros((4, 4, 3), dtype=np.uint8)
-    colour_frame[:, :] = (10, 20, 30)  # BGR
-    colour = frame_to_pixmap(colour_frame).toImage().pixelColor(0, 0)
-    assert (colour.red(), colour.green(), colour.blue()) == (30, 20, 10)
-
-    app = _qt_app()
-    old_load, old_save = nte_daily_ui.load_nte_settings, nte_daily_ui.save_nte_settings
-    saved: list[NteSettings] = []
-    nte_daily_ui.load_nte_settings = lambda: NteSettings()
-    nte_daily_ui.save_nte_settings = lambda settings: saved.append(deepcopy(settings))
-    try:
-        page = NtePage()
-        assert [button.text() for button in page.tab_buttons] == [
-            "每日任务",
-            "周常任务",
-            "羁遇赠礼",
-            "角色中心",
-        ]
-        assert page.current_index() == 0 and page.current_board is page.daily
-        assert page.stack.count() == 4
-        assert isinstance(page.daily, NteDailyPage)
-        assert isinstance(page.weekly, NteWeeklyPage)
-        assert isinstance(page.gift, NteGiftPanel)
-        assert page._character_center is None, "character center must be lazy"
-        assert isinstance(page.character_center, NteCharacterCenterPanel)
-        assert page.panels == [page.daily, page.weekly, page.gift]
-
-        assert page.daily.target_buttons["nte_anomaly_domain"].isChecked()
-        assert not page.daily.target_buttons["nte_hunter"].isChecked()
-        keys = page.daily.selected_keys()
-        assert keys[0] == "nte_routine"
-        assert saved[-1].routine_steps == ["domain", "coffee", "claim"]
-        assert saved[-1].extra_tasks == [
-            "nte_gift",
-            "nte_cinema",
-            "nte_store",
-            "nte_volleyball",
-            "nte_volleyball_energy",
-        ]
-        assert saved[-1].anomaly_domain_type == "exp"
-        assert saved[-1].pilgrimage_target
-        assert saved[-1].hunter_target == "音霸魔王"
-        assert hasattr(page.daily, "domain_type")
-        assert hasattr(page.daily, "pil_target")
-        assert hasattr(page.daily, "hunter_target")
-
-        page.daily.target_buttons["nte_pilgrimage"].setChecked(True)
-        page.daily.target_buttons["nte_hunter"].setChecked(True)
-        assert not page.daily.target_buttons["nte_anomaly_domain"].isChecked()
-        assert saved[-1].routine_steps == [
-            "pilgrimage",
-            "hunter",
-            "coffee",
-            "claim",
-        ]
-        page.daily.city_limit_spin.setValue(7)
-        page.daily.exit_after_check.setChecked(True)
-        assert saved[-1].city_delivery_limit == 7
-        assert saved[-1].exit_after_task is True
-
-        emitted: list[tuple[str, object]] = []
-        page.run_requested.connect(lambda board: emitted.append(("run", board)))
-        page.stop_requested.connect(lambda board: emitted.append(("stop", board)))
-        page.snapshot_requested.connect(lambda board: emitted.append(("snap", board)))
-        page.daily.start_button.click()
-        page.weekly.run_requested.emit(page.weekly)
-        page.gift.run_requested.emit(page.gift)
-        page.daily.snapshot_requested.emit(page.daily)
-        page.daily.stop_requested.emit(page.daily)
-        assert emitted == [
-            ("run", page.daily),
-            ("run", page.weekly),
-            ("run", page.gift),
-            ("snap", page.daily),
-            ("stop", page.daily),
-        ], emitted
-
-        page.show_tab(3)
-        assert page.current_board is page.daily
-        page.show_tab(1)
-        assert page.current_board is page.weekly
-        page.show_tab(2)
-        assert page.current_board is page.gift
-        page.show_tab(3)
-        assert page.current_board is page.gift
-        page.deleteLater()
-        app.processEvents()
-    finally:
-        nte_daily_ui.load_nte_settings = old_load
-        nte_daily_ui.save_nte_settings = old_save
-
-    real_launch = nte_runtime.launch_nte
-    calls: list[str] = []
-    dones: list[bool] = []
-    thread_done: list[bool] = []
-
-    def fake_launch(log, stop_event):
-        log("hello launcher")
-        return True
-
-    def on_launcher_finished(ok):
-        dones.append(ok)
-        loop.quit()
-
-    def on_launcher_thread_done():
-        thread_done.append(True)
-
-    nte_runtime.launch_nte = fake_launch
-    try:
-        loop = QEventLoop()
-        thread, worker = launch_nte_thread(
-            None,
-            log_targets=(calls.append,),
-            finished_targets=(on_launcher_finished,),
-            thread_finished=on_launcher_thread_done,
-        )
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-        timer.start(3000)
-        loop.exec()
-        timer.stop()
-        deadline = time.time() + 2.0
-        while not thread_done and time.time() < deadline:
-            app.processEvents()
-            time.sleep(0.01)
-        assert calls == ["hello launcher"], calls
-        assert dones == [True], dones
-        assert thread_done == [True], thread_done
-        worker = None
-        thread = None
-    finally:
-        nte_runtime.launch_nte = real_launch
-
-    worker = NteLaunchWorker()
-    assert not worker.stop_event.is_set()
-    worker.stop()
-    assert worker.stop_event.is_set()
-    print("异环模块结构、配置页与界面自检通过")
-
-
-class FakeKeyInput:
-    def __init__(self) -> None:
-        self.keys: list[str] = []
-        self.clicks: list[tuple[int, int]] = []
-
-    def client_size(self) -> tuple[int, int]:
-        return 1920, 1080
-
-    def press(self, name, times=1, interval=0.12, down_time=0.05) -> None:
-        self.keys.extend([name] * times)
-
-    def send_key(self, name, down_time=0.05) -> None:
-        self.keys.append(name)
-
-    def key_down(self, name) -> None:
-        self.keys.append("+" + name)
-
-    def key_up(self, name) -> None:
-        self.keys.append("-" + name)
-
-    def click_norm(self, x, y, down_time=0.2, after_sleep=0.0) -> None:
-        self.clicks.append((round(x * 1920), round(y * 1080)))
-
-    def click_px(self, x, y, down_time=0.2, after_sleep=0.0) -> None:
-        self.clicks.append((x, y))
-
-    def right_click_norm(self, x, y, down_time=0.08, after_sleep=0.0) -> None:
-        self.clicks.append((round(x * 1920), round(y * 1080)))
-
-    def scroll_px(self, x, y, notches) -> None:
-        pass
-
-    def hold(self, name, seconds, stop=None) -> None:
-        pass
-
-
-def check_nte() -> None:
-    from garden_pilot.errors import StopRequested
-    from garden_pilot.games import GAMES, get_game
-    from garden_pilot.nte.base import NteTask, color_percentage
-    from garden_pilot.nte.settings import NteSettings, load_settings, save_settings
-    from garden_pilot.nte.tasks.daily import _white_rectangles
-    from garden_pilot.nte.tasks.fishing import BAR_BOX, NteFishingTask
-    from garden_pilot.nte.tasks.anomaly import pilgrimage_runs_today
-    from garden_pilot.nte.vision import detect_bar_state, is_valid_bar_state
-    from garden_pilot.paths import TEMPLATE_DIR
-    from garden_pilot.tasks import group_by_game, group_task_keys
-
-    assert [game.name for game in GAMES] == ["鸣潮", "异环", "二重螺旋"]
-    nte_profile = get_game("nte")
-    assert nte_profile.exe_names[0] == "htgame.exe"
-    assert nte_profile.matches("other.exe", "nte-client", "Qt6QWindowIcon") <= 50
-    assert group_by_game(["garden", "nte_fishing"]) == [
-        ("wuthering", ["garden"]),
-        ("nte", ["nte_fishing"]),
-    ]
-    assert group_task_keys(
-        ["nte_volleyball", "garden", "nte_volleyball_energy", "dna_mijin"]
-    ) == ["nte_volleyball", "nte_volleyball_energy", "garden", "dna_mijin"]
-    assert group_task_keys(
-        ["garden", "nte_fishing", "dna_mijin", "nte_volleyball"]
-    ) == ["garden", "nte_fishing", "nte_volleyball", "dna_mijin"]
-    from garden_pilot.plans import (
-        Plan,
-        normalize_plan_keys,
-        split_plan_lanes,
-        task_lane,
-    )
-
-    legacy_plan = Plan.from_dict(
-        {
-            "name": "旧版每周任务",
-            "time_text": "08:00",
-            "repeat": "每周",
-            "days": [0],
-            "task_keys": ["nte_volleyball", "garden", "nte_volleyball_energy"],
-        }
-    )
-    assert legacy_plan.task_keys == ["nte_volleyball", "nte_volleyball_energy", "garden"]
-    assert "repeat" not in legacy_plan.to_dict() and "days" not in legacy_plan.to_dict()
-    dual_plan = Plan.from_dict(
-        {
-            "name": "双行计划",
-            "time_text": "06:00",
-            "task_keys": ["dna_daily", "daily", "nte_routine"],
-            "parallel_cloud": True,
-        }
-    )
-    assert dual_plan.task_keys == ["daily", "nte_routine", "dna_daily"]
-    assert dual_plan.client_task_keys == ["daily", "nte_routine"]
-    assert dual_plan.cloud_task_keys == ["dna_daily"]
-    assert "parallel_cloud" not in dual_plan.to_dict()
-    assert normalize_plan_keys(["dna_mijin", "garden", "dna_daily"]) == [
-        "garden",
-        "dna_mijin",
-        "dna_daily",
-    ]
-    assert task_lane("dna_daily") == "cloud"
-    assert task_lane("dna_mijin") == "cloud"
-    assert task_lane("daily") == "client"
-    assert task_lane("nte_routine") == "client"
-    assert split_plan_lanes(["daily", "nte_routine", "dna_daily"]) == (
-        ["dna_daily"],
-        ["daily", "nte_routine"],
-    )
-    assert split_plan_lanes(["dna_mijin", "garden", "dna_daily"]) == (
-        ["dna_mijin", "dna_daily"],
-        ["garden"],
-    )
-    from datetime import datetime as _dt
-
-    from garden_pilot.plans import OneOffPlan, one_off_games_on, strip_one_off_games
-
-    off = OneOffPlan(
-        id="oneoff-test", game="nte", date_text="2026-12-21", time_text="12:30"
-    )
-    assert off.module_key == "nte_routine" and off.task_key == "nte_routine"
-    assert off.applies_on("2026-12-21") and not off.applies_on("2026-12-22")
-    assert off.weekday_text == "周一"
-    assert off.due(_dt(2026, 12, 21, 12, 35), 10)
-    assert not off.due(_dt(2026, 12, 21, 12, 45), 10)
-    assert not off.due(_dt(2026, 12, 21, 12, 0), 10)
-    assert not off.due(_dt(2026, 12, 22, 12, 30), 10)
-    assert one_off_games_on("2026-12-21", [off]) == {"nte"}
-    assert one_off_games_on("2026-12-22", [off]) == set()
-    assert strip_one_off_games(["daily", "nte_routine", "dna_daily"], {"nte"}) == (
-        ["daily", "dna_daily"],
-        ["nte_routine"],
-    )
-    assert strip_one_off_games(["daily", "dna_daily"], set()) == (
-        ["daily", "dna_daily"],
-        [],
-    )
-    restored = OneOffPlan.from_dict(off.to_dict())
-    assert restored.module_key == "nte_routine" and restored.name.startswith("异环一次性")
-    assert restored.wait_previous is False
-    waited = OneOffPlan(
-        id="o2", game="dna", date_text="2026-12-22", time_text="08:00", wait_previous=True
-    )
-    assert OneOffPlan.from_dict(waited.to_dict()).wait_previous is True
-    try:
-        OneOffPlan(id="bad", game="unknown", date_text="2026-12-21", time_text="12:00")
-        raise AssertionError("unknown game must be rejected")
-    except ValueError:
-        pass
-    from garden_pilot.run_reports import RunReportRecorder
-
-    first_report = RunReportRecorder("二重螺旋每日", ["dna_daily"], ["dna"])
-    second_report = RunReportRecorder("鸣潮每日", ["daily"], ["wuthering"])
-    assert first_report.report_id != second_report.report_id
-
-    nte_templates = TemplateSet(TEMPLATE_DIR / "nte")
-    assert len(nte_templates.names()) >= 30
-    assert "fish_start" in nte_templates and "skip_dialog" in nte_templates
-    for name in (
-        "f5_panel",
-        "f5_coffee_panel",
-        "f4_panel",
-        "event_999nights_store",
-        "buy_max",
-        "teleport",
-        "map_zoom_in",
-        "bookshop_icon",
-        "fountain_icon",
-        "close_button",
-        "unlimit_gift",
-    ):
-        assert name in nte_templates, name
-
-    # 羁遇赠礼「被占用格子」识别：在构造帧的一个格子里贴上无限赠礼徽章，
-    # _blocked_slots 应能识别出来。
-    from garden_pilot.nte.ui.gift import GiftEditorWidget
-
-    class _StubGiftEditor:
-        _gift_templates = None
-        _blocked_slots = GiftEditorWidget._blocked_slots
-        _slot_crop = staticmethod(GiftEditorWidget._slot_crop)
-
-    badge = nte_templates.get("unlimit_gift").image
-    badge_frame = np.full((1080, 1920, 3), 128, np.uint8)
-    slot = GiftEditorWidget._slot_crop(badge_frame, 0)
-    assert slot is not None and slot.shape[0] >= badge.shape[0] and slot.shape[1] >= badge.shape[1]
-    slot[: badge.shape[0], : badge.shape[1]] = badge
-    assert _StubGiftEditor()._blocked_slots(badge_frame) == [0]
-
-    from garden_pilot.nte.tasks.routine import ROUTINE_STEPS
-
-    from garden_pilot.nte import launcher as nte_launcher
-
-    combat_templates = TemplateSet(nte_launcher.COMBAT_TEMPLATES)
-    for name in (
-        "volleyball_menu_city_tycoon",
-        "volleyball_menu_city_fun",
-        "volleyball_city_fun_title",
-        "volleyball_tile",
-        "volleyball_weekly",
-        "volleyball_teleport",
-        "volleyball_start_prompt",
-        "volleyball_energy_difficulty",
-        "volleyball_energy_stage",
-        "volleyball_energy_players",
-        "volleyball_result_leave",
-        "fishing_tile",
-        "fishing_booth",
-        "fishing_booth_panel",
-        "fishing_spot",
-        "fishing_panel_market",
-        "fishing_track",
-    ):
-        assert name in combat_templates, name
-
-    from garden_pilot.nte import combat_runner as nte_combat_runner
-
-    # The weekly roster starts with both team slots empty: first click the
-    # 主控 card, then the 队友 card in the first row.
-    assert 0.60 < nte_combat_runner.WEEKLY_PLAYER_POINTS[0][0] < 0.64
-    assert 0.69 < nte_combat_runner.WEEKLY_PLAYER_POINTS[1][0] < 0.72
-    replay = nte_combat_runner.volleyball_replay_operations(
-        *nte_combat_runner.WEEKLY_PLAYER_POINTS
-    )
-    assert [step["type"] for step in replay] == ["click", "click"]
-    assert replay[0]["x"] < replay[1]["x"]
-
-    class _StartupCapture:
-        def grab(self):
-            return np.zeros((180, 320, 3), np.uint8)
-
-    class _StartupInput:
-        hwnd = 0
-
-        def client_size(self):
-            return 320, 180
-
-    class _TextOcr:
-        def __init__(self, text):
-            self.text = text
-
-        def detections(self, _image):
-            return [(self.text, 5, 5, 20, 10)]
-
-    startup_task = NteTask(
-        _StartupCapture(), _StartupInput(), ocr=_TextOcr("版本1.0.0资源校验中"),
-        preview_interval=10,
-    )
-    startup_task.refresh()
-    assert startup_task.is_startup_screen()
-    world_task = NteTask(
-        _StartupCapture(), _StartupInput(), ocr=_TextOcr("UID:214078368098"),
-        preview_interval=10,
-    )
-    world_task.refresh()
-    assert not world_task.is_startup_screen()
-
-    class _FrameCapture:
-        def __init__(self, frame):
-            self.frame = frame
-
-        def grab(self):
-            return self.frame.copy()
-
-    slash = nte_templates.get("health_bar_slash")
-    false_world = np.zeros((1080, 1920, 3), np.uint8)
-    false_world[887 : 887 + slash.height, 277 : 277 + slash.width] = slash.image
-    false_task = NteTask(
-        _FrameCapture(false_world), _StartupInput(), ocr=_TextOcr(""),
-        templates=nte_templates, preview_interval=10,
-    )
-    false_task.refresh()
-    assert not false_task.is_in_team(), "version-line slash must not look like the HP bar"
-    real_world = np.zeros((1080, 1920, 3), np.uint8)
-    real_world[
-        slash.y : slash.y + slash.height, slash.x : slash.x + slash.width
-    ] = slash.image
-    real_task = NteTask(
-        _FrameCapture(real_world), _StartupInput(), ocr=_TextOcr(""),
-        templates=nte_templates, preview_interval=10,
-    )
-    real_task.refresh()
-    assert real_task.is_in_team()
-
-    launcher_frame = np.zeros((1080, 1920, 3), np.uint8)
-    for name, finder in (
-        (nte_launcher.LAUNCHER_START, nte_launcher._template_start_point),
-        (nte_launcher.LAUNCHER_UPDATE, nte_launcher._template_update_point),
-    ):
-        launcher_frame[:] = 0
-        template = combat_templates.get(name)
-        launcher_frame[
-            template.y : template.y + template.height,
-            template.x : template.x + template.width,
-        ] = template.image
-        assert finder(launcher_frame) is not None, name
-    launcher_frame[:] = 0
-    popup = combat_templates.get(nte_launcher.LAUNCHER_POPUP_CLOSE)
-    launcher_frame[
-        popup.y : popup.y + popup.height,
-        popup.x : popup.x + popup.width,
-    ] = popup.image
-    assert (
-        nte_launcher._template_point(
-            launcher_frame,
-            nte_launcher.LAUNCHER_POPUP_CLOSE,
-            0.8,
-            nte_launcher.POPUP_TEMPLATE_BOX,
-        )
-        is not None
-    ), "popup close template should scale to the capture"
-
-    assert [key for key, _, _ in ROUTINE_STEPS] == [
-        "pilgrimage",
-        "domain",
-        "hunter",
-        "coffee",
-        "claim",
-        "cinema",
-        "gift",
-        "store",
-    ]
-    from garden_pilot.nte.tasks.routine import ordered_routine_keys
-
-    assert ordered_routine_keys(["domain", "pilgrimage", "coffee"]) == [
-        "pilgrimage",
-        "domain",
-        "coffee",
-    ]
-    assert pilgrimage_runs_today("周五", 4)
-    assert not pilgrimage_runs_today("周五", 3)
-    assert pilgrimage_runs_today("周五", 6)
-    assert pilgrimage_runs_today("周一", 0)
-    assert pilgrimage_runs_today("", 0)
-
-    from garden_pilot.nte import gifts as nte_gifts
-
-    probe = np.full((1080, 1920, 3), 200, np.uint8)
-    masked = nte_gifts.mask_account_ids(probe)
-    assert not masked[int(0.968 * 1080) :, : int(0.16 * 1920)].any(), "UID strip not masked"
-    assert masked[: int(0.96 * 1080)].min() == 200, "mask touched the gift panel"
-
-    settings = NteSettings(
-        fishing_casts=1,
-        fishing_control_mode="tap",
-        fishing_tap_multiplier=1.15,
-        exit_after_task=True,
-    )
-    path = Path(__file__).resolve().parent / "logs" / "nte_settings_test.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    save_settings(settings, path)
-    loaded = load_settings(path)
-    assert loaded.fishing_casts == 1
-    assert loaded.fishing_control_mode == "tap"
-    assert loaded.fishing_tap_multiplier == 1.15
-    assert loaded.exit_after_task is True
-    path.unlink(missing_ok=True)
-
-    legacy_path = Path(__file__).resolve().parent / "logs" / "nte_legacy_test.json"
-    legacy_path.write_text(
-        '{"routine_steps": ["domain"], "extra_tasks": ["nte_daily"]}',
-        encoding="utf-8",
-    )
-    migrated = load_settings(legacy_path)
-    assert migrated.routine_steps == ["domain", "coffee", "claim"], migrated.routine_steps
-    assert migrated.extra_tasks == [], migrated.extra_tasks
-    legacy_path.write_text(
-        '{"routine_steps": ["domain", "claim", "coffee"], "extra_tasks": []}',
-        encoding="utf-8",
-    )
-    migrated = load_settings(legacy_path)
-    assert migrated.routine_steps == ["domain", "claim", "coffee"], migrated.routine_steps
-    assert migrated.extra_tasks == [], migrated.extra_tasks
-    legacy_path.write_text(
-        '{"routine_steps": ["domain"], "extra_tasks": ["nte_coffee", "nte_daily", "nte_gift"]}',
-        encoding="utf-8",
-    )
-    migrated = load_settings(legacy_path)
-    assert migrated.routine_steps == ["domain", "coffee", "claim"], migrated.routine_steps
-    assert migrated.extra_tasks == ["nte_gift"], migrated.extra_tasks
-    legacy_path.write_text('{"routine_steps": [], "extra_tasks": []}', encoding="utf-8")
-    migrated = load_settings(legacy_path)
-    assert migrated.routine_steps == ["coffee", "claim"], migrated.routine_steps
-    assert migrated.extra_tasks == [], migrated.extra_tasks
-    legacy_path.unlink(missing_ok=True)
-
-    city_path = Path(__file__).resolve().parent / "logs" / "nte_city_test.json"
-    city_path.write_text(
-        '{"routine_steps": ["domain", "city_delivery"], "extra_tasks": [], "city_delivery_limit": 99}',
-        encoding="utf-8",
-    )
-    migrated = load_settings(city_path)
-    assert migrated.city_delivery_limit == 20, migrated.city_delivery_limit
-    assert "nte_city_delivery" in migrated.extra_tasks, migrated.extra_tasks
-    city_path.write_text('{"city_delivery_limit": 0}', encoding="utf-8")
-    assert load_settings(city_path).city_delivery_limit == 1
-    city_path.unlink(missing_ok=True)
-
-    from garden_pilot.nte.settings import (
-        active_nte_extras,
-        nte_extra_runs_on,
-        normalize_pilgrimage_target,
-        pilgrimage_target_label,
-        pilgrimage_target_options,
-    )
-
-    assert nte_extra_runs_on("nte_volleyball", 0)
-    assert not nte_extra_runs_on("nte_volleyball", 1)
-    assert nte_extra_runs_on("nte_volleyball_energy", 6)
-    assert not nte_extra_runs_on("nte_volleyball_energy", 0)
-    assert nte_extra_runs_on("nte_gift", 2)
-    assert active_nte_extras(
-        ["nte_gift", "nte_volleyball", "nte_volleyball_energy"], weekday=0
-    ) == ["nte_gift", "nte_volleyball"]
-    assert active_nte_extras(
-        ["nte_gift", "nte_volleyball", "nte_volleyball_energy"], weekday=6
-    ) == ["nte_gift", "nte_volleyball_energy"]
-    assert active_nte_extras(
-        ["nte_gift", "nte_volleyball", "nte_volleyball_energy"], weekday=3
-    ) == ["nte_gift"]
-
-    options = pilgrimage_target_options()
-    assert len(options) == 4, options
-    assert "Good Boy Stamp" in [key for _label, key in options], options
-    assert normalize_pilgrimage_target("墨菲克斯") == "Good Boy Stamp"
-    assert normalize_pilgrimage_target("Eternal Memory") == "Eternal Memory"
-    assert pilgrimage_target_label("Hollowflower Seeds") == "贵腐巢母"
-    pilgrim_path = Path(__file__).resolve().parent / "logs" / "nte_pilgrim_test.json"
-    pilgrim_path.write_text(
-        '{"pilgrimage_targets": ["墨菲克斯"], '
-        '"pilgrimage_start_date": "2026-01-01", '
-        '"routine_steps": ["domain", "pilgrimage"], "extra_tasks": []}',
-        encoding="utf-8",
-    )
-    migrated = load_settings(pilgrim_path)
-    assert migrated.pilgrimage_target == "Good Boy Stamp", migrated.pilgrimage_target
-    assert "domain" in migrated.routine_steps and "pilgrimage" in migrated.routine_steps
-    assert not hasattr(migrated, "pilgrimage_start_date")
-    pilgrim_path.unlink(missing_ok=True)
-
-    from garden_pilot.nte.combat_runner import (
-        COFFEE_CLAIM_ONLY_UPDATES,
-        volleyball_replay_operations,
-    )
-
-    assert COFFEE_CLAIM_ONLY_UPDATES["领取收益"] is True
-    assert not any(
-        COFFEE_CLAIM_ONLY_UPDATES[key]
-        for key in ("补货货物", "购买货物送货上门", "优化商品")
-    ), COFFEE_CLAIM_ONLY_UPDATES
-
-    operations = volleyball_replay_operations((0.51, 0.52), (0.63, 0.54))
-    assert [item["type"] for item in operations] == ["click", "click"]
-    assert (operations[0]["x"], operations[0]["y"]) == (0.51, 0.52)
-    assert (operations[1]["x"], operations[1]["y"]) == (0.63, 0.54)
-    assert operations[1]["delay"] == 1.0
-
-    frame = np.zeros((1080, 1920, 3), np.uint8)
-    for name in ("fish_bait", "fish_start"):
-        template = nte_templates.get(name)
-        frame[template.y : template.y + template.height, template.x : template.x + template.width] = template.image
-    bar_height, bar_width = frame.shape[:2]
-    left, top = round(BAR_BOX[0] * bar_width), round(BAR_BOX[1] * bar_height)
-    right, bottom = round(BAR_BOX[2] * bar_width), round(BAR_BOX[3] * bar_height)
-    frame[top:bottom, left + 250 : left + 450] = (50, 200, 50)
-    frame[top:bottom, left + 320 : left + 330] = (90, 220, 220)
-
-    class FakeCapture:
-        last_black_frame = False
-
-        def __init__(self, image):
-            self.image = image
-
-        def grab(self):
-            return self.image
-
-        def close(self):
-            pass
-
-    login_frame = np.full((1080, 1920, 3), 25, np.uint8)
-    login_template = nte_templates.get("login_setting")
-    login_frame[
-        login_template.y : login_template.y + login_template.height,
-        login_template.x : login_template.x + login_template.width,
-    ] = login_template.image
-    login_probe = NteTask(
-        FakeCapture(login_frame),
-        FakeKeyInput(),
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    login_probe.next_frame()
-    assert login_probe.is_login_screen(), "login gear should be detected"
-
-    login_input = FakeKeyInput()
-    login_input.use_foreground = True
-    login_clicker = NteTask(
-        FakeCapture(login_frame.copy()),
-        login_input,
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    login_clicker.next_frame()
-    assert login_clicker.handle_login_prompt(), "login prompt should be handled"
-    assert login_input.clicks[-1] == (
-        round(0.499 * 1920),
-        round(0.865 * 1080),
-    ), login_input.clicks
-
-    stop_probe = NteTask(
-        FakeCapture(login_frame),
-        FakeKeyInput(),
-        templates=nte_templates,
-        settings=settings,
-        stop_check=lambda: True,
-        preview_interval=10,
-    )
-    try:
-        stop_probe.check_stop()
-    except StopRequested:
-        pass
-    else:
-        raise AssertionError("nested stop callback should stop the task")
-
-    team_frame = np.full((1080, 1920, 3), 25, np.uint8)
-    team_template = nte_templates.get("health_bar_slash")
-    team_frame[
-        team_template.y : team_template.y + team_template.height,
-        team_template.x : team_template.x + team_template.width,
-    ] = team_template.image
-    team_probe = NteTask(
-        FakeCapture(team_frame),
-        FakeKeyInput(),
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    team_probe.next_frame()
-    assert team_probe.is_in_team(), "team health bar should be detected"
-
-    team_with_card = team_frame.copy()
-    monthly_template = nte_templates.get("monthly_card")
-    team_with_card[
-        monthly_template.y : monthly_template.y + monthly_template.height,
-        monthly_template.x : monthly_template.x + monthly_template.width,
-    ] = monthly_template.image
-    monthly_input = FakeKeyInput()
-    monthly_input.use_foreground = True
-    monthly_probe = NteTask(
-        FakeCapture(team_with_card),
-        monthly_input,
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    monthly_probe.next_frame()
-    assert not monthly_probe.handle_monthly_card(), (
-        "monthly card must not be handled after the team bar is visible"
-    )
-    assert not monthly_input.clicks, monthly_input.clicks
-
-    class SequenceCapture(FakeCapture):
-        def __init__(self, frames):
-            self.frames = list(frames)
-            self.index = 0
-
-        def grab(self):
-            frame = self.frames[min(self.index, len(self.frames) - 1)]
-            self.index += 1
-            return frame
-
-    class TimedSwitchCapture(FakeCapture):
-        """Return the login frame long enough for the resolution check."""
-
-        def __init__(self, first, second, switch_after: float):
-            self.first = first
-            self.second = second
-            self.switch_after = switch_after
-            self.started = time.time()
-
-        def grab(self):
-            if time.time() - self.started < self.switch_after:
-                return self.first
-            return self.second
-
-    auto_input = FakeKeyInput()
-    auto_input.use_foreground = True
-    auto_login = NteTask(
-        TimedSwitchCapture(login_frame.copy(), team_frame.copy(), 3.5),
-        auto_input,
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    auto_login.ensure_main(time_out=5)
-    assert auto_input.clicks, "ensure_main should click the login button"
-    assert auto_login.is_in_team(), "ensure_main should return to the world"
-
-    monthly_frame = np.full((1080, 1920, 3), 25, np.uint8)
-    monthly_frame[
-        monthly_template.y : monthly_template.y + monthly_template.height,
-        monthly_template.x : monthly_template.x + monthly_template.width,
-    ] = monthly_template.image
-    blank_frame = np.full((1080, 1920, 3), 25, np.uint8)
-    monthly_success_input = FakeKeyInput()
-    monthly_success_input.use_foreground = True
-    monthly_success = NteTask(
-        SequenceCapture(
-            [
-                monthly_frame.copy(),
-                monthly_frame.copy(),
-                blank_frame.copy(),
-                blank_frame.copy(),
-            ]
-        ),
-        monthly_success_input,
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    monthly_success.next_frame()
-    assert monthly_success.handle_monthly_card(), "monthly card should be claimed once"
-    assert monthly_success_input.clicks, "monthly card claim should click the button"
-
-    task = NteFishingTask(
-        FakeCapture(frame),
-        FakeKeyInput(),
-        templates=nte_templates,
-        settings=settings,
-        preview_interval=10,
-    )
-    task.next_frame()
-    assert task.ready_to_cast(), "bait + start should mean ready to cast"
-    state = detect_bar_state(task.frame_crop(BAR_BOX))
-    assert is_valid_bar_state(state), state
-    assert state["zone_left"] <= state["pointer_center"] <= state["zone_right"]
-    task.press("f")
-    assert task.input.keys == ["f"]
-
-    pink = np.zeros((40, 40, 3), np.uint8)
-    pink[:, :] = (142, 80, 240)
-    assert color_percentage(pink, {"r": (235, 250), "g": (75, 85), "b": (140, 145)}) > 0.95
-
-    reward = np.zeros((100, 200, 3), np.uint8)
-    reward[40:60, 120:180] = 255
-    rects = _white_rectangles(reward)
-    assert rects and rects[0].x >= 115, rects
-    print("异环模块核心逻辑通过")
 
 
 def check_ocr() -> None:
@@ -1595,615 +625,18 @@ def check_hotkeys() -> None:
     print("全局快捷键配置通过")
 
 
-def check_nte_claim_pills() -> None:
-    """The exploration panel's pink claim pills must be found left to right."""
-    import cv2
 
-    for path in (
-        str(GARDEN_DIR),
-        str(GARDEN_DIR / "garden_pilot" / "nte" / "combat_vendor"),
-        str(GARDEN_DIR / "garden_pilot" / "runtime"),
-    ):
-        if path not in sys.path:
-            sys.path.insert(0, path)
 
-    from gpcore import Box
-    from nte_combat.tasks.daily.DailyClaimTask import DailyClaimTask
 
-    frame = np.full((1440, 2560, 3), (20, 15, 12), np.uint8)
-    for x in (406, 710, 1130, 1550):
-        cv2.rectangle(frame, (x, 1069), (x + 257, 1140), (200, 60, 200), -1)
-    # Selected card border: tall and thin relative to the pills, must be ignored.
-    cv2.rectangle(frame, (1064, 467), (1446, 1032), (200, 60, 200), 6)
 
-    class Probe(DailyClaimTask):
-        def __init__(self, image):
-            self._image = image
 
-        @property
-        def frame(self):
-            return self._image
 
-        @property
-        def width(self):
-            return self._image.shape[1]
 
-        @property
-        def height(self):
-            return self._image.shape[0]
 
-        def next_frame(self):
-            return self.frame
 
-        def box_of_screen(self, x, y, to_x, to_y):
-            return Box(
-                round(x * self.width),
-                round(y * self.height),
-                round((to_x - x) * self.width),
-                round((to_y - y) * self.height),
-            )
 
-        def get_box_by_name(self, name):
-            return Box(877, 289, 1354, 65)
 
-    pills = Probe(frame)._claim_pills()
-    assert [pill.x for pill in pills] == [406, 710, 1130, 1550], pills
-    assert all(pill.width == 258 and pill.height == 72 for pill in pills), pills
 
-    # Locked milestone icons are dark; a lit icon on the activity track is found.
-    track = np.full((1440, 2560, 3), (20, 15, 12), np.uint8)
-    cv2.rectangle(track, (877, 289), (2231, 354), (45, 42, 40), -1)
-    for x in (890, 1210, 1532, 1852, 2172):
-        cv2.circle(track, (x, 295), 21, (60, 55, 50), -1)
-    assert Probe(track).activity_reward_boxes() == []
-    cv2.circle(track, (1210, 295), 21, (240, 240, 240), -1)
-    icons = Probe(track).activity_reward_boxes()
-    assert len(icons) == 1, icons
-    assert abs(icons[0].x + icons[0].width // 2 - 1210) <= 3, icons
-    print("活跃度领取按钮识别通过")
-
-
-def check_nte_boss_phase_detection() -> None:
-    """Boss banner/health bar must keep combat alive across phase transitions."""
-    from garden_pilot.nte.combat_runner import _prepare_path
-
-    _prepare_path()
-    from nte_combat.combat.CombatCheck import CombatCheck
-
-    class Probe:
-        def __init__(self, *, health_bar=False, boss=False, combat=False):
-            self._health_bar = health_bar
-            self._boss = boss
-            self._combat = combat
-
-        def has_health_bar(self):
-            return self._health_bar
-
-        def is_boss(self):
-            return self._boss
-
-        def combat_detect(self, lv=True):
-            return self._combat
-
-    assert CombatCheck._boss_or_combat_visible(Probe()) is False
-    for flags in (
-        {"health_bar": True},
-        {"boss": True},
-        {"combat": True},
-    ):
-        assert CombatCheck._boss_or_combat_visible(Probe(**flags)) is True
-    print("异象巡礼 Boss 转阶段战斗保持检查通过")
-
-
-def check_nte_character_center() -> None:
-    """Vendored built-in rotations and fixed-team selection must load correctly."""
-    import tempfile
-
-    from garden_pilot.nte import character_center
-    from garden_pilot.nte.combat_runner import _prepare_path, simplify_engine_line
-
-    _prepare_path()
-    import nte_combat.char.custom.CustomCharManager as manager_mod
-    from nte_combat.char.BaseChar import BaseChar
-    from nte_combat.char.core.CharRegistry import char_registry
-    from nte_combat.char.custom.CustomCharDb import CustomCharDb
-
-    from nte_combat.tasks.city_delivery.core import (
-        OrderRow,
-        is_order_name,
-        is_status_text,
-        parse_countdown,
-        pick_row,
-    )
-
-    assert is_order_name("甜点派送")
-    assert not is_order_name("今日派送")
-    assert is_status_text("派遣中")
-    assert parse_countdown("2小时11分钟") == 131
-    rows = [
-        OrderRow(0, "占用单", 0, 0, 5, True),
-        OrderRow(1, "低星单", 0, 0, 3, False),
-        OrderRow(2, "高星单", 0, 0, 4, False),
-    ]
-    assert pick_row(rows).index == 2
-    assert pick_row(rows, exclude={2}).index == 1
-    assert pick_row(rows, exclude_names={"高星单"}).index == 1
-    from nte_combat.tasks.CityDeliveryTask import CityDeliveryTask
-
-    assert CityDeliveryTask.TASK_NAME == "运通全城"
-    assert CityDeliveryTask.DAILY_LIMIT_RANGE == (1, 20)
-    # 地图入口首次点击可能被吞：进入都市闲趣必须验证界面并重试。
-    import inspect as _inspect
-
-    from nte_combat.tasks.city_delivery.flow import CityDeliveryMixin
-
-    open_src = _inspect.getsource(CityDeliveryMixin.enter_city_delivery)
-    assert "_cd_open_pastime_panel" in open_src
-    panel_src = _inspect.getsource(CityDeliveryMixin._cd_open_pastime_panel)
-    assert "range(1, 6)" in panel_src
-
-    entries = char_registry.get_all()
-    ids = {entry.impl_id for entry in entries}
-    assert len(ids) >= 20, sorted(ids)
-    assert not any(
-        type(
-            getattr(getattr(sys.modules.get(name), "__spec__", None), "loader", None)
-        ).__name__
-        == "_ExternalAliasLoader"
-        for name in list(sys.modules)
-        if name == "src" or name.startswith("src.")
-    ), "NTE external character aliases leaked into sys.modules['src']"
-    for expected in ("builtin:adler", "builtin:hotori", "builtin:zero"):
-        assert expected in ids, expected
-    from nte_combat.char.core.CharFactory import get_char_by_impl_id
-
-    probe_char = get_char_by_impl_id(object(), 0, "builtin:adler")
-    assert probe_char.__class__.__name__ == "Adler", probe_char
-    assert probe_char.impl_id == "builtin:adler", probe_char.impl_id
-
-    line = simplify_engine_line(
-        "2026-12-17 07:00:00,000 INFO MainThread nte_combat.combat.BaseCombatTask:"
-        "load char success Adler 阿德勒 1.00 red"
-    )
-    assert line and "load char success" in line, line
-    assert simplify_engine_line(
-        "2026-12-17 07:00:00,000 INFO MainThread nte_combat.char.core.CharFactory:"
-        "No match found for char 0 set as default char"
-    )
-
-    path_attrs = (
-        "CUSTOM_CHARS_DIR",
-        "FEATURES_DIR",
-        "DB_PATH",
-        "EXTERNAL_CHARS_DIR",
-    )
-    originals = {name: getattr(manager_mod, name) for name in path_attrs}
-    with tempfile.TemporaryDirectory(prefix="gp_nte_char_center_") as temp:
-        root = Path(temp)
-        try:
-            manager_mod.CUSTOM_CHARS_DIR = str(root)
-            manager_mod.FEATURES_DIR = str(root / "features")
-            manager_mod.DB_PATH = str(root / "db.json")
-            manager_mod.EXTERNAL_CHARS_DIR = str(root / "external_chars")
-            manager_mod.CustomCharManager._instance = None
-            CustomCharDb.reset_instance()
-
-            manager = character_center.character_manager()
-            combo_id = manager.add_combo("测试连招", "skill, wait(0.5)")
-            assert combo_id and manager.is_custom_combo_exist(combo_id), combo_id
-            option_ids = {impl_id for _label, impl_id in character_center.character_impl_options()}
-            assert "builtin:adler" in option_ids and combo_id in option_ids
-
-            char_id = manager.create_character("测试角色", combo_id)
-            assert char_id, char_id
-            manager.add_feature_to_character(
-                char_id,
-                np.zeros((40, 30, 3), np.uint8),
-                width=1920,
-                height=1080,
-            )
-            info = manager.get_character_info_by_id(char_id)
-            assert info and len(info["feature_ids"]) == 1, info
-
-            feature_logs: list[str] = []
-            state = character_center.sync_character_center(None, feature_logs.append)
-            assert state["mode"] == "feature", state
-            assert any("特征自动识别" in entry for entry in feature_logs), feature_logs
-
-            preset = manager.create_team_preset("固定测试")
-            slots = [
-                {"char_id": "", "impl_id": "builtin:adler"},
-                {"char_id": "", "impl_id": "builtin:hotori"},
-                {"char_id": "", "impl_id": ""},
-                {"char_id": "", "impl_id": ""},
-            ]
-            assert manager.update_team_preset(preset["id"], slots=slots)
-            assert manager.apply_team_preset(preset["id"], fixed=True) is not None
-            fixed_logs: list[str] = []
-            state = character_center.sync_character_center(None, fixed_logs.append)
-            assert state["mode"] == "fixed", state
-            fixed = manager.get_fixed_team()
-            assert fixed["enabled"] is True, fixed
-            assert [slot["impl_id"] for slot in fixed["slots"]] == [
-                "builtin:adler",
-                "builtin:hotori",
-                "",
-                "",
-            ], fixed
-            assert any("固定阵容" in entry for entry in fixed_logs), fixed_logs
-
-            from nte_combat.char.workshop.models import PackageSlot, TeamPackage
-
-            workshop = character_center.workshop_service(manager)
-            package = TeamPackage(
-                "固定测试",
-                "测试导出",
-                "tester",
-                "1.0.0",
-                (
-                    PackageSlot(
-                        0, "builtin", {"zh_CN": "阿德勒", "en_US": "Adler"}, impl_id="builtin:adler"
-                    ),
-                    PackageSlot(
-                        1, "builtin", {"zh_CN": "浔", "en_US": "Hotori"}, impl_id="builtin:hotori"
-                    ),
-                ),
-            )
-            archive_path = root / "workshop_export.zip"
-            workshop.export_preset(preset["id"], package, archive_path)
-            assert archive_path.is_file()
-            contents = workshop.load_archive(archive_path)
-            imported_package = workshop.install_contents(
-                contents, "工坊导入测试", "workshop_import_test"
-            )
-            assert imported_package.preset_name == "工坊导入测试"
-            imported_preset = next(
-                item
-                for item in manager.get_team_presets()
-                if item["id"] == imported_package.preset_id
-            )
-            assert [slot["impl_id"] for slot in imported_preset["slots"][:2]] == [
-                "builtin:adler",
-                "builtin:hotori",
-            ]
-
-            alias_dir = root / "external_chars" / "alias_test"
-            alias_dir.mkdir(parents=True, exist_ok=True)
-            (alias_dir / "alias_char.py").write_text(
-                "from src.char.Adler import Adler as StockAdler\n"
-                "from src.combat.planner import Planner\n\n"
-                "class AliasProbeChar(StockAdler):\n"
-                "    cn_name = '外置别名测试'\n"
-                "    en_name = 'AliasProbeChar'\n",
-                encoding="utf-8",
-            )
-            character_center.rescan_external_characters()
-            alias_entry = char_registry.get("external:alias_test/alias_char")
-            assert alias_entry is not None, char_registry.get_external_errors()
-            assert issubclass(alias_entry.char_cls, BaseChar)
-
-            assert manager.clear_fixed_team_preset() is True
-            manager.delete_character(char_id)
-            generic_logs: list[str] = []
-            state = character_center.sync_character_center(None, generic_logs.append)
-            assert state["mode"] == "generic", state
-            assert any("通用循环" in entry for entry in generic_logs), generic_logs
-        finally:
-            for name, value in originals.items():
-                setattr(manager_mod, name, value)
-            manager_mod.CustomCharManager._instance = None
-            CustomCharDb.reset_instance()
-            char_registry.rescan_external()
-
-    print("异环角色循环与固定阵容通过")
-
-
-def check_volleyball_energy_rules() -> None:
-    """The stamina target maths must match the documented examples."""
-    for path in (
-        str(GARDEN_DIR),
-        str(GARDEN_DIR / "garden_pilot" / "nte" / "combat_vendor"),
-        str(GARDEN_DIR / "garden_pilot" / "runtime"),
-    ):
-        if path not in sys.path:
-            sys.path.insert(0, path)
-
-    from nte_combat.tasks.VolleyballEnergyTask import (  # noqa: PLC0415
-        PLAYER_POINTS,
-        SELECTED_RING_INNER,
-        SELECTED_RING_OUTER,
-        VolleyballEnergyTask,
-        parse_stamina_text,
-        stamina_target,
-    )
-    import cv2
-
-    assert stamina_target(500) == 13
-    assert stamina_target(700) == 18
-    assert stamina_target(0) == 0
-    assert stamina_target(20) == 1
-    assert stamina_target(40) == 1
-    assert stamina_target(41) == 2
-    assert parse_stamina_text("0/700") == (0, 700)
-    assert parse_stamina_text(" 500 / 700 ") == (500, 700)
-    assert parse_stamina_text("750/700") == (700, 700)
-    assert parse_stamina_text("128/360") == (128, 360)
-    assert parse_stamina_text("没有数字") is None
-
-    # The selection ring covers only a few percent of the annulus at
-    # 1920x1080; the old 0.12 threshold rejected every real selection.
-    selected = np.zeros((1080, 1920, 3), np.uint8)
-    cx = int(1920 * PLAYER_POINTS[0][0])
-    cy = int(1080 * PLAYER_POINTS[0][1])
-    radius = int(1080 * (SELECTED_RING_INNER + SELECTED_RING_OUTER) / 2)
-    cv2.circle(selected, (cx, cy), radius, (150, 80, 255), thickness=5)
-
-    class _PlayerFrame:
-        def __init__(self, frame):
-            self.frame = frame
-
-        def next_frame(self):
-            return self.frame
-
-    assert VolleyballEnergyTask._player_selected(_PlayerFrame(selected), 0)
-    assert not VolleyballEnergyTask._player_selected(
-        _PlayerFrame(np.zeros((1080, 1920, 3), np.uint8)), 0
-    )
-
-    # 清活力开局先按 M 读图（0/700 直接完成），两个排球流程都改用 F5 进都市大亨。
-    import inspect as _inspect
-
-    from nte_combat.tasks.VolleyballTask import VolleyballTask
-
-    cycle_src = _inspect.getsource(VolleyballEnergyTask._cycle)
-    assert "_prepare_batch(initial=True)" in cycle_src
-    assert "initial" in _inspect.signature(VolleyballEnergyTask._prepare_batch).parameters
-    tycoon_src = _inspect.getsource(VolleyballTask._goto_city_tycoon)
-    assert "_open_city_tycoon_f5" in tycoon_src
-    assert tycoon_src.index("_open_city_tycoon_f5") < tycoon_src.index("_open_esc_menu")
-    f5_src = _inspect.getsource(VolleyballTask._open_city_tycoon_f5)
-    assert 'send_key("f5"' in f5_src
-
-    from garden_pilot.window import ensure_game_window_size
-
-    assert callable(ensure_game_window_size)
-    print("排球清活力规则通过")
-
-
-def check_nte_hunter_selection() -> None:
-    """Hunter selection must match OCR rows instead of trusting scroll offsets."""
-    for path in (
-        str(GARDEN_DIR),
-        str(GARDEN_DIR / "garden_pilot" / "nte" / "combat_vendor"),
-        str(GARDEN_DIR / "garden_pilot" / "runtime"),
-    ):
-        if path not in sys.path:
-            sys.path.insert(0, path)
-
-    from gpcore import Box
-    from nte_combat.tasks.AnomalyHunter import (
-        hunter_text_match_score,
-        pick_hunter_action_button,
-        pick_hunter_target_row,
-    )
-
-    # The game's OCR reads 围巢鸟 as 囿巢鸟 on the recorded second page.
-    rows = [
-        Box(514, 332, 136, 41, name="塞润尼缇"),
-        Box(574, 369, 78, 34, name="Lv. 80"),
-        Box(820, 375, 36, 24, name="300"),
-        Box(544, 488, 108, 52, name="黑之书"),
-        Box(573, 529, 78, 35, name="Lv.80"),
-        Box(578, 653, 74, 44, name="海囚"),
-        Box(546, 814, 104, 42, name="囿巢鸟"),
-    ]
-    matched = pick_hunter_target_row(rows, "围巢鸟")
-    assert matched is not None
-    assert matched.y == 814 and matched.height == 42, matched
-    assert hunter_text_match_score("囿巢鸟", "围巢鸟") >= 0.6
-    assert pick_hunter_target_row(rows, "斑蝶") is None
-
-    buttons = [
-        Box(1751, 286, 49, 82, name="teleport"),
-        Box(1751, 446, 49, 82, name="teleport"),
-        Box(1751, 606, 49, 82, name="teleport"),
-        Box(1751, 766, 49, 82, name="teleport"),
-    ]
-    chosen = pick_hunter_action_button(buttons, matched, 1080 * 0.09)
-    assert chosen is not None and chosen.y == 766, chosen
-    assert pick_hunter_action_button(
-        buttons, Box(546, 120, 104, 42), 1080 * 0.09
-    ) is None
-    print("异象追猎目标选择规则通过")
-
-
-def check_dna() -> None:
-    import json
-    from pathlib import Path
-
-    from garden_pilot.games import get_game
-    from garden_pilot.modules import REGISTRY
-    from garden_pilot.tasks import get_spec
-
-    profile = get_game("dna")
-    assert profile.name == "二重螺旋"
-    assert profile.screen == (1600, 900)
-    module = REGISTRY.get("dna")
-    assert getattr(module, "owns_game_session", False)
-    for key in ("dna_daily", "dna_mijin"):
-        spec = get_spec(key)
-        assert spec.game == "dna", spec
-        assert spec.kind == "task", spec
-        assert spec.requires_ocr is False, spec
-    dna_dir = Path(__file__).resolve().parent / "garden_pilot" / "dna"
-    coco = dna_dir / "assets" / "coco_annotations.json"
-    assert coco.is_file()
-    labels = {
-        item.get("name")
-        for item in json.loads(coco.read_text(encoding="utf-8")).get("categories", [])
-    }
-    for name in ("lv_text", "track_point", "letter_select_not_use", "open_world_top_ui"):
-        assert name in labels, name
-    for name in ("0.png", "3.png", "19_open_world_ui.png"):
-        assert (dna_dir / "assets" / "images" / name).is_file(), name
-    from garden_pilot.dna.engine_runner import run_dna_task
-
-    assert callable(run_dna_task)
-    print("二重螺旋模块规则通过")
-
-
-def check_dna_ui() -> None:
-    """DNA UI package split, shared helpers and config-backed settings pages."""
-    import tempfile
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from garden_pilot.dna import settings as dna_settings
-    from garden_pilot.dna.settings import DnaDailySettings
-    from garden_pilot.dna.ui import (
-        DnaDailyOptions,
-        DnaDailyRunPage,
-        DnaPage,
-        DnaWeeklyPage,
-    )
-    from garden_pilot.ui_common import option_row, status_color
-    from garden_pilot.ui_theme import FAILED as _theme_failed
-    from garden_pilot.ui_theme import STOPPED as _theme_stopped
-
-    assert status_color("已停止") == _theme_stopped[0]
-    assert status_color("已停止", stopped="#217a5c") == "#217a5c"
-    assert status_color("运行失败") == _theme_failed[0]
-    assert status_color("运行中", fallback="#2b7785") == "#2b7785"
-    assert option_row is not None
-
-    app = _qt_app()
-    page = DnaPage()
-    assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务"]
-    assert page.current_index() == 0 and page.current_board is page.daily
-    assert page.stack.count() == 2
-    assert page.panels == [page.daily, page.weekly]
-    assert isinstance(page.daily, DnaDailyRunPage)
-    assert isinstance(page.weekly, DnaWeeklyPage)
-    assert page.daily.game_key == "dna" and page.weekly.game_key == "dna"
-
-    emitted: list[tuple[str, object]] = []
-    page.run_requested.connect(lambda board: emitted.append(("run", board)))
-    page.stop_requested.connect(lambda board: emitted.append(("stop", board)))
-    page.snapshot_requested.connect(lambda board: emitted.append(("snap", board)))
-    page.daily.start_button.click()
-    page.weekly.run_requested.emit(page.weekly)
-    page.daily.stop_requested.emit(page.daily)
-    page.daily.snapshot_requested.emit(page.daily)
-    assert emitted == [
-        ("run", page.daily),
-        ("run", page.weekly),
-        ("stop", page.daily),
-        ("snap", page.daily),
-    ], emitted
-    page.show_tab(1)
-    assert page.current_index() == 1 and page.current_board is page.weekly
-    assert page.tab_buttons[1].isChecked() and not page.tab_buttons[0].isChecked()
-    page.show_tab(0)
-    assert page.current_board is page.daily
-
-    page.daily.set_status("已停止")
-    assert page.daily.status_label.property("tone") == "stopped"
-    page.daily.set_status("运行中")
-    assert page.daily.status_label.property("tone") == "running"
-    page.daily.set_status("运行失败")
-    assert page.daily.status_label.property("tone") == "failed"
-    # 方向 A 运行台：引擎阶段状态驱动步骤流水线。
-    daily = page.daily
-    daily.set_running(True)
-    daily.set_status("每日入口 避险 1/5")
-    assert daily._step_states.get("launch") == "running"
-    daily.set_status("等待进入大世界")
-    assert daily._step_states.get("launch") == "done"
-    assert daily._step_states.get("login") == "running"
-    daily.set_status("每日战斗 避险 1/5")
-    assert daily._step_states.get("login") == "done"
-    assert daily._step_states.get("battle") == "running"
-    daily.set_status("每日领奖")
-    assert daily._step_states.get("battle") == "done"
-    assert daily._step_states.get("claim") == "running"
-    # 新状态含「领奖」，必须走各自步骤而不是被通用领奖分支吞掉
-    daily.set_status("吟游诗集领奖")
-    assert daily._step_states.get("claim") == "done"
-    assert daily._step_states.get("bard") == "running"
-    daily.set_status("协会领奖")
-    assert daily._step_states.get("bard") == "done"
-    assert daily._step_states.get("guild") == "running"
-    daily.set_running(False)
-    daily.set_status("已完成")
-    assert all(daily._step_states[key] == "done" for key in daily._run_step_keys)
-    daily.set_status("空闲")
-
-    panel = None
-    page.deleteLater()
-    app.processEvents()
-
-    with tempfile.TemporaryDirectory(prefix="gp_dna_ui_check_") as temp:
-        root = Path(temp)
-        old_config_dir = dna_settings.CONFIG_DIR
-        old_load, old_save = dna_settings.load_settings, dna_settings.save_settings
-        saved_settings: list[DnaDailySettings] = []
-
-        def fake_load(path=None):
-            return DnaDailySettings(targets=["避险"], extra_tasks=["mijin"], exit_after=False)
-
-        def fake_save(settings, path=None):
-            saved_settings.append(settings)
-            return root / "dna_daily.json"
-
-        dna_settings.CONFIG_DIR = root
-        dna_settings.load_settings = fake_load
-        dna_settings.save_settings = fake_save
-        try:
-            options = DnaDailyOptions()
-            assert options.target_checks["避险"].isChecked()
-            assert not options.target_checks["扼守"].isChecked()
-            assert options.combat.isChecked(), "default combat detection should match engine"
-            options.target_checks["扼守"].setChecked(True)
-            options.timeout.setValue(123)
-            options.mode.setCurrentIndex(options.mode.findData("自动前进到开战"))
-            options.forward.setValue(6.5)
-            options.random.setChecked(True)
-            options.combat.setChecked(True)
-            options.mijin_check.setChecked(False)
-            options.exit_check.setChecked(True)
-            assert saved_settings[-1].targets == ["扼守"], saved_settings[-1]
-            assert saved_settings[-1].extra_tasks == [], saved_settings[-1]
-            assert saved_settings[-1].exit_after is True
-            for name in ("AutoHedge", "Auto65ArtifactTask_Fast"):
-                cfg = json.loads(
-                    (root / "dna" / f"{name}.json").read_text(encoding="utf-8")
-                )
-                assert cfg["超时时间"] == 123, (name, cfg)
-                assert cfg["随机游走"] is True, (name, cfg)
-                assert cfg["挂机模式"] == "自动前进到开战", (name, cfg)
-                assert cfg["开局向前走"] == 6.5, (name, cfg)
-                assert cfg["战斗侦测"] is True, (name, cfg)
-                assert cfg["角色"] == "黎瑟", (name, cfg)
-
-            weekly = DnaWeeklyPage()
-            assert weekly.TASKS[0][0] == "dna_mijin"
-            assert weekly.mijin_timeout.value() == 180
-            assert weekly.mijin_rounds.value() == 5
-            assert weekly.mijin_role.currentText() == "止流"
-            weekly.mijin_rounds.setValue(7)
-            weekly.mijin_settle.setValue(1.5)
-            mijin = json.loads(
-                (root / "dna" / "AutoMijinTask.json").read_text(encoding="utf-8")
-            )
-            assert mijin["轮次"] == 7, mijin
-            assert mijin["进本等待(秒)"] == 1.5, mijin
-            assert mijin["使用角色"] == "止流", mijin
-            assert mijin["超时时间"] == 180, mijin
-        finally:
-            dna_settings.CONFIG_DIR = old_config_dir
-            dna_settings.load_settings, dna_settings.save_settings = old_load, old_save
-    print("二重螺旋模块结构、设置页与界面自检通过")
 
 
 def check_run_report_helpers() -> None:
@@ -2300,6 +733,32 @@ def check_gui_pages() -> None:
     assert garden_app.GardenWindow._plan_target_game("worker", ["dna_daily"]) == "dna"
     assert garden_app.GardenWindow._plan_target_game("worker", ["daily"]) == "wuthering"
     assert garden_app.GardenWindow._plan_target_game("worker", []) == ""
+
+    # 导航解析：侧栏标签与游戏名都能定位页面 key（游戏页从游戏库进入）。
+    from garden_pilot.modules import REGISTRY as _REGISTRY
+
+    class _NavStub:
+        nav_entries = [
+            ("schedule", "计划任务"),
+            ("library", "游戏库"),
+            ("reports", "运行报告"),
+            ("logs", "日志"),
+            ("settings", "设置"),
+        ]
+        game_modules = {module.key: module for module in _REGISTRY.modules}
+
+    for label, expected in (
+        ("游戏库", "library"),
+        ("计划任务", "schedule"),
+        ("运行报告", "reports"),
+        ("鸣潮", "wuthering"),
+        ("异环", "nte"),
+        ("二重螺旋", "dna"),
+        ("蓝色星原", "ap"),
+        ("白银之城", "sp"),
+        ("不存在", ""),
+    ):
+        assert _GardenWindow._nav_key(_NavStub(), label) == expected, label
 
     class _SummaryStub:
         _latest_summary_path = staticmethod(garden_app.GardenWindow._latest_summary_path)
@@ -2494,6 +953,7 @@ def check_gui_pages() -> None:
             "后台与启动",
             "通知",
             "运行维护",
+            "主题",
         ]
         settings_page.show_tab(2)
         assert (
@@ -2546,7 +1006,7 @@ def check_gui_pages() -> None:
             owner = _SettingsOwner()
             owner.settings_page = settings_page
             owner.hotkey_settings = HotkeySettings()
-            owner.app_settings = _AppSettings(close_action="tray", notify_on_finish=True)
+            owner.app_settings = _AppSettings(close_action="tray", notify_on_finish=True, theme="moon")
             owner.serverchan_settings = _ServerChanSettings()
             owner._apply_hotkey_settings = lambda s: (
                 save_calls["apply"].append(s) or ("已启用", False)
@@ -2554,15 +1014,20 @@ def check_gui_pages() -> None:
             owner._apply_app_settings = lambda s: (
                 save_calls["app"].append(s) or (True, "后台设置已保存。")
             )
+            assert settings_page.wake_for_plans_check.isChecked() is True
             values = dict(settings_page.values())
+            assert values["wake_for_plans"] is True
             values["notify_on_finish"] = False
             values["close_action"] = "exit"
+            values["wake_for_plans"] = False
             settings_page._apply_source = "background"
             owner._apply_hotkey_settings_from_ui(dict(values))
             assert save_calls["app"] and not save_calls["hotkey"]
             assert not save_calls["serverchan"] and not save_calls["apply"]
             assert save_calls["app"][-1].notify_on_finish is True
             assert save_calls["app"][-1].close_action == "exit"
+            assert save_calls["app"][-1].wake_for_plans is False
+            assert save_calls["app"][-1].theme == "moon"
             assert settings_page.background_status_label.text() == "已保存后台与启动设置。"
             save_calls["app"].clear()
             settings_page._apply_source = "notifications"
@@ -2571,6 +1036,8 @@ def check_gui_pages() -> None:
             assert not save_calls["hotkey"] and not save_calls["apply"]
             assert save_calls["app"][-1].close_action == "tray"
             assert save_calls["app"][-1].notify_on_finish is False
+            assert save_calls["app"][-1].wake_for_plans is True
+            assert save_calls["app"][-1].theme == "moon"
             assert settings_page.serverchan_status_label.text() == "已保存通知设置。"
             save_calls["app"].clear()
             save_calls["serverchan"].clear()
@@ -2611,6 +1078,29 @@ def check_gui_pages() -> None:
 
         rail_art = RailGardenArt()
         assert rail_art.height() == 236
+
+        # 游戏库：卡片点击发出游戏 key，今日状态沿用收获印章五态。
+        from garden_pilot.ui_library import GameLibraryPage
+
+        library = GameLibraryPage(
+            [
+                ("wuthering", "鸣潮", "每日任务与周常任务。", "daily"),
+                ("ap", "蓝色星原", "家园与委托。", "ap_daily"),
+            ]
+        )
+        picked = []
+        library.game_selected.connect(picked.append)
+        library.cards["ap"].clicked.emit("ap")
+        assert picked == ["ap"]
+        assert library.cards["ap"].state_label.text() == "待执行"
+        library.set_states({"ap_daily": ("done", "09:12 完成")})
+        assert library.cards["ap"].state_label.text() == "今日已领"
+        assert library.cards["ap"].state_label.property("state") == "done"
+        assert library.cards["wuthering"].state_label.text() == "待执行"
+        library.set_states({"ap_daily": ("running", "09:12 运行中")})
+        assert library.cards["ap"].state_label.property("state") == "running"
+        library.set_states({"ap_daily": ("unknown", "")})
+        assert library.cards["ap"].state_label.property("state") == "pending"
         widgets = [
             settings_page,
             logs_page,
@@ -2621,6 +1111,7 @@ def check_gui_pages() -> None:
             link,
             edit,
             rail_art,
+            library,
         ]
     finally:
         for widget in widgets:
@@ -2642,7 +1133,7 @@ def check_logs_and_backup() -> None:
         log_dir = Path(tmp) / "logs"
         log_dir.mkdir()
         old_rotated = log_dir / "nte_engine.2020-01-01.log"
-        fresh_rotated = log_dir / "nte_engine.2026-12-18.log"
+        fresh_rotated = log_dir / _time.strftime("nte_engine.%Y-%m-%d.log")
         active = log_dir / "nte_engine.log"
         old_rotated.write_text("old", encoding="utf-8")
         fresh_rotated.write_text("fresh", encoding="utf-8")
@@ -2701,23 +1192,29 @@ def check_logs_and_backup() -> None:
 def check_notifications() -> None:
     from garden_pilot.notifications import build_payload
 
+    # 简洁格式：只保留「各游戏完成情况」与「出错位置」，不再展开时间/用时/问题流水。
     title, desp = build_payload(
         {
             "label": "每日计划",
             "outcome": "failed",
             "seconds": 1010,
-            "tasks": ["二重螺旋每日 → 异环每日"],
+            "started_at": "2026-12-20 08:07:30",
+            "error": "运通全城未完成",
+            "issues": 3,
+            "issue_items": [
+                {"at": "08:20:17", "kind": "警告", "message": "警告：示例一"},
+                {"at": "08:21:00", "kind": "警告", "message": "警告：示例二"},
+                {"at": "08:22:00", "kind": "警告", "message": "警告：示例三"},
+            ],
             "task_results": [
-                {"name": "二重螺旋每日", "outcome": "success"},
+                {"name": "二重螺旋每日", "outcome": "success", "game": "dna"},
                 {
                     "name": "异环每日",
                     "outcome": "failed",
-                    "flow": "运通全城",
+                    "game": "nte",
                     "error": "运通全城未完成",
                 },
             ],
-            "started_at": "2026-12-20 08:07:30",
-            "error": "运通全城未完成",
             "failures": [
                 {
                     "game": "异环",
@@ -2728,14 +1225,1817 @@ def check_notifications() -> None:
             ],
         }
     )
-    assert "运行失败" in title, title
+    assert title == "GardenPilot 运行失败：异环每日", title
     lines = desp.splitlines()
-    assert lines[0] == "- **任务**：", lines
-    assert lines[1].strip() == "1. 二重螺旋每日 成功", lines
-    assert lines[2].strip() == "2. 异环每日 失败 运通全城未完成", lines
-    assert lines[3] == "- **开始**：2026-12-20 8:07", lines
-    assert lines[4] == "- **用时**：16分50秒", lines
+    assert lines[0] == "**各游戏完成情况**", lines
+    assert "- 二重螺旋：已完成" in lines, lines
+    assert "- 异环：异环每日 失败" in lines, lines
+    assert "**出错位置**" in lines, lines
+    assert "- 异环每日：运通全城未完成" in lines, lines
+    for unwanted in ("**任务**", "**开始**", "**用时**", "**问题**", "示例一"):
+        assert unwanted not in desp, desp
+
+    # 子步骤失败：出错位置精确到子步骤，游戏完成情况仍按顶层任务显示；成功子步骤不列出。
+    title, desp = build_payload(
+        {
+            "label": "白银之城每日",
+            "outcome": "failed",
+            "task_results": [
+                {"name": "白银之城每日", "outcome": "failed", "game": "sp", "error": "未完成：历练"},
+                {
+                    "name": "白银之城每日 · 城市地产",
+                    "outcome": "success",
+                    "game": "sp",
+                    "key": "sp_daily:step:0",
+                    "evidence": "已完成",
+                },
+                {
+                    "name": "白银之城每日 · 历练",
+                    "outcome": "failed",
+                    "game": "sp",
+                    "key": "sp_daily:step:1",
+                    "evidence": "入场前未确认精力与授权，未进入",
+                },
+            ],
+        }
+    )
+    assert title == "GardenPilot 运行失败：白银之城每日 · 历练", title
+    assert "- 白银之城：白银之城每日 失败" in desp, desp
+    assert "- 白银之城每日 · 历练：入场前未确认精力与授权，未进入" in desp, desp
+    assert "城市地产" not in desp, desp
+
+    # 成功但存在问题：标题标出问题数量，正文仍只列游戏完成情况与问题摘要。
+    title, desp = build_payload(
+        {
+            "label": "异环每日",
+            "outcome": "success",
+            "seconds": 525,
+            "tasks": ["异环每日"],
+            "started_at": "2026-12-24 06:13:57",
+            "issues": 1,
+            "issue_items": [
+                {
+                    "at": "06:20:17",
+                    "kind": "警告",
+                    "message": "警告：未在角色列表中找到：妮夏",
+                }
+            ],
+        }
+    )
+    assert title == "GardenPilot 运行完成（1 个问题）：异环每日", title
+    assert "**各游戏完成情况**" in desp and "- 异环每日：已完成" in desp, desp
+    assert "**出错位置**" in desp and "未在角色列表中找到：妮夏" in desp, desp
+    for unwanted in ("**任务**", "**开始**", "**用时**", "**问题**"):
+        assert unwanted not in desp, desp
     print("通知格式检查通过")
+
+
+def check_orchestration() -> None:
+    """运行编排包：计划编译、摘要聚合、状态容器与控制器转发。"""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import garden_app
+    from garden_pilot.background_task import BackgroundTask
+    from garden_pilot.orchestration import executor as orch_executor
+    from garden_pilot.orchestration import plan as orch_plan
+    from garden_pilot.orchestration import summary as orch_summary
+    from garden_pilot.orchestration.lanes import ParallelLanes
+    from garden_pilot.orchestration.sequence import AutoSequence
+    from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
+
+    # 计划编译：引擎每日单列；异环每日按配置展开附加任务；计划里已有的任务不重复展开。
+    assert orch_plan.plan_target_game("engine", ["daily"]) == "wuthering"
+    assert orch_plan.build_plan_groups(["daily"], nte_extras=[]) == [
+        ("engine", ["daily"])
+    ]
+    assert orch_plan.build_plan_groups(["daily", "dna_daily"], nte_extras=[]) == [
+        ("engine", ["daily"]),
+        ("worker", ["dna_daily"]),
+    ]
+    assert orch_plan.build_plan_groups(
+        ["nte_routine"], nte_extras=["nte_gift", "nte_daily"]
+    ) == [("worker", ["nte_routine", "nte_gift", "nte_daily"])]
+    assert orch_plan.build_plan_groups(
+        ["nte_routine", "nte_gift"], nte_extras=["nte_gift"]
+    ) == [("worker", ["nte_routine", "nte_gift"])]
+    assert orch_plan.build_plan_groups(
+        ["nte_fishing", "nte_gift"], nte_extras=[]
+    ) == [("worker", ["nte_fishing", "nte_gift"])]
+    assert orch_plan.worker_execution_order(
+        ["nte_fishing", "dna_daily", "nte_gift"]
+    ) == ["nte_fishing", "nte_gift", "dna_daily"]
+
+    # 摘要聚合：记录器摘要带模块名、游戏名与失败流程。
+    class _Recorder:
+        label = "异环每日"
+        task_keys = ["nte_routine"]
+        game_keys = ["nte"]
+        issue_count = 1
+        frame_count = 2
+        duration_seconds = 30
+        started = datetime(2026, 12, 21, 8, 0, 0)
+
+        def issues_snapshot(self):
+            return [{"at": "08:00:05", "kind": "警告", "message": "警告：示例"}]
+
+    summary = orch_summary.recorder_summary(_Recorder(), "failed", "运通全城未完成")
+    assert summary["module"] == "异环每日" and summary["game"] == "异环"
+    assert summary["flow"] == "运通全城"
+    assert summary["task_results"][0]["outcome"] == "failed"
+    assert summary["issue_items"][0]["message"] == "警告：示例"
+    agg = orch_summary.aggregate_auto_summary(
+        summaries=[summary],
+        auto_keys=["nte_routine", "dna_daily"],
+        background_plan_name="日常计划",
+        active_auto_label="异环每日",
+        started_at="2026-12-21 08:00:00",
+    )
+    assert agg["label"] == "日常计划" and agg["outcome"] == "failed"
+    assert agg["issues"] == 1 and agg["seconds"] == 30
+    assert agg["issue_items"][0]["message"] == "警告：示例"
+    assert agg["tasks"] and agg["task_results"]
+
+    # 并行轨道状态容器：两条轨道按 lane_id 建立索引。
+    lane = AutoLaneState("client", "客户端轨", ["daily"], [("engine", ["daily"])])
+    run = ParallelAutoRun("早间计划", "marker", ["daily", "dna_daily"], [lane])
+    assert run.lanes == {"client": lane} and lane.groups == [("engine", ["daily"])]
+    assert not lane.failed and not run.aborted
+
+    # 控制器与宿主窗口互连：执行器与后台线程辅助已迁移到共享模块，窗口保留转发。
+    assert garden_app.Worker is orch_executor.Worker
+    assert garden_app.BackgroundTask is BackgroundTask
+    assert garden_app.AutoLaneState is AutoLaneState
+    assert garden_app.ParallelAutoRun is ParallelAutoRun
+
+    class _Lock:
+        def __init__(self, ok: bool) -> None:
+            self.ok = ok
+            self.released = 0
+
+        def try_acquire(self) -> bool:
+            return self.ok
+
+        def release(self) -> None:
+            self.released += 1
+
+    class _SeqHost:
+        def __init__(self, ok: bool) -> None:
+            self._auto_started = False
+            self.auto_keys: list[str] = []
+            self.auto_exit = False
+            self.auto_mode = False
+            self.auto_wait_previous = False
+            self._auto_waiting = False
+            self._auto_wait_logged = 0.0
+            self._auto_wait_scheduled = False
+            self._auto_lock = _Lock(ok)
+            self.logs: list[str] = []
+
+        def append_log(self, message, board=None) -> None:
+            self.logs.append(message)
+
+        def _append_schedule_log(self, message, central: bool = True) -> None:
+            self.logs.append(message)
+
+        def _request_quit(self) -> None:
+            pass
+
+    busy_host = _SeqHost(ok=False)
+    assert AutoSequence(busy_host).try_auto_lock() is False
+    assert any("另一个 GardenPilot 自动任务正在运行" in text for text in busy_host.logs)
+    assert busy_host._auto_lock.released == 1
+    free_host = _SeqHost(ok=True)
+    assert AutoSequence(free_host).try_auto_lock() is True
+    assert free_host._auto_lock.released == 0
+    idle = SimpleNamespace(_auto_sequence_active=False, _auto_advance_pending=True)
+    AutoSequence(idle).advance_when_idle()
+    assert idle._auto_advance_pending is False
+
+    # 序列启动：按计划编译结果写入窗口状态，再进入第一步调度。
+    class _BeginHost:
+        def __init__(self) -> None:
+            self.auto_keys: list[str] = []
+            self.auto_exit = True
+            self.auto_mode = False
+            self._active_auto_game = "x"
+            self._active_auto_step = ("worker", ["y"])
+            self._last_schedule_status = "z"
+            self._auto_advance_pending = True
+            self._auto_advance_attempts = 3
+            self._auto_advance_logged = True
+            self._auto_run_failed = True
+            self._auto_summaries = [{"stale": 1}]
+            self._auto_started_at = ""
+            self._auto_error = "err"
+            self._auto_plans: list = []
+            self._auto_sequence_active = False
+            self.logs: list[str] = []
+            self.next_calls = 0
+
+        def append_log(self, message, board=None) -> None:
+            self.logs.append(message)
+
+        def _append_schedule_log(self, message, central: bool = True) -> None:
+            self.logs.append(message)
+
+        def _run_next_auto_plan(self) -> None:
+            self.next_calls += 1
+
+    begin_host = _BeginHost()
+    AutoSequence(begin_host).begin_sequence(["daily", "dna_daily"], exit_after=False)
+    assert begin_host.auto_keys == ["daily", "dna_daily"]
+    assert begin_host.auto_exit is False and begin_host.auto_mode is True
+    assert begin_host._auto_sequence_active is True
+    assert begin_host._auto_plans == [
+        ("engine", ["daily"]),
+        ("worker", ["dna_daily"]),
+    ]
+    assert begin_host._auto_run_failed is False and begin_host._auto_summaries == []
+    assert begin_host._auto_started_at and begin_host._active_auto_game == ""
+    assert begin_host.next_calls == 1
+    assert any("计划顺序" in text for text in begin_host.logs)
+
+    lanes_host = SimpleNamespace(
+        _parallel_run=None,
+        _parallel_statuses={"client": "客户端轨：运行中"},
+    )
+    assert ParallelLanes(lanes_host).format_status() == "客户端轨：运行中"
+
+    # 窗口转发：计划编译与摘要方法保留原名字，供自检与回调继续使用。
+    stub = SimpleNamespace(
+        _auto_summaries=[],
+        auto_keys=[],
+        _background_plan_name="",
+        _auto_error="",
+        _auto_run_failed=False,
+        _active_auto_label=None,
+        _auto_started_at="",
+    )
+    assert garden_app.GardenWindow._build_auto_plans(
+        stub, ["daily", "dna_daily"]
+    ) == [("engine", ["daily"]), ("worker", ["dna_daily"])]
+    assert garden_app.GardenWindow._aggregate_parallel_summary(
+        stub, run, "stopped"
+    )["outcome"] == "stopped"
+    seq = AutoSequence(stub)
+    assert seq.build_auto_plans(["daily"]) == [("engine", ["daily"])]
+    assert seq.aggregate_summary("stopped")["outcome"] == "stopped"
+    assert callable(ParallelLanes(stub).format_status)
+    print("运行编排检查通过")
+
+
+def check_module_protocol() -> None:
+    """模块协议：每日入口、计划轨道、报告口径与通用分段页都由模块声明驱动。"""
+    from types import SimpleNamespace
+
+    from garden_pilot import plans, run_reports
+    from garden_pilot.modules import REGISTRY
+    from garden_pilot.modules.base import BaseGameModule
+    from garden_pilot.orchestration.plan import build_plan_groups
+    from garden_pilot.task_spec import TaskSpec
+    from garden_pilot.tasks import notification_task_label, report_task_label
+    from garden_pilot.ap.ui import ApPage
+    from garden_pilot.dna.ui import DnaPage
+    from garden_pilot.nte.ui import NtePage
+    from garden_pilot.sp.ui import SpPage
+    from garden_pilot.ui_common import GenericGamePage, HarvestCard, SegmentedGamePage
+    from garden_pilot.ui_theme import GAME_SIGNAL, game_signal
+    from garden_pilot.ww.ui import WwPage
+
+    # 各游戏页面共用分段页基类（顶部页签 + 堆栈 + 任务板信号转发）。
+    assert issubclass(GenericGamePage, SegmentedGamePage)
+    assert all(
+        issubclass(cls, SegmentedGamePage)
+        for cls in (WwPage, NtePage, DnaPage, ApPage, SpPage)
+    )
+
+    # 注册表查询：轨道、每日入口、每日报告口径全部来自模块声明。
+    assert REGISTRY.plan_lane("dna") == "cloud"
+    assert REGISTRY.plan_lane("wuthering") == "client"
+    assert REGISTRY.plan_lane("nte") == "client"
+    assert REGISTRY.plan_lane("ap") == "client"
+    assert REGISTRY.plan_lane("sp") == "client"
+    assert REGISTRY.plan_lane("unknown") == "client"
+    assert REGISTRY.daily_entries() == (
+        ("wuthering", "daily"),
+        ("nte", "nte_routine"),
+        ("dna", "dna_daily"),
+        ("ap", "ap_daily"),
+        ("sp", "sp_daily"),
+    )
+    assert REGISTRY.daily_task_keys() == frozenset(
+        {"daily", "nte_routine", "dna_daily", "ap_daily", "sp_daily"}
+    )
+    assert REGISTRY.daily_game_keys() == ("wuthering", "nte", "dna", "ap", "sp")
+
+    ww_module = REGISTRY.get("wuthering")
+    nte_module = REGISTRY.get("nte")
+    dna_module = REGISTRY.get("dna")
+    assert ww_module.daily_entry() == "daily"
+    assert ww_module.daily_label() == "鸣潮每日"
+    assert ww_module.keeps_window_size and ww_module.launchable_without_window
+    assert not ww_module.collapses_daily_labels()
+    from garden_pilot.modules.nte import NTE_DAILY_KEYS
+
+    assert nte_module.daily_entry() == "nte_routine"
+    assert nte_module.daily_label() == "异环每日"
+    assert nte_module.daily_group_keys() == NTE_DAILY_KEYS
+    assert "nte_gift" in nte_module.daily_group_keys()
+    assert "nte_fishing" not in nte_module.daily_group_keys()
+    assert nte_module.collapses_daily_labels()
+    assert nte_module.keeps_window_size and nte_module.launchable_without_window
+    assert "管理员" in nte_module.capture_backend_warning("PrintWindow")
+    assert nte_module.capture_backend_warning("WGC") == ""
+    assert dna_module.plan_lane == "cloud" and dna_module.owns_game_session
+    assert dna_module.daily_entry() == "dna_daily"
+    assert dna_module.daily_label() == "二重螺旋每日"
+    assert not dna_module.collapses_daily_labels()
+    ap_module = REGISTRY.get("ap")
+    sp_module = REGISTRY.get("sp")
+    assert ap_module.daily_entry() == "ap_daily"
+    assert ap_module.daily_label() == "蓝色星原每日"
+    assert "ap_home_order" in ap_module.daily_group_keys()
+    assert ap_module.collapses_daily_labels() and ap_module.hoists_daily_label()
+    assert sp_module.daily_entry() == "sp_daily"
+    assert sp_module.daily_label() == "白银之城每日"
+    assert "sp_training" in sp_module.daily_group_keys()
+    assert "sp_coffee" in sp_module.daily_group_keys()
+    assert sp_module.collapses_daily_labels() and sp_module.hoists_daily_label()
+    assert sp_module.keeps_window_size and sp_module.launchable_without_window
+    assert sp_module.profile.screen == (1920, 1080)
+
+    # 未声明可选能力时 BaseGameModule 的默认值。
+    class _DemoModule(BaseGameModule):
+        key = "demo"
+        profile = SimpleNamespace(name="演示游戏")
+
+        def task_specs(self):
+            return (
+                TaskSpec(
+                    key="demo_daily",
+                    name="演示每日",
+                    description="演示每日流程。",
+                    badge="日常",
+                    game="demo",
+                ),
+                TaskSpec(
+                    key="demo_week",
+                    name="演示周常",
+                    description="演示周常流程。",
+                    badge="周常",
+                    group="周常任务",
+                    game="demo",
+                ),
+            )
+
+        def schedule_modules(self):
+            return (("demo_daily", "演示每日", "演示每日：执行演示。"),)
+
+        def build_task(self, key, ctx):
+            return None
+
+    demo = _DemoModule()
+    assert demo.daily_entry() == "demo_daily"
+    assert demo.daily_label() == "演示每日"
+    assert demo.daily_task_keys() == frozenset({"demo_daily"})
+    assert demo.daily_group_keys() == frozenset({"demo_daily"})
+    assert demo.daily_expansion("demo_daily") == []
+    assert not demo.collapses_daily_labels()
+    assert demo.plan_lane == "client" and not demo.owns_game_session
+    assert demo.build_page(None) is None
+    assert demo.primary_board(SimpleNamespace()) is None
+
+    # 共享层从注册表取数据：一次性计划、每日报告、信号色、收获印章。
+    assert plans.GAME_DAILY_MODULES == {
+        "wuthering": "daily",
+        "nte": "nte_routine",
+        "dna": "dna_daily",
+        "ap": "ap_daily",
+        "sp": "sp_daily",
+    }
+    assert plans.GAME_LABELS == {
+        "wuthering": "鸣潮",
+        "nte": "异环",
+        "dna": "二重螺旋",
+        "ap": "蓝色星原",
+        "sp": "白银之城",
+    }
+    assert run_reports.daily_task_keys() == frozenset(
+        {"daily", "nte_routine", "dna_daily", "ap_daily", "sp_daily"}
+    )
+    assert run_reports.daily_game_order() == ("wuthering", "nte", "dna", "ap", "sp")
+    assert run_reports.default_capture_games() == [
+        "wuthering",
+        "nte",
+        "ap",
+        "sp",
+    ]
+    assert GAME_SIGNAL == {
+        "wuthering": "#1D4ED8",
+        "nte": "#17B0BE",
+        "dna": "#D99A2B",
+        "ap": "#4A7BC8",
+        "sp": "#DE6658",
+    }
+    assert game_signal("wuthering") == "#1D4ED8" and game_signal("unknown")
+    assert HarvestCard.GAMES == (
+        ("wuthering", "鸣潮", "daily", -4.0),
+        ("nte", "异环", "nte_routine", 2.5),
+        ("dna", "二重螺旋", "dna_daily", -2.0),
+        ("ap", "蓝色星原", "ap_daily", 1.5),
+        ("sp", "白银之城", "sp_daily", -1.5),
+    )
+    # 今日收获印章可点击：点哪枚印章就发出对应游戏 key（计划页据此跳到游戏页）。
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest
+
+    Qt = _Qt
+
+    harvest = HarvestCard()
+    try:
+        for stamp in harvest.stamps.values():
+            assert not stamp.testAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents
+            )
+            assert stamp.cursor().shape() == Qt.CursorShape.PointingHandCursor
+        jumped: list[str] = []
+        harvest.game_clicked.connect(jumped.append)
+        harvest.show()
+        QTest.mouseClick(harvest.stamps["nte_routine"], Qt.MouseButton.LeftButton)
+        QTest.mouseClick(harvest.stamps["ap_daily"], Qt.MouseButton.LeftButton)
+        assert jumped == ["nte", "ap"], jumped
+    finally:
+        harvest.hide()
+        harvest.deleteLater()
+    assert notification_task_label(["dna_daily", "dna_mijin"]) == "二重螺旋每日 → 二重螺旋-迷津"
+    assert report_task_label(["dna_daily", "dna_mijin"]) == "二重螺旋每日、二重螺旋-迷津"
+    assert report_task_label([]) == ""
+
+    # 计划编译使用模块声明的每日展开（异环每日附加任务）。
+    original_expansion = nte_module.daily_expansion
+    nte_module.daily_expansion = lambda key: ["nte_gift"] if key == "nte_routine" else []
+    try:
+        assert build_plan_groups(["nte_routine"]) == [
+            ("worker", ["nte_routine", "nte_gift"])
+        ]
+    finally:
+        nte_module.daily_expansion = original_expansion
+
+    # 通用分段页：按 TaskSpec.group 自动生成分段并转发信号。
+    app = _qt_app()
+    page = GenericGamePage(demo)
+    try:
+        assert page.objectName() == "demoPage"
+        assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务"]
+        assert page.selected_keys() == ["demo_daily"]
+        assert page.primary_board is page.panels[0]
+        assert page.current_index() == 0
+        page.append_log("演示日志")
+        assert "演示日志" in page.current_board.log_view.toPlainText()
+        page.set_status("空闲")
+        assert page.current_board.status_label.text() == "空闲"
+        page.set_running(True)
+        assert not page.panels[0].start_button.isEnabled()
+        assert not page.panels[1].start_button.isEnabled()
+        page.set_running(False)
+        assert page.panels[0].start_button.isEnabled()
+        page.refresh_task_statuses()
+        calls = []
+        page.run_requested.connect(lambda target: calls.append(target))
+        page.show_tab(1)
+        assert page.current_board is page.panels[1] and page.current_index() == 1
+        assert page.selected_keys() == ["demo_week"]
+        page.panels[1].run_requested.emit(page.panels[1])
+        assert calls == [page.panels[1]]
+    finally:
+        page.deleteLater()
+        app.processEvents()
+
+    # 侧栏/标签顺序：默认打开「每日任务」，其余分组按首次出现顺序。
+    class _GroupedModule(_DemoModule):
+        key = "grouped"
+        profile = SimpleNamespace(name="演示二")
+
+        def task_specs(self):
+            return (
+                TaskSpec(
+                    key="grouped_week",
+                    name="演示周常",
+                    description="演示周常流程。",
+                    badge="周常",
+                    group="周常任务",
+                    game="grouped",
+                ),
+                TaskSpec(
+                    key="grouped_daily",
+                    name="演示每日",
+                    description="演示每日流程。",
+                    badge="日常",
+                    game="grouped",
+                ),
+                TaskSpec(
+                    key="grouped_event",
+                    name="演示活动",
+                    description="演示活动流程。",
+                    badge="活动",
+                    group="活动",
+                    game="grouped",
+                ),
+            )
+
+    grouped_page = GenericGamePage(_GroupedModule())
+    try:
+        assert [button.text() for button in grouped_page.tab_buttons] == [
+            "每日任务",
+            "周常任务",
+            "活动",
+        ]
+        assert [board.specs[0].key for board in grouped_page.panels] == [
+            "grouped_daily",
+            "grouped_week",
+            "grouped_event",
+        ]
+        assert grouped_page.current_index() == 0
+        grouped_page.show_tab(2)
+        assert grouped_page.current_board is grouped_page.panels[2]
+        assert grouped_page.selected_keys() == ["grouped_event"]
+    finally:
+        grouped_page.deleteLater()
+        app.processEvents()
+
+    # 自定义页面由模块 build_page 组装并接好信号；窗口只调用模块接口。
+    class _FakeWindow:
+        def __init__(self):
+            self.calls = []
+            self.boards = {}
+            self.game_pages = {}
+
+        def __getattr__(self, name):
+            def recorder(*args, **kwargs):
+                self.calls.append(name)
+                return None
+
+            return recorder
+
+    for key, sample_keys in (
+        ("wuthering", ["garden"]),
+        ("nte", ["nte_gift"]),
+        ("dna", ["dna_mijin"]),
+        ("ap", ["ap_home_daily"]),
+        ("sp", ["sp_coffee"]),
+    ):
+        module = REGISTRY.get(key)
+        host = _FakeWindow()
+        page = module.build_page(host)
+        assert page is not None
+        try:
+            board = module.primary_board(page)
+            assert board in page.panels
+            board.run_requested.emit(board)
+            assert "start" in host.calls
+            picked = module.board_for_keys(page, sample_keys)
+            assert picked in page.panels
+            module.show_tab_for_board(page, picked)
+            module.show_daily_tab(page)
+            assert page.current_index() == 0
+        finally:
+            page.deleteLater()
+            app.processEvents()
+    print("模块协议与通用页面检查通过")
+
+
+def check_module_extensions() -> None:
+    """模块扩展能力：TaskSpec.factory 清单合一、设置表单、诊断钩子与入口钩子。"""
+    import importlib.util
+    import tempfile
+    from types import SimpleNamespace
+
+    from garden_pilot import diagnostics as diagnostics_mod
+    from garden_pilot.modules import REGISTRY
+    from garden_pilot.modules.base import BaseGameModule, SettingField
+    from garden_pilot.modules.registry import ModuleRegistry
+    from garden_pilot.task_spec import TASK_GROUPS, TaskSpec as _TaskSpec
+    from garden_pilot.ui_common import GenericGamePage
+
+    # 1) TaskSpec.factory：任务清单单一事实来源，工厂延迟解析；group 为受控分组。
+    for module in REGISTRY.modules:
+        assert module.selftest_path, module.key
+        assert importlib.util.find_spec(module.selftest_path) is not None
+        for spec in module.task_specs():
+            assert spec.group in TASK_GROUPS, (spec.key, spec.group)
+            if spec.kind == "task":
+                assert spec.factory, f"{spec.key} 缺少 factory"
+                assert isinstance(module.task_class(spec.key), type), spec.key
+    assert REGISTRY.get("wuthering").task_class("garden").__name__ == "GardenRunner"
+    assert REGISTRY.get("nte").task_class("nte_routine").__name__ == "NteRoutineTask"
+    assert REGISTRY.get("dna").task_class("dna_mijin").__name__ == "DnaMijinTask"
+    assert REGISTRY.get("wuthering").task_class("daily") is None  # engine 任务无任务类
+
+    class _BadGroupModule(BaseGameModule):
+        key = "bad_group"
+        profile = SimpleNamespace(name="坏分组")
+
+        def task_specs(self):
+            return (
+                _TaskSpec(
+                    key="bad_group_task",
+                    name="坏",
+                    description="x",
+                    badge="活动",
+                    game="bad_group",
+                    group="不存在的分组",
+                    factory="garden_pilot.task_spec:TaskSpec",
+                ),
+            )
+
+        def build_task(self, key, ctx):
+            return None
+
+    try:
+        ModuleRegistry((_BadGroupModule(),))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown TaskSpec.group must be rejected")
+
+    # 2) settings_schema：默认值、持久化、类型/范围收敛与通用设置表单。
+    class _SettingsDemo(BaseGameModule):
+        key = "settings_demo"
+        profile = SimpleNamespace(name="设置演示")
+
+        def __init__(self, path) -> None:
+            self._path = path
+
+        def task_specs(self):
+            return (
+                _TaskSpec(
+                    key="settings_demo_daily",
+                    name="演示每日",
+                    description="演示",
+                    badge="日常",
+                    game="settings_demo",
+                ),
+            )
+
+        def schedule_modules(self):
+            return (("settings_demo_daily", "演示每日", "演示每日：执行演示。"),)
+
+        def build_task(self, key, ctx):
+            return None
+
+        def settings_path(self):
+            return self._path
+
+        def settings_schema(self):
+            return (
+                SettingField("enabled", "启用", "bool", True, hint="开关"),
+                SettingField("rounds", "轮次", "int", 2, minimum=1, maximum=10),
+                SettingField("ratio", "倍率", "float", 1.5, minimum=0.0, maximum=5.0),
+                SettingField(
+                    "mode", "模式", "choice", "a", choices=(("甲", "a"), ("乙", "b"))
+                ),
+                SettingField("note", "备注", "text", ""),
+            )
+
+    app = _qt_app()
+    with tempfile.TemporaryDirectory(prefix="gp_settings_demo_") as temp:
+        path = Path(temp) / "settings_demo.json"
+        demo = _SettingsDemo(path)
+        assert demo.load_settings() == {
+            "enabled": True,
+            "rounds": 2,
+            "ratio": 1.5,
+            "mode": "a",
+            "note": "",
+        }
+        demo.save_settings(
+            {
+                "enabled": False,
+                "rounds": 99,
+                "ratio": -3.0,
+                "mode": "b",
+                "note": "你好",
+                "ignored": 1,
+            }
+        )
+        assert demo.load_settings() == {
+            "enabled": False,
+            "rounds": 10,
+            "ratio": 0.0,
+            "mode": "b",
+            "note": "你好",
+        }
+        demo.save_settings({"mode": "不存在"})
+        assert demo.load_settings()["mode"] == "a"
+        path.write_text("{not json", encoding="utf-8")
+        assert demo.load_settings()["enabled"] is True
+
+        page = GenericGamePage(demo)
+        try:
+            assert page.settings_box is not None
+            assert sorted(page.settings_values()) == sorted(
+                ["enabled", "rounds", "ratio", "mode", "note"]
+            )
+            demo.save_settings(demo.default_settings())
+            widgets = page._setting_widgets
+            widgets["rounds"].setValue(4)
+            widgets["enabled"].setChecked(False)
+            widgets["mode"].setCurrentIndex(1)
+            reloaded = demo.load_settings()
+            assert reloaded["rounds"] == 4
+            assert reloaded["enabled"] is False
+            assert reloaded["mode"] == "b"
+        finally:
+            page.deleteLater()
+            app.processEvents()
+
+    class _NoSchemaDemo(_SettingsDemo):
+        key = "no_schema_demo"
+        profile = SimpleNamespace(name="无设置演示")
+
+        def settings_schema(self):
+            return ()
+
+        def task_specs(self):
+            return (
+                _TaskSpec(
+                    key="no_schema_daily",
+                    name="演示每日",
+                    description="演示",
+                    badge="日常",
+                    game="no_schema_demo",
+                ),
+            )
+
+    empty_page = GenericGamePage(
+        _NoSchemaDemo(Path(tempfile.gettempdir()) / "gp_no_schema.json")
+    )
+    try:
+        assert empty_page.settings_box is None
+        assert empty_page.settings_values() == {}
+    finally:
+        empty_page.deleteLater()
+        app.processEvents()
+
+    # 3) 诊断钩子：模块自检项合并进运行环境诊断，异常不拖垮诊断。
+    module_checks = diagnostics_mod.collect_module_diagnostics()
+    labels = [item.label for item in module_checks]
+    assert "鸣潮引擎配置" in labels
+    assert "异环模板" in labels and "二重螺旋引擎" in labels
+    assert all(item.status in ("ok", "warn", "error") for item in module_checks)
+    ww_module = REGISTRY.get("wuthering")
+    old_diag = ww_module.diagnostics
+    ww_module.diagnostics = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        broken = diagnostics_mod.collect_module_diagnostics()
+        assert any(
+            item.status == "error" and "模块自检失败" in item.detail for item in broken
+        )
+    finally:
+        ww_module.diagnostics = old_diag
+
+    # 4) 残余耦合清理：托盘 / 计划保存 / 退出关闭由模块钩子驱动。
+    nte_module = REGISTRY.get("nte")
+    dna_module = REGISTRY.get("dna")
+    assert ww_module.tray_enabled is True and nte_module.tray_enabled is True
+    assert dna_module.tray_enabled is False
+    assert nte_module.close_note() == "和启动器"
+    assert ww_module.close_note() == "" and dna_module.close_note() == ""
+
+    import garden_pilot.ww as ww_package
+
+    captured = []
+    old_save = ww_package.save_settings
+    ww_package.save_settings = lambda values: captured.append(values)
+    try:
+        ww_module.sync_page_settings(
+            SimpleNamespace(
+                ww_page=SimpleNamespace(
+                    daily=SimpleNamespace(settings=lambda: {"farm": "x"})
+                )
+            )
+        )
+    finally:
+        ww_package.save_settings = old_save
+    assert captured == [{"farm": "x"}]
+
+    saved_panels = []
+
+    class _RoutinePanel:
+        def _save(self):
+            saved_panels.append(True)
+
+    nte_module.sync_page_settings(
+        SimpleNamespace(nte_page=SimpleNamespace(panels=[_RoutinePanel()]))
+    )
+    assert saved_panels == [True]
+
+    events = []
+
+    class _FakePage:
+        def show_tab(self, index):
+            events.append(("tab", index))
+
+    ww_host = SimpleNamespace(
+        show_main_window=lambda: events.append("show"),
+        _show_nav=lambda label: events.append(("nav", label)),
+        game_pages={"wuthering": _FakePage()},
+        start_ww_daily=lambda: events.append("ww_daily"),
+    )
+    assert ww_module.start_daily(ww_host) is True
+    assert events[:3] == ["show", ("nav", "鸣潮"), ("tab", 0)]
+    assert events[-1] == "ww_daily"
+
+    started = []
+
+    class _NtePanel:
+        def selected_keys(self):
+            return ["nte_routine"]
+
+    nte_host = SimpleNamespace(
+        show_main_window=lambda: None,
+        _show_nav=lambda label: None,
+        nte_page=SimpleNamespace(panels=[_NtePanel()], show_tab=lambda index: None),
+        start=lambda panel, keys=None: started.append((panel, keys)),
+        append_log=lambda message: started.append(("log", message)),
+    )
+    assert nte_module.start_daily(nte_host) is True
+    assert started and started[-1][1] == ["nte_routine"]
+    empty_host = SimpleNamespace(
+        append_log=lambda message: started.append(("log", message)),
+        nte_page=SimpleNamespace(
+            panels=[SimpleNamespace(selected_keys=lambda: [])],
+            show_tab=lambda index: None,
+        ),
+        show_main_window=lambda: None,
+        _show_nav=lambda label: None,
+        start=lambda panel, keys=None: started.append(("unexpected", panel)),
+    )
+    assert nte_module.start_daily(empty_host) is False
+    assert ("log", "托盘：异环每日没有选中模块。") in started
+
+    import garden_pilot.nte.launcher as nte_launcher
+    import garden_pilot.session as session_mod
+
+    closed = []
+    old_close_session = session_mod.close_game_session
+    old_close_nte = nte_launcher.close_nte_session
+    session_mod.close_game_session = (
+        lambda key, emit, *args, **kwargs: closed.append(("session", key)) or True
+    )
+    nte_launcher.close_nte_session = (
+        lambda emit: closed.append(("nte_launcher",)) or True
+    )
+    try:
+        assert ww_module.close_after_run(lambda message: None) is True
+        assert nte_module.close_after_run(lambda message: None) is True
+        assert dna_module.close_after_run(lambda message: None) is True
+    finally:
+        session_mod.close_game_session = old_close_session
+        nte_launcher.close_nte_session = old_close_nte
+    assert closed == [
+        ("session", "wuthering"),
+        ("nte_launcher",),
+        ("session", "dna"),
+    ], closed
+    print("模块扩展能力检查通过")
+
+
+def check_weekly_semantics() -> None:
+    """共享周常语义：TaskSpec 周常声明、逻辑周、每周完成标记/补跑与界面徽章。"""
+    import tempfile
+    from datetime import date, datetime
+
+    from garden_pilot import weekly
+    from garden_pilot.modules.base import BaseGameModule
+    from garden_pilot.modules.registry import ModuleRegistry
+    from garden_pilot.task_spec import TaskSpec as _TaskSpec
+    from garden_pilot.tasks import get_spec
+
+    # 周常声明：哪些任务每周、固定星期几。
+    assert get_spec("garden").weekly and get_spec("garden").weekly_day == 0
+    assert (
+        get_spec("nte_volleyball").weekly
+        and get_spec("nte_volleyball").weekly_day == 0
+    )
+    assert (
+        get_spec("nte_volleyball_energy").weekly
+        and get_spec("nte_volleyball_energy").weekly_day == 1
+    )
+    assert get_spec("dna_mijin").weekly and get_spec("dna_mijin").weekly_day == 0
+    assert get_spec("nte_fishing").weekly and get_spec("nte_fishing").weekly_day is None
+    for key in ("daily", "nte_routine", "nte_gift", "dna_daily"):
+        assert not get_spec(key).weekly and get_spec(key).weekly_day is None
+    assert weekly.is_weekly_task("garden") and not weekly.is_weekly_task("daily")
+    assert not weekly.is_weekly_task("unknown_key")
+    assert weekly.weekly_weekday("garden") == 0
+    assert weekly.weekly_weekday("nte_fishing") is None
+    assert weekly.runs_on_weekday("garden", 0) and not weekly.runs_on_weekday("garden", 1)
+    assert weekly.runs_on_weekday("nte_volleyball_energy", 1)
+    assert not weekly.runs_on_weekday("nte_volleyball_energy", 0)
+    assert weekly.runs_on_weekday("nte_fishing", 3)
+    assert weekly.runs_on_weekday("nte_gift", 5)
+    assert weekly.runs_on_weekday("unknown_key", 2)
+
+    # TaskSpec 校验：weekly_day 必须与 weekly=True 搭配且在 0..6。
+    class _BadWeeklyDay(BaseGameModule):
+        key = "bad_day"
+        profile = None
+
+        def task_specs(self):
+            return (
+                _TaskSpec(
+                    key="bad_day_task",
+                    name="坏",
+                    description="x",
+                    badge="活动",
+                    game="bad_day",
+                    weekly=True,
+                    weekly_day=7,
+                ),
+            )
+
+        def build_task(self, key, ctx):
+            return None
+
+    class _DayWithoutWeekly(BaseGameModule):
+        key = "bad_flag"
+        profile = None
+
+        def task_specs(self):
+            return (
+                _TaskSpec(
+                    key="bad_flag_task",
+                    name="坏",
+                    description="x",
+                    badge="活动",
+                    game="bad_flag",
+                    weekly_day=0,
+                ),
+            )
+
+        def build_task(self, key, ctx):
+            return None
+
+    for bad in (_BadWeeklyDay(), _DayWithoutWeekly()):
+        try:
+            ModuleRegistry((bad,))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid weekly declaration must be rejected")
+
+    # 逻辑周：周一 05:00 重置。
+    monday = datetime(2026, 12, 21, 9, 0, 0)
+    assert monday.weekday() == 0
+    assert weekly.week_start(monday) == date(2026, 12, 21)
+    assert weekly.week_start(datetime(2026, 12, 24, 23, 0)) == date(2026, 12, 21)
+    assert weekly.week_start(datetime(2026, 12, 27, 23, 59)) == date(2026, 12, 21)
+    assert weekly.week_start(datetime(2026, 12, 28, 4, 59)) == date(2026, 12, 21)
+    assert weekly.week_start(datetime(2026, 12, 28, 5, 0)) == date(2026, 12, 28)
+    assert weekly.week_key(datetime(2026, 12, 27, 12, 0)) == "2026-12-21"
+
+    # 每周完成标记：成功才写、失败可补跑、下周一自动进入新的一周。
+    old_log_dir = weekly.LOG_DIR
+    with tempfile.TemporaryDirectory(prefix="gp_weekly_check_") as temp:
+        weekly.LOG_DIR = Path(temp)
+        try:
+            assert not weekly.weekly_done("garden", monday)
+            assert (
+                weekly.mark_finished(["garden", "daily", "nte_volleyball"], "failed", monday)
+                == []
+            )
+            assert not weekly.weekly_done("garden", monday)
+            # 共享调度判断：到达执行日且本周未完成才算待办（失败不写标记即可补跑）。
+            assert weekly.weekly_due("garden", monday)
+            assert not weekly.weekly_due("nte_fishing", monday)
+            assert not weekly.weekly_due("nte_fishing", datetime(2026, 12, 24, 12, 0))
+            assert weekly.weekly_due("garden", datetime(2026, 12, 25, 9, 0))
+            assert weekly.weekly_due("nte_volleyball", datetime(2026, 12, 22, 9, 0))
+            assert not weekly.weekly_due("daily", monday)
+            assert weekly.due_weekly_tasks(
+                ["garden", "daily", "nte_fishing", "dna_mijin"], monday
+            ) == ["garden", "dna_mijin"]
+            weekly.mark_weekly_done("garden", monday)
+            assert not weekly.weekly_due("garden", monday)
+            assert weekly.due_weekly_tasks(["garden", "nte_fishing"], monday) == []
+            weekly.clear_weekly_done("garden", monday)
+            marked = weekly.mark_finished(
+                ["garden", "daily", "nte_volleyball", "nte_fishing"], "success", monday
+            )
+            assert marked == ["garden", "nte_volleyball", "nte_fishing"]
+            assert weekly.weekly_done("garden", monday)
+            assert not weekly.weekly_done("daily", monday)
+            assert weekly.weekly_done_at("garden", monday) == "2026-12-21 09:00:00"
+            assert weekly.weekly_status(["garden", "dna_mijin"], monday) == {
+                "garden": True,
+                "dna_mijin": False,
+            }
+            # 同一周内都算已完成；下周一重置为未完成（可补跑）。
+            assert weekly.weekly_done("garden", datetime(2026, 12, 27, 20, 0))
+            next_monday = datetime(2026, 12, 28, 5, 0)
+            assert not weekly.weekly_done("garden", next_monday)
+            assert weekly.mark_weekly_done("daily", next_monday) is None
+            # 过期周标记清理：只删超过保留周数的合法标记。
+            stale = Path(temp) / "weekly_2026-11-02_garden.done"
+            stale.write_text("old", encoding="utf-8")
+            bad_name = Path(temp) / "weekly_not-a-date_x.done"
+            bad_name.write_text("x", encoding="utf-8")
+            removed = weekly.prune_weekly_markers(datetime(2026, 12, 24, 12, 0), keep_weeks=3)
+            assert removed == 1 and not stale.exists() and bad_name.exists()
+            assert weekly.marker_path("garden", monday).is_file()
+            weekly.clear_weekly_done("garden", monday)
+            assert not weekly.weekly_done("garden", monday)
+
+            # 界面徽章：当天没有运行记录时，周常任务显示「本周已完成」。
+            assert weekly.mark_finished(["garden"], "success", datetime.now()) == ["garden"]
+            app = _qt_app()
+            import garden_pilot.ui_common as ui_common
+
+            old_latest = ui_common.latest_task_result
+            ui_common.latest_task_result = lambda *_args, **_kwargs: None
+            try:
+                spec = get_spec("garden")
+                card = ui_common.TaskCard(spec)
+                try:
+                    assert card.result_badge.isVisibleTo(card)
+                    assert card.result_badge.text() == "本周已完成"
+                finally:
+                    card.deleteLater()
+                row = ui_common.WeeklyTaskRow("garden", spec.name, spec.description)
+                try:
+                    assert row.result_badge.text() == "本周已完成"
+                    assert row.result_badge.isVisibleTo(row)
+                    assert "本周完成于" in row.result_badge.toolTip()
+                finally:
+                    row.deleteLater()
+                app.processEvents()
+            finally:
+                ui_common.latest_task_result = old_latest
+        finally:
+            weekly.LOG_DIR = old_log_dir
+    print("共享周常语义检查通过")
+
+
+def check_bundle_manifest() -> None:
+    """打包清单由模块声明汇总；spec 不再手写游戏段；包入口按需延迟导入。"""
+    from pathlib import Path
+
+    import garden_pilot
+    from garden_pilot.build_manifest import PACKAGE_ROOT, module_bundle_entries
+    from garden_pilot.features import TemplateSet
+    from garden_pilot.ww.runner import GardenRunner
+
+    datas, hidden, collect, pathex = module_bundle_entries()
+    by_dest = {dest: source for source, dest in datas}
+    for dest in (
+        "garden_pilot/ww/engine/assets",
+        "garden_pilot/ww/engine/configs",
+        "garden_pilot/ww/engine/i18n",
+        "garden_pilot/nte/app_home",
+        "garden_pilot/nte/combat_assets",
+        "garden_pilot/nte/combat_vendor",
+        "garden_pilot/dna/assets",
+        "garden_pilot/ap/vendor",
+        "garden_pilot/sp/vendor",
+    ):
+        assert dest in by_dest, dest
+        assert Path(by_dest[dest]).is_dir(), dest
+    assert "garden_pilot.dna.engine_main" in hidden
+    assert "garden_pilot.dna.tasks" in hidden
+    assert collect == ["nte_combat"], collect
+    assert pathex == [str(PACKAGE_ROOT / "nte" / "combat_vendor")], pathex
+
+    spec_text = (PACKAGE_ROOT.parent / "GardenPilot.spec").read_text(encoding="utf-8")
+    assert "module_bundle_entries" in spec_text
+    assert "garden_pilot.dna.tasks" not in spec_text
+    assert "combat_vendor" not in spec_text
+    assert "collect_all(package)" in spec_text
+
+    # 包入口延迟导入：公开对象仍可用，未知名字给出 AttributeError。
+    assert garden_pilot.TemplateSet is TemplateSet
+    assert garden_pilot.GardenRunner is GardenRunner
+    try:
+        garden_pilot.no_such_object
+    except AttributeError:
+        pass
+    else:
+        raise AssertionError("unknown package attribute must raise AttributeError")
+    print("打包清单与延迟入口检查通过")
+
+
+def check_shared_layer_guard() -> None:
+    """守门检查：共享数据层文件不得出现具体游戏 key / 任务 key 字面量。"""
+    import re
+
+    root = Path(__file__).resolve().parent / "garden_pilot"
+    guarded = (
+        "plans.py",
+        "run_reports.py",
+        "run_hud.py",
+        "ui_theme.py",
+        "ui_common.py",
+        "ui_library.py",
+        "weekly.py",
+        "build_manifest.py",
+        "tasks/registry.py",
+        "modules/registry.py",
+        "orchestration/plan.py",
+        "orchestration/summary.py",
+        "orchestration/executor.py",
+        "orchestration/sequence.py",
+        "orchestration/steps.py",
+        "orchestration/state.py",
+        "orchestration/lanes.py",
+    )
+    pattern = re.compile(
+        r"""["'](wuthering|nte|dna|daily|garden|nte_[a-z_]+|dna_[a-z_]+)["']"""
+    )
+    problems = []
+    for name in guarded:
+        text = (root / name).read_text(encoding="utf-8")
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.strip().startswith("#"):
+                continue
+            for match in pattern.finditer(line):
+                problems.append(f"{name}:{number}: {match.group(0)}")
+    assert not problems, "共享层出现游戏专属字面量，请改为查询模块声明: " + "; ".join(problems)
+    window_src = (root.parent / "garden_app.py").read_text(encoding="utf-8")
+    for forbidden in (
+        "运行鸣潮每日",
+        "运行异环每日",
+        "close_nte_session",
+        "_start_nte_launch",
+        "save_daily_settings",
+        "routine_page._save",
+    ):
+        assert forbidden not in window_src, f"garden_app.py 仍含游戏专属耦合：{forbidden}"
+    print("共享层守门检查通过")
+
+
+def check_step_executors() -> None:
+    """统一执行器：模块声明的引擎 / 启动器执行器与任务线程执行器共用同一接口。"""
+    from types import SimpleNamespace
+
+    from garden_pilot.modules import REGISTRY
+    from garden_pilot.nte.runtime import NteLaunchExecutor
+    from garden_pilot.orchestration.steps import (
+        LAUNCHER_KIND,
+        StepExecutor,
+        WorkerStepExecutor,
+    )
+    from garden_pilot.ww.runtime import WwEngineExecutor
+
+    assert issubclass(WwEngineExecutor, StepExecutor)
+    assert issubclass(NteLaunchExecutor, StepExecutor)
+    assert issubclass(WorkerStepExecutor, StepExecutor)
+    assert WwEngineExecutor.kind == "engine"
+    assert NteLaunchExecutor.kind == LAUNCHER_KIND == "launcher"
+
+    # 鸣潮引擎执行器：模式 / 报告标签 / 启动提示 / 停止判断。
+    owner = SimpleNamespace(
+        boards={},
+        logs=[],
+        logs_page=None,
+        _write_auto_log=lambda message: None,
+        _append_schedule_log=lambda message: None,
+        _refresh_run_indicators=lambda: None,
+    )
+    engine = WwEngineExecutor(owner, "daily", {"farm": "x"}, launching=True, admin=False)
+    assert engine.task_keys == ["daily"] and engine.report_label == "鸣潮每日"
+    assert engine.report_keys == ["daily"] and engine.game_key == "wuthering"
+    assert engine.launch_notices[0] == "未找到鸣潮窗口，正在启动游戏…"
+    assert any("管理员权限" in line for line in engine.launch_notices)
+    assert engine.start_status == "正在启动游戏…"
+    assert not engine.stop_requested
+    engine.write_notice("每日任务：测试")
+    assert engine.log_view is None
+    engine.stop()
+    assert engine.stop_requested
+    engine = WwEngineExecutor(owner, "character", {}, launching=False, admin=True)
+    assert engine.report_label == "角色循环" and engine.task_keys == ["character"]
+    assert engine.launch_notices == [] and engine.start_status == "启动鸣潮每日流程…"
+
+    # 异环启动器执行器：提示与刷屏过滤。
+    launcher = NteLaunchExecutor(owner, ["nte_routine"], admin=True)
+    assert launcher.task_keys == ["nte_routine"] and launcher.game_key == "nte"
+    assert launcher.launch_notices == ["未找到异环窗口，正在启动游戏…"]
+    assert launcher.start_status == "正在启动异环…"
+    assert launcher.is_chatter("正在等待异环启动器…")
+    assert not launcher.is_chatter("启动器就绪")
+    launcher_no_admin = NteLaunchExecutor(owner, ["nte_routine"], admin=False)
+    assert any("管理员权限" in line for line in launcher_no_admin.launch_notices)
+
+    # 模块钩子：谁提供引擎 / 启动器由模块声明。
+    ww_module = REGISTRY.get("wuthering")
+    nte_module = REGISTRY.get("nte")
+    dna_module = REGISTRY.get("dna")
+    assert dna_module.launch_executor(owner, ["dna_daily"]) is None
+    assert dna_module.engine_executor(owner, ["dna_daily"]) is None
+    from garden_pilot.ww.runtime import WwLaunchExecutor
+
+    assert isinstance(ww_module.launch_executor(owner, ["garden"]), WwLaunchExecutor)
+    import garden_pilot.ww as ww_package
+
+    old_save = ww_package.save_settings
+    ww_package.save_settings = lambda settings: None
+    try:
+        ww_executor = ww_module.engine_executor(
+            SimpleNamespace(ww_page=None), ["daily"]
+        )
+    finally:
+        ww_package.save_settings = old_save
+    assert isinstance(ww_executor, WwEngineExecutor)
+    assert ww_executor.report_label == "鸣潮每日"
+    nte_launcher = nte_module.launch_executor(owner, ["nte_routine"])
+    assert isinstance(nte_launcher, NteLaunchExecutor)
+
+    # 白银之城启动器执行器：通过官方启动器冷启动游戏。
+    from garden_pilot.sp.runtime import SpLaunchExecutor
+
+    assert issubclass(SpLaunchExecutor, StepExecutor)
+    assert SpLaunchExecutor.kind == LAUNCHER_KIND
+    sp_module = REGISTRY.get("sp")
+    sp_launcher = sp_module.launch_executor(owner, ["sp_daily"])
+    assert isinstance(sp_launcher, SpLaunchExecutor)
+    assert sp_launcher.task_keys == ["sp_daily"] and sp_launcher.game_key == "sp"
+    assert sp_launcher.launch_notices[0].startswith("未找到白银之城窗口")
+    assert sp_launcher.start_status == "正在启动白银之城…"
+    assert sp_launcher.is_chatter("正在等待白银之城窗口出现…")
+    assert not sp_launcher.is_chatter("已点击启动器「开始游戏」")
+
+    # 任务线程执行器：真实 QThread + Worker 的信号转发与关闭生命周期。
+    # 用不存在的任务 key 让 Worker 立即走“致命失败”分支，不接触任何游戏窗口。
+    import garden_pilot.orchestration.executor as executor_mod
+
+    app = _qt_app()
+    events = {"log": [], "failed": [], "finished": 0, "closed": []}
+    worker_exec = WorkerStepExecutor(None, ["__no_such_task__"], True, False)
+    worker_exec.log.connect(events["log"].append)
+    worker_exec.failed.connect(events["failed"].append)
+    worker_exec.finished.connect(
+        lambda: events.__setitem__("finished", events["finished"] + 1)
+    )
+    worker_exec.closed.connect(lambda ex: events["closed"].append(ex))
+    old_print_exc = executor_mod.traceback.print_exc
+    executor_mod.traceback.print_exc = lambda *args, **kwargs: None
+    try:
+        worker_exec.start()
+        deadline = time.time() + 5.0
+        while not events["closed"] and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+    finally:
+        executor_mod.traceback.print_exc = old_print_exc
+    assert events["closed"] == [worker_exec], events
+    assert events["finished"] == 1 and events["failed"], events
+    assert worker_exec.thread is None and worker_exec.worker is None
+    assert not worker_exec.stop_requested
+    worker_exec.stop()
+    assert worker_exec.stop_requested
+    print("统一执行器检查通过")
+
+
+def check_lane_executor_flow() -> None:
+    """并行轨道状态机：引擎步骤、启动器链、失败与停止都走统一执行器。"""
+    from PySide6.QtCore import QObject, Slot
+
+    import garden_pilot.orchestration.lanes as lanes_mod
+    from garden_pilot.orchestration.lanes import ParallelLanes
+    from garden_pilot.orchestration.steps import StepExecutor
+
+    class _Clock:
+        def __init__(self):
+            self.pending = []
+            self._seq = 0
+
+        def singleShot(self, delay, callback):
+            self._seq += 1
+            self.pending.append((int(delay), self._seq, callback))
+
+        def flush(self, rounds=200):
+            for _ in range(rounds):
+                app.processEvents()
+                if self.pending:
+                    self.pending.sort(key=lambda item: (item[0], item[1]))
+                    _delay, _seq, callback = self.pending.pop(0)
+                    callback()
+            app.processEvents()
+
+    clock = _Clock()
+    app = _qt_app()
+
+    class _Board:
+        def __init__(self):
+            self.game_key = "wuthering"
+            self.logs = []
+            self.status = ""
+            self.running = False
+            self.ocr_check = type("C", (), {"isChecked": lambda self: False})()
+            self.foreground_check = type("C", (), {"isChecked": lambda self: False})()
+            self.stop_button = type("B", (), {"setEnabled": lambda self, _v: None})()
+
+        def set_status(self, message):
+            self.status = message
+
+        def set_running(self, running):
+            self.running = bool(running)
+
+        def append_log(self, message):
+            self.logs.append(message)
+
+        def show_frame(self, frame):
+            pass
+
+    class _Callbacks(QObject):
+        def __init__(self, window, lane_id):
+            super().__init__(window)
+            self._window = window
+            self._lane_id = lane_id
+
+        @Slot(str)
+        def step_log(self, m):
+            self._window._on_lane_step_log(self._lane_id, m)
+
+        @Slot(str)
+        def step_status(self, m):
+            self._window._on_lane_step_status(self._lane_id, m)
+
+        @Slot(object)
+        def step_preview(self, f):
+            self._window._on_lane_step_preview(self._lane_id, f)
+
+        @Slot(str)
+        def step_failed(self, m):
+            self._window._on_lane_step_failed(self._lane_id, m)
+
+        @Slot()
+        def step_finished(self):
+            self._window._on_lane_step_finished(self._lane_id)
+
+        @Slot(object)
+        def step_closed(self, ex):
+            self._window._on_lane_step_closed(self._lane_id, ex)
+
+    class _FakeExecutor(StepExecutor):
+        kind = "worker"
+        log_lines: list[str] = []
+        success_value = True
+
+        def __init__(self, owner, keys, *args, **kwargs):
+            default_game_key = getattr(type(self), "game_key", "")
+            super().__init__(keys)
+            self.owner = owner
+            self.game_key = default_game_key
+            self.started = False
+            self.stop_calls = 0
+
+        def start(self):
+            self.started = True
+            self.thread = object()
+            self.worker = object()
+            self.ok = self.success_value
+            clock.singleShot(0, self._emit_logs)
+            clock.singleShot(0, self._emit_finished)
+
+        def _emit_logs(self):
+            for line in self.log_lines:
+                self.log.emit(line)
+
+        def _emit_finished(self):
+            self.finished.emit()
+            clock.singleShot(0, self._emit_closed)
+
+        def _emit_closed(self):
+            self.thread = None
+            self.worker = None
+            self.closed.emit(self)
+
+        @property
+        def stop_requested(self):
+            return self._stop_requested
+
+        def stop(self):
+            self._stop_requested = True
+            self.stop_calls += 1
+
+    class _Worker(_FakeExecutor):
+        log_lines = ["开始任务：假任务"]
+
+        def __init__(self, owner, keys, use_ocr, foreground):
+            super().__init__(owner, keys)
+
+    class _Engine(_FakeExecutor):
+        kind = "engine"
+        game_key = "wuthering"
+        log_lines = ["引擎开始"]
+
+        def __init__(self, owner, keys):
+            super().__init__(owner, ["daily"])
+            self.report_label = "鸣潮每日"
+            self.report_keys = ["daily"]
+            self.ui_states: list[bool] = []
+            self.status_texts: list[str] = []
+
+        def set_ui_running(self, running):
+            self.ui_states.append(running)
+
+        def set_status_text(self, text):
+            self.status_texts.append(text)
+
+    launched = {"ready": False}
+
+    class _Launcher(_FakeExecutor):
+        kind = "launcher"
+        game_key = "nte"
+        log_lines = ["正在等待异环启动器…", "启动器就绪"]
+
+        def __init__(self, owner, keys, *, admin=False):
+            super().__init__(owner, keys)
+            self.start_status = "正在启动异环…"
+            self.launch_notices = ["未找到异环窗口，正在启动游戏…"]
+
+        def start(self):
+            launched["ready"] = True
+            super().start()
+
+        def is_chatter(self, message):
+            return message.startswith("正在等待异环启动器")
+
+    class _HangingWorker(_Worker):
+        def start(self):
+            self.started = True
+            self.thread = object()
+            self.worker = object()
+
+        def stop(self):
+            self._stop_requested = True
+            clock.singleShot(0, self._emit_finished)
+
+    class _FakeWindow(QObject):
+        def __init__(self):
+            super().__init__()
+            self._step = None
+            self.events = []
+            self.logs = []
+            self._parallel_run = None
+            self._parallel_statuses = {}
+            self._lane_release_pending = set()
+            self._schedule_queue = []
+            self.auto_keys = []
+            self.auto_mode = False
+            self.auto_exit = False
+            self._auto_sequence_active = False
+            self._background_run_active = False
+            self._background_plan_name = ""
+            self._background_marker = ""
+            self._auto_started = False
+            self._schedule_skip_logged_at = 0.0
+            self._last_schedule_status = ""
+            self._auto_error = ""
+            self._auto_run_failed = False
+            self._auto_summaries = []
+            self._auto_started_at = ""
+            self.boards = {"wuthering": _Board(), "nte": _Board(), "dna": _Board()}
+            self.board = self.boards["wuthering"]
+            self.lanes = ParallelLanes(self)
+            self.schedule_status = type("L", (), {"setText": lambda self, t: None})()
+            self.tray = None
+            self._callbacks = {}
+
+        def append_log(self, message, board=None):
+            self.logs.append(message)
+
+        def _append_schedule_log(self, message, central=True):
+            self.logs.append("[S] " + str(message))
+
+        def _refresh_run_indicators(self):
+            pass
+
+        def _sync_run_hud(self, update_passthrough=True):
+            pass
+
+        def _try_auto_lock(self, quiet=False):
+            return True
+
+        def _release_auto_lock(self):
+            self.events.append("release_lock")
+
+        def _mark_plan_done(self, keys):
+            self.events.append("mark_done")
+
+        def _notify_run_finished(self, summary, is_auto=False):
+            self.events.append(("notify", summary.get("outcome")))
+
+        def refresh_schedules(self):
+            pass
+
+        def _pump_schedule_queue(self):
+            pass
+
+        def _finish_report_recorder(self, recorder, outcome, error="", on_done=None, blocking=False):
+            if on_done:
+                on_done(None)
+
+        def _finish_lane_report(self, lane, outcome, error="", on_done=None, blocking=False):
+            self.lanes.finish_lane_report(lane, outcome, error, on_done=on_done, blocking=blocking)
+
+        def _lane_board_for_keys(self, keys):
+            return self.board
+
+        def _select_plan_board(self, keys, switch_ui=False):
+            return self.board
+
+        def _lane_callbacks(self, lane):
+            if lane.lane_id not in self._callbacks:
+                self._callbacks[lane.lane_id] = _Callbacks(self, lane.lane_id)
+            return self._callbacks[lane.lane_id]
+
+        def _on_lane_step_log(self, lane_id, message):
+            self.lanes.on_executor_log(lane_id, message)
+
+        def _on_lane_step_status(self, lane_id, message):
+            self.lanes.on_executor_status(lane_id, message)
+
+        def _on_lane_step_preview(self, lane_id, frame):
+            self.lanes.on_executor_preview(lane_id, frame)
+
+        def _on_lane_step_failed(self, lane_id, message):
+            self.lanes.on_executor_failed(lane_id, message)
+
+        def _on_lane_step_finished(self, lane_id):
+            self.lanes.on_executor_finished(lane_id)
+
+        def _on_lane_step_closed(self, lane_id, executor):
+            self.lanes.on_executor_closed(lane_id, executor)
+
+        def _advance_parallel_lane(self, lane_id):
+            self.lanes.advance_lane(lane_id)
+
+        def _resume_parallel_lane_release(self, lane_id, ok):
+            self.lanes.resume_lane_release(lane_id, ok)
+
+        def _start_parallel_lane_step(self, lane_id, lane, kind, keys):
+            self.lanes.start_lane_step(lane_id, lane, kind, keys)
+
+        def _schedule_parallel_lane_advance(self, lane_id, delay=600):
+            self.lanes.schedule_lane_advance(lane_id, delay)
+
+        def _wait_and_advance_parallel_lane(self, lane_id, attempts=0):
+            self.lanes.wait_and_advance_lane(lane_id, attempts)
+
+        def _release_lane_game_for_next(self, lane, game, on_result=None):
+            return self.lanes.release_lane_game(lane, game, on_result=on_result)
+
+        def _close_lane_target_game(self, lane, target, on_done=None):
+            if on_done:
+                on_done(True)
+
+        def _finish_parallel_lane(self, lane_id):
+            self.lanes.finish_lane(lane_id)
+
+        def _maybe_finish_parallel_run(self):
+            self.lanes.maybe_finish_run()
+
+        def _maybe_finalize_aborted_parallel_run(self):
+            self.lanes.maybe_finalize_aborted_run()
+
+        def _finalize_parallel_abort(self):
+            self.lanes.finalize_abort()
+
+        def _abort_parallel_run(self, mark_done=True):
+            self.lanes.abort_run(mark_done=mark_done)
+
+        def _set_lane_status(self, lane, message, board=None):
+            self.lanes.set_lane_status(lane, message, board)
+
+        def _format_parallel_status(self):
+            return self.lanes.format_status()
+
+        def _shutdown_parallel_run_for_exit(self):
+            return self.lanes.shutdown_for_exit()
+
+    def _run(cloud_keys, client_keys):
+        launched["ready"] = False
+        win = _FakeWindow()
+        assert win.lanes.start_background_plan(
+            list(cloud_keys) + list(client_keys),
+            "并行检查",
+            cloud_keys=list(cloud_keys),
+            client_keys=list(client_keys),
+            marker="并行检查",
+        )
+        clock.flush()
+        assert win._parallel_run is None, "并行计划未收尾"
+        outcomes = [e[1] for e in win.events if isinstance(e, tuple) and e[0] == "notify"]
+        return win, outcomes
+
+    class _NullRecorder:
+        """Fake run-report recorder: keep fake lanes out of logs/reports."""
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def log(self, _message):
+            pass
+
+        def frame(self, _frame):
+            pass
+
+        def add_issue(self, _kind, _message):
+            pass
+
+        def finish(self, _outcome="", _error=""):
+            return None
+
+    old = (
+        lanes_mod.QTimer,
+        lanes_mod.find_game_window,
+        lanes_mod.ensure_game_window_size,
+        lanes_mod.WorkerStepExecutor,
+        lanes_mod.RunReportRecorder,
+        lanes_mod.append_runtime_log,
+    )
+    ww_module = lanes_mod.REGISTRY.get("wuthering")
+    nte_module = lanes_mod.REGISTRY.get("nte")
+    old_engine = ww_module.engine_executor
+    old_launcher = nte_module.launch_executor
+    lanes_mod.QTimer = clock
+    lanes_mod.find_game_window = (
+        lambda game: object()
+        if getattr(game, "key", "") != "nte" or launched["ready"]
+        else None
+    )
+    lanes_mod.ensure_game_window_size = lambda _game, _log: None
+    lanes_mod.WorkerStepExecutor = _Worker
+    lanes_mod.RunReportRecorder = _NullRecorder
+    lanes_mod.append_runtime_log = lambda *_args, **_kwargs: None
+    ww_module.engine_executor = lambda window, keys: _Engine(window, keys)
+    nte_module.launch_executor = lambda window, keys: _Launcher(window, keys, admin=True)
+    try:
+        # 1) 两条轨道都是普通任务线程
+        win1, outcomes1 = _run(["dna_daily"], ["garden"])
+        assert outcomes1 == ["success"], outcomes1
+        assert "mark_done" in win1.events
+        # 2) 客户端轨：引擎步骤 + 普通任务步骤
+        win2, outcomes2 = _run(["dna_daily"], ["daily", "garden"])
+        assert outcomes2 == ["success"], outcomes2
+        assert any("鸣潮每日（客户端轨）：已完成" in line for line in win2.logs)
+        assert any("开始运行：鸣潮-周常乐园（客户端轨）" in line for line in win2.logs)
+        # 3) 客户端轨：启动器链（启动器 → 任务线程）
+        win3, outcomes3 = _run(["dna_daily"], ["nte_fishing"])
+        assert outcomes3 == ["success"], outcomes3
+        assert any("异环启动完成，开始执行任务。" in line for line in win3.logs), win3.logs
+        assert any("开始运行：异环-钓鱼（客户端轨）" in line for line in win3.logs), win3.logs
+        # 4) 引擎失败：不写完成标记、结果 failed
+        _Engine.success_value = False
+        win4, outcomes4 = _run(["dna_daily"], ["daily"])
+        _Engine.success_value = True
+        assert outcomes4 == ["failed"], outcomes4
+        assert "mark_done" not in win4.events
+        # 5) 运行中停止：结果 stopped
+        lanes_mod.WorkerStepExecutor = _HangingWorker
+        win5 = _FakeWindow()
+        assert win5.lanes.start_background_plan(
+            ["garden"], "停止检查", cloud_keys=[], client_keys=["garden"], marker="停止检查"
+        )
+        clock.flush(rounds=10)
+        assert win5._parallel_run is not None
+        win5.lanes.abort_run()
+        clock.flush()
+        assert win5._parallel_run is None
+        assert ("notify", "stopped") in win5.events, win5.events
+    finally:
+        lanes_mod.QTimer = old[0]
+        lanes_mod.find_game_window = old[1]
+        lanes_mod.ensure_game_window_size = old[2]
+        lanes_mod.WorkerStepExecutor = old[3]
+        lanes_mod.RunReportRecorder = old[4]
+        lanes_mod.append_runtime_log = old[5]
+        ww_module.engine_executor = old_engine
+        nte_module.launch_executor = old_launcher
+    print("并行轨道执行器流程检查通过")
+
+
+def check_refactor_baseline() -> None:
+    from garden_pilot import selftest_refactor
+
+    selftest_refactor.run()
+
+
+def check_close_session_launchers() -> None:
+    """关闭游戏会话时按名称 + 路径匹配启动器，不误伤其它同名程序。"""
+    import psutil
+
+    import garden_pilot.session as session_mod
+    from garden_pilot.games import AP, NTE, SP, WW
+
+    for profile in (WW, NTE, AP, SP):
+        assert profile.launcher_exe_names and profile.launcher_path_markers, profile.key
+
+    class _Proc:
+        def __init__(self, pid, ppid, name, exe):
+            self.pid = pid
+            self.info = {"pid": pid, "ppid": ppid, "name": name, "exe": exe}
+
+    fake = [
+        _Proc(10, 1, "launcher.exe", r"F:\Wuthering Waves\launcher.exe"),
+        _Proc(11, 10, "msedgewebview2.exe", r"C:\Program Files\Microsoft\EdgeWebView\msedgewebview2.exe"),
+        _Proc(12, 1, "client-win64-shipping.exe", r"F:\Wuthering Waves\Wuthering Waves Game\Client.exe"),
+        _Proc(13, 1, "launcher.exe", r"C:\OtherApp\launcher.exe"),
+        _Proc(14, 1, "Update.exe", r"G:\SilverPalaceLauncherCN\1.2.8.2416\Update.exe"),
+        _Proc(15, 1, "SilverPalaceLauncherCN.exe", r"G:\SilverPalaceLauncherCN\1.2.8.2416\SilverPalaceLauncherCN.exe"),
+    ]
+    old_iter = psutil.process_iter
+    old_root = session_mod._configured_root
+    psutil.process_iter = lambda attrs=None: iter(fake)
+    session_mod._configured_root = lambda profile: None
+    try:
+        ww = {p.info["pid"] for p in session_mod._session_processes(WW, ())}
+        assert ww == {10, 11, 12}, ww
+        sp = {p.info["pid"] for p in session_mod._session_processes(SP, ())}
+        assert sp == {14, 15}, sp
+    finally:
+        psutil.process_iter = old_iter
+        session_mod._configured_root = old_root
+    print("关闭会话启动器匹配检查通过")
+
+
+def check_test_page() -> None:
+    """测试页：单项测试声明、导航入口、不消耗分支配置与失败分类。"""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from garden_pilot import test_center
+    from garden_pilot.ap.runtime import task_configs
+    from garden_pilot.ap.settings import ApSettings
+    from garden_pilot.failure_policy import classify_failure
+    from garden_pilot.sp.runtime import coffee_config
+    from garden_pilot.sp.settings import SpSettings
+    from garden_pilot.ui_test import TestPage
+    from garden_app import GardenWindow
+
+    specs = test_center.all_test_specs()
+    keys = [spec.key for spec in specs]
+    for expected in (
+        "ap_commission_preview",
+        "ap_home_order_preview",
+        "ap_claim_daily",
+        "sp_training_preview",
+        "sp_coffee_preview",
+        "sp_estate",
+        "sp_mail",
+        "sp_roam",
+        "sp_detective",
+        "nte_energy_probe",
+    ):
+        assert expected in keys, expected
+    resource = {spec.key: spec.resource for spec in specs}
+    assert "不消耗体力" in resource["ap_commission_preview"]
+    assert "不消耗精力" in resource["sp_training_preview"]
+    assert "不消耗行程" in resource["sp_coffee_preview"]
+    assert "不消耗活力" in resource["nte_energy_probe"]
+    assert task_configs(ApSettings(), test_mode=True)["CommissionDailyTask"]["测试模式（不消耗体力）"] is True
+    assert task_configs(ApSettings())["CommissionDailyTask"]["测试模式（不消耗体力）"] is False
+    assert task_configs(ApSettings(), test_mode=True)["HomeOrderTask"]["测试模式（不提交订单）"] is True
+    assert coffee_config(SpSettings(), test_mode=True)["领取次数"] == 0
+
+    class _Nav:
+        nav_entries = [
+            ("schedule", "计划任务"),
+            ("library", "游戏库"),
+            ("test", "测试页"),
+            ("reports", "运行报告"),
+            ("logs", "日志"),
+            ("settings", "设置"),
+        ]
+        game_modules = {}
+
+    assert GardenWindow._nav_key(_Nav(), "测试页") == "test"
+
+    page = TestPage(test_center.specs_by_game())
+    assert set(page.rows) == set(keys)
+    assert page.record_clips_checked() is True
+    page.set_running("sp_training_preview")
+    assert page.stop_button.isEnabled()
+    assert not page.rows["sp_estate"].run_button.isEnabled()
+    page.apply_result(
+        "sp_training_preview",
+        {"ok": True, "outcome": "success", "evidence": "停在入场前（未消耗精力）"},
+    )
+    assert "通过" in page.rows["sp_training_preview"].result_label.text()
+    page.set_running(None)
+    assert page.rows["sp_training_preview"].run_button.isEnabled()
+    page.apply_result("sp_training_preview", {"ok": False, "outcome": "failed", "error": "KeyError: 'x'"})
+    assert "失败" in page.rows["sp_training_preview"].result_label.text()
+
+    decision = classify_failure("KeyError: 'x'")
+    assert decision.category == "code" and decision.needs_agent
+    assert classify_failure("已停止", stopped=True).category == "cancelled"
+    assert classify_failure("没有找到白银之城窗口").category == "environment"
+    print("测试页与失败分类检查通过")
 
 
 def main() -> int:
@@ -2743,19 +3043,23 @@ def main() -> int:
     check_matching(templates)
     check_logic(templates)
     check_daily_tasks()
-    check_ww()
-    check_nte_ui()
-    check_nte()
-    check_nte_character_center()
-    check_nte_claim_pills()
-    check_nte_boss_phase_detection()
-    check_volleyball_energy_rules()
-    check_nte_hunter_selection()
-    check_dna_ui()
-    check_dna()
+    run_module_selftests()
     check_hotkeys()
     check_run_report_helpers()
+    check_orchestration()
+    check_module_protocol()
+    check_close_session_launchers()
+    check_module_extensions()
+    check_step_executors()
+    check_lane_executor_flow()
+    check_weekly_semantics()
+    from garden_pilot.selftest_flow import check_flow
+    check_flow()
+    check_bundle_manifest()
+    check_shared_layer_guard()
+    check_refactor_baseline()
     check_gui_pages()
+    check_test_page()
     check_logs_and_backup()
     check_notifications()
     if "--ocr" in sys.argv:
@@ -2767,24 +3071,22 @@ def main() -> int:
     return 0
 
 
-def _shutdown_qt() -> None:
-    """在 QApplication 仍存活时处理挂起的删除事件，避免退出阶段 Qt 析构崩溃。"""
-    app = _QT_APP
-    if app is None:
-        return
-    try:
-        from PySide6.QtCore import QEvent
+def run_module_selftests() -> None:
+    """按模块注册表顺序运行各游戏模块自带的离线自检套件（selftest_path）。"""
+    import importlib
 
-        for widget in list(app.topLevelWidgets()):
-            try:
-                widget.close()
-                widget.deleteLater()
-            except Exception:
-                pass
-        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        app.processEvents()
-    except Exception:
-        pass
+    from garden_pilot.modules import REGISTRY
+
+    for module in REGISTRY.modules:
+        path = str(getattr(module, "selftest_path", "") or "")
+        if not path:
+            continue
+        suite = importlib.import_module(path)
+        suite.run()
+
+
+def _shutdown_qt() -> None:
+    selftest_kit.shutdown_qt()
 
 
 if __name__ == "__main__":

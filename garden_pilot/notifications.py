@@ -15,7 +15,10 @@ from .paths import CONFIG_DIR
 
 SETTINGS_PATH = CONFIG_DIR / "notifications.json"
 NOTIFY_MODES = ("auto", "always", "failure")
-OUTCOME_LABELS = {"success": "成功", "failed": "失败", "stopped": "已停止"}
+from .results import LABELS
+
+OUTCOME_LABELS = {**LABELS, "success": "成功"}
+MAX_NOTIFY_ISSUES = 8
 
 
 @dataclass
@@ -186,8 +189,8 @@ def _task_entries(summary: dict) -> list[dict]:
                 if not name:
                     continue
                 row_outcome = str(row.get("outcome") or outcome).strip() or outcome
-                detail = ""
-                if row_outcome == "failed":
+                detail = str(row.get("evidence") or "")[:160]
+                if row_outcome == "failed" and not detail:
                     detail = _failure_detail(row.get("error"), row.get("flow"))
                 entries.append(
                     {"name": name, "outcome": row_outcome, "detail": detail}
@@ -245,34 +248,208 @@ def _task_entries(summary: dict) -> list[dict]:
     return entries
 
 
+def _issue_items(summary: dict) -> list[dict]:
+    raw = summary.get("issue_items")
+    items: list[dict] = []
+    if not isinstance(raw, (list, tuple)):
+        return items
+    for row in raw:
+        if isinstance(row, dict):
+            message = _one_line(row.get("message"))
+            if not message:
+                continue
+            items.append(
+                {
+                    "at": _one_line(row.get("at")),
+                    "kind": _one_line(row.get("kind")),
+                    "message": message,
+                }
+            )
+        elif str(row or "").strip():
+            items.append({"at": "", "kind": "", "message": _one_line(row)})
+    return items
+
+
+def _issue_count(summary: dict) -> int:
+    try:
+        count = int(summary.get("issues") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return max(count, len(_issue_items(summary)))
+
+
+_OUTCOME_SHORT = {
+    "success": "已完成", "already": "已完成", "empty": "无可做",
+    "failed": "失败", "uncertain": "待核验", "blocked": "受阻",
+    "unstarted": "未启动", "stopped": "已停止", "deferred": "已延后",
+}
+_OK_OUTCOMES = frozenset({"success", "already", "empty"})
+
+
+def _row_outcome(row: dict) -> str:
+    return str(row.get("outcome") or "").strip() or "failed"
+
+
+def _is_step_row(row: dict) -> bool:
+    return ":step:" in str(row.get("key") or "")
+
+
+def _game_name_for_row(row: dict, summary: dict) -> str:
+    """把结果行的 game key 换成游戏显示名；旧摘要退回 summary['game']。"""
+    game_key = str(row.get("game") or "").strip()
+    if not game_key:
+        key = str(row.get("key") or "")
+        if key and ":" not in key:
+            try:
+                from .tasks import get_spec  # noqa: PLC0415
+
+                game_key = str(get_spec(key).game or "")
+            except Exception:
+                game_key = ""
+    if game_key:
+        try:
+            from .games import get_game  # noqa: PLC0415
+
+            return str(get_game(game_key).name or game_key)
+        except Exception:
+            return game_key
+    fallback = str(summary.get("game") or "").strip()
+    return fallback if fallback and "、" not in fallback else ""
+
+
+def _short_text(text, limit: int = 60) -> str:
+    value = _one_line(text)
+    for prefix in ("失败：", "错误：", "警告："):
+        if value.startswith(prefix):
+            value = value[len(prefix) :].strip()
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def _notification_rows(summary: dict) -> list[dict]:
+    raw = summary.get("task_results")
+    rows: list[dict] = []
+    if isinstance(raw, (list, tuple)):
+        for row in raw:
+            if isinstance(row, dict) and str(row.get("name") or "").strip():
+                rows.append(row)
+    if rows:
+        return rows
+    tasks = summary.get("tasks")
+    if isinstance(tasks, (list, tuple)):
+        names = [str(item) for item in tasks if item]
+    elif tasks:
+        names = [str(tasks)]
+    else:
+        names = []
+    outcome = str(summary.get("outcome") or "stopped")
+    fallback = [
+        {"name": part.strip(), "outcome": outcome, "key": ""}
+        for item in names
+        for part in str(item).replace(" → ", "\n").splitlines()
+        if part.strip()
+    ]
+    return fallback or [{"name": str(summary.get("label") or "任务"), "outcome": outcome}]
+
+
+def _game_completion(rows: list[dict]) -> str:
+    """每个游戏的完成情况：全部正常→已完成；否则列出未完成项与状态。"""
+    unresolved = [row for row in rows if _row_outcome(row) not in _OK_OUTCOMES]
+    if not unresolved:
+        return "已完成"
+    labels = []
+    for row in unresolved:
+        status = _OUTCOME_SHORT.get(_row_outcome(row), "未完成")
+        name = str(row.get("name") or "").strip() or "任务"
+        labels.append(f"{name} {status}")
+    prefix = "部分完成 · " if len(unresolved) < len(rows) else ""
+    return prefix + "；".join(labels)
+
+
+def _error_lines(summary: dict, rows: list[dict]) -> list[str]:
+    """哪里出错了：优先失败的子步骤，其次失败任务，最后是问题/错误摘要。"""
+    lines: list[str] = []
+
+    def add(row: dict) -> None:
+        game = _game_name_for_row(row, summary)
+        name = str(row.get("name") or "").strip() or "任务"
+        where = f"{game} · {name}" if game and not name.startswith(game) else name
+        message = _short_text(row.get("error") or row.get("evidence") or "")
+        if not message:
+            message = _OUTCOME_SHORT.get(_row_outcome(row), "未完成")
+        line = f"- {where}：{message}"
+        if line not in lines:
+            lines.append(line)
+
+    for row in rows:
+        if _is_step_row(row) and _row_outcome(row) not in _OK_OUTCOMES:
+            add(row)
+    if not lines:
+        for row in rows:
+            if not _is_step_row(row) and _row_outcome(row) not in _OK_OUTCOMES:
+                add(row)
+    if not lines:
+        for issue in _issue_items(summary):
+            message = _short_text(issue.get("message"), 80)
+            if not message:
+                continue
+            kind = issue.get("kind")
+            line = f"- {kind}：{message}" if kind else f"- {message}"
+            if line not in lines:
+                lines.append(line)
+        if not lines and str(summary.get("error") or "").strip():
+            lines.append("- " + _short_text(summary.get("error"), 80))
+    return lines[:6]
+
+
 def build_payload(summary: dict) -> tuple[str, str]:
-    """Build the Server酱 ``title`` and Markdown ``desp`` fields."""
+    """Build the concise Server酱 ``title`` and Markdown ``desp`` fields.
+
+    只保留两部分：哪里出错了、每个游戏的完成情况（不再列出开始时间、用时与逐条问题流水）。
+    """
     label = str(summary.get("label") or "任务").strip() or "任务"
     outcome = str(summary.get("outcome") or "stopped")
-    prefix = {
-        "success": "运行完成",
-        "failed": "运行失败",
-        "stopped": "已停止",
-    }.get(outcome, "运行结束")
-    failure_items = _failure_items(summary)
-    if outcome == "failed" and failure_items:
-        title = f"GardenPilot {prefix}：{'；'.join(failure_items)}"
+    rows = _notification_rows(summary)
+    top_rows = [row for row in rows if not _is_step_row(row)] or rows
+    error_lines = _error_lines(summary, rows)
+
+    grouped: dict[str, list[dict]] = {}
+    order: list[str] = []
+    for row in top_rows:
+        game = _game_name_for_row(row, summary)
+        if not game:
+            game = str(row.get("name") or "").strip() if len(top_rows) == 1 else "任务"
+        game = game or "任务"
+        if game not in grouped:
+            grouped[game] = []
+            order.append(game)
+        grouped[game].append(row)
+    status_lines = []
+    for game in order:
+        rows_in = grouped[game]
+        if len(rows_in) == 1 and str(rows_in[0].get("name") or "").strip() == game:
+            status = _OUTCOME_SHORT.get(_row_outcome(rows_in[0]), "未完成")
+            status_lines.append(f"- {game}：{status}")
+        else:
+            status_lines.append(f"- {game}：{_game_completion(rows_in)}")
+
+    issue_count = _issue_count(summary)
+    if outcome == "failed":
+        first = error_lines[0].lstrip("- ").split("：", 1)[0].strip() if error_lines else ""
+        title = f"GardenPilot 运行失败：{first or label}"
+    elif outcome == "stopped":
+        title = f"GardenPilot 已停止：{label}"
+    elif issue_count > 0:
+        title = f"GardenPilot 运行完成（{issue_count} 个问题）：{label}"
+    elif any(_row_outcome(row) not in _OK_OUTCOMES for row in top_rows):
+        title = f"GardenPilot 部分完成：{label}"
     else:
-        title = f"GardenPilot {prefix}：{label}"
+        title = f"GardenPilot 运行完成：{label}"
     if len(title) > 100:
         title = title[:97] + "..."
 
-    started = _format_started(summary.get("started_at"))
-    seconds = int(summary.get("seconds") or 0)
-    lines = ["- **任务**："]
-    for index, entry in enumerate(_task_entries(summary), start=1):
-        status = OUTCOME_LABELS.get(entry["outcome"], "已结束")
-        text = f"{index}. {entry['name']} {status}"
-        if entry.get("detail"):
-            text += f" {entry['detail']}"
-        lines.append(f"    {text}")
-    lines.append(f"- **开始**：{started}")
-    lines.append(f"- **用时**：{_format_duration(seconds)}")
+    lines = ["**各游戏完成情况**", *status_lines]
+    if error_lines:
+        lines += ["", "**出错位置**", *error_lines]
     return title, "\n".join(lines)
 
 

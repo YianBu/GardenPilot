@@ -1,0 +1,128 @@
+"""ok-script 3.0.27 的手动截图入口。保留框架的保存格式、截图处理器和完成通知。"""
+
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+from typing import Protocol, cast
+
+import cv2
+from gpcore import og
+from gpcore.core.code_runner import submit_call
+from gpcore.core.screenshot import screenshot_file_stem
+from gpcore.task.exceptions import ExecutorBusyException
+from gpcore.ui.qt.debug.diagnosis_page import DiagnosisPage
+from gpcore.ui.qt.kit.feedback import show_toast
+from gpcore.ui.qt.shell import diagnostics
+from gpcore.ui.qt.tasks import TemplateTab
+from gpcore.ui.qt.util.Alert import alert_error, alert_info
+from gpcore.util.blur import apply_blur_areas, get_blur_algorithm
+from PySide6.QtCore import QCoreApplication
+
+from ap_engine.core.game_window import ManualCaptureError, capture_manual_frame
+
+
+def _manual_frame():
+    try:
+        return capture_manual_frame(og.device_manager)
+    except ManualCaptureError as exc:
+        msg = og.app.tr(str(exc)) if og.app is not None else str(exc)
+        raise ManualCaptureError(msg) from None
+
+
+def _capture_diagnostic(processor=None):
+    try:
+        method = getattr(og.device_manager, "capture_method", None)
+        frame = _manual_frame()
+        if og.ok is None:
+            return None
+        shots = og.ok.screenshot
+        return shots.generate_screen_shot(
+            frame,
+            shots.ui_dict,
+            shots.screenshot_folder,
+            screenshot_file_stem(type(method).__name__),
+            True,
+            None,
+            processor=processor,
+        )
+    except Exception as exc:
+        diagnostics.logger.error("capture failed", exc)
+        alert_error(str(exc))
+        return None
+
+
+def _capture_template():
+    frame = _manual_frame()
+    cfg = og.config or {}
+    frame = apply_blur_areas(frame, cfg.get("blur_area"), get_blur_algorithm(og.global_config))
+    if processor := cfg.get("screenshot_processor"):
+        frame = processor(frame.copy())
+    folder = TemplateTab.ensure_template_folder()
+    path = Path(folder) / f"{TemplateTab.get_next_image_name(folder)}.png"
+    if not cv2.imwrite(str(path), frame):
+        raise RuntimeError(
+            QCoreApplication.translate("TemplateTab", "Could not write screenshot to {path}").format(path=path)
+        )
+    return str(path)
+
+
+def _capture_ocr(task):
+    # 显式传入新帧，避免读取 executor.frame 中的缓存。
+    return task.ocr(frame=_manual_frame(), log=True, screenshot=True)
+
+
+def _diagnosis_ocr(page):
+    executor = og.executor
+    if executor is None:
+        return
+    tasks = executor.get_all_tasks()
+    if not tasks:
+        return
+    try:
+        job = submit_call(executor, partial(_capture_ocr, tasks[0]), name="diagnosis_ocr")
+    except ExecutorBusyException as exc:
+        message = QCoreApplication.translate("JobControls", "The app is controlled by {owner}").format(owner=exc.owner)
+        show_toast(page, message, "OCR", tone="danger")
+        return
+    page.ocr_button.setEnabled(False)
+    job.future.add_done_callback(lambda _: page.ocr_done.emit(job, None))
+
+
+def _connection_ocr():
+    executor = og.executor
+    if executor is None or executor.paused:
+        alert_error(diagnostics._tr("Please Start First"))
+        return
+    try:
+        result = _capture_ocr(executor.get_all_tasks()[0])
+        alert_info(diagnostics._tr(f"OCR success (Logged): {result}"))
+        folder = diagnostics.screenshot_folder()
+        if folder:
+            if result:
+                text = "".join(f"{box.name}, {box}, {box.confidence}\n" for box in result)
+                (Path(folder) / "ocr_result.txt").write_text(text, encoding="utf-8")
+            diagnostics.open_screenshot_folder()
+    except Exception as exc:
+        diagnostics.logger.error("debug ocr_log exception", exc)
+        alert_error(str(exc))
+
+
+class _PatchableDiagnostics(Protocol):
+    capture: Callable[..., object]
+    _ocr_log: Callable[[], None]
+
+
+class _PatchableTemplateTab(Protocol):
+    save_template_screenshot: Callable[[], str]
+
+
+class _PatchableDiagnosisPage(Protocol):
+    run_ocr: Callable[..., None]
+
+
+def install_manual_screenshot_patch():
+    # 这些函数在按钮、快捷键的工作线程或 OCR 作业中调用。自动截图走独立的框架路径。
+    cast(_PatchableDiagnostics, diagnostics).capture = _capture_diagnostic
+    cast(_PatchableTemplateTab, TemplateTab).save_template_screenshot = _capture_template
+    cast(_PatchableDiagnostics, diagnostics)._ocr_log = _connection_ocr
+    cast(_PatchableDiagnosisPage, DiagnosisPage).run_ocr = _diagnosis_ocr

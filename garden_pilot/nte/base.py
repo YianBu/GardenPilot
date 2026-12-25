@@ -464,6 +464,9 @@ class NteTask(PilotTask):
         text = self.startup_screen_text()
         return any(keyword in text for keyword in STARTUP_TEXTS)
 
+    def safe_to_continue(self) -> bool:
+        return self.refresh_quiet() and self.frame_ready() and self.confirm_world()
+
     def confirm_world(self) -> bool:
         """Require two team-bar reads and reject a title/loading frame between."""
         if not self.is_in_team():

@@ -15,7 +15,8 @@ from garden_pilot.ww.garden_logic import (
     SKIPPED_FEATURES,
     choose_best_garden_match,
     is_garden_settlement_done,
-    is_weekly_garden_completed as is_weekly_garden_completed_texts,
+    garden_progress,
+    POINTS_TOTAL,
 )
 from src.Labels import Labels
 from src.task.BaseWWTask import BaseWWTask
@@ -86,13 +87,16 @@ class GardenTask(WWOneTimeTask, BaseWWTask):
                         self.click(garden_back, after_sleep=1)
                         if self.wait_feature('garden_start_game', settle_time=1, time_out=5):
                             self.back(after_sleep=1)
-                        if self.wait_book('gray_book_quest', time_out=30):
-                            self.click(*GARDEN_BACK_PAGE_CLICKS[0], after_sleep=2)
-                            self.click(*GARDEN_BACK_PAGE_CLICKS[1], after_sleep=1)
+                        if not self.wait_book('gray_book_quest', time_out=30):
+                            raise RuntimeError("未返回乐园进度页，周积分待核验")
+                        self.click(*GARDEN_BACK_PAGE_CLICKS[0], after_sleep=2)
+                        self.click(*GARDEN_BACK_PAGE_CLICKS[1], after_sleep=1)
                         break
                     else:
                         self.click(garden_restart, after_sleep=1)
                 self.sleep(0.05)
+        if not self.is_weekly_garden_completed():
+            raise RuntimeError(f"本周乐园进度 {self.last_points}/6000，尚未完成")
         self.log_info(self.tr('Garden task completed; limit reached'), notify=True)
 
     def open_garden_weekly_page(self):
@@ -103,9 +107,17 @@ class GardenTask(WWOneTimeTask, BaseWWTask):
         self.click(*GARDEN_WEEKLY_PAGE_CLICKS[2], after_sleep=2)
 
     def is_weekly_garden_completed(self):
-        texts = self.ocr(*GARDEN_PROGRESS_REGION)
-        self.log_info(self.tr('Garden current: {current}').format(current=texts))
-        return is_weekly_garden_completed_texts(texts)
+        for attempt in range(3):
+            if attempt:
+                self.sleep(0.5)
+                self.next_frame()
+            texts = self.ocr(*GARDEN_PROGRESS_REGION)
+            self.log_info(self.tr('Garden current: {current}').format(current=texts))
+            progress = garden_progress(texts)
+            if progress is not None:
+                self.last_points = progress
+                return progress == POINTS_TOTAL
+        raise RuntimeError("乐园周积分读数待核验，已停止开局")
 
     def is_garden_done(self, texts):
         return is_garden_settlement_done(texts)

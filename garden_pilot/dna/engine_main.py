@@ -25,6 +25,9 @@ for path in (str(REPO_ROOT), str(RUNTIME_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from garden_pilot.weekly import week_key, weekly_due
+from garden_pilot.results import result
+
 PREVIEW_INTERVAL = 0.6
 PREVIEW_MAX_WIDTH = 800
 
@@ -71,7 +74,7 @@ def _run_task_keep_runtime(app, task, stop_file, done) -> None:
 def _task_error(task) -> str:
     try:
         info = getattr(task, "info", None) or {}
-        return str(info.get("Error") or "")
+        return str(getattr(task, "_fatal_error", None) or info.get("Error") or "")
     except Exception:
         return ""
 
@@ -85,6 +88,7 @@ def main() -> int:
     parser.add_argument("--close-on-finish", action="store_true")
     parser.add_argument("--preview", action="store_true")
     args = parser.parse_args()
+    run_week = week_key()
 
     stop_file = Path(args.stop_file).resolve()
     frame_file = Path(args.frame_file).resolve()
@@ -103,14 +107,23 @@ def main() -> int:
         return 0
 
     done = threading.Event()
-    state = {"value": "starting"}
+    state = {"value": "starting", "seq": 0}
+    rows = []
+    status_lock = threading.Lock()
+
+    def publish(payload, *, progress=False):
+        with status_lock:
+            if state["value"] in ("finished", "error", "stopped"):
+                return
+            if progress and payload["state"] != state["value"]:
+                return
+            state["value"] = payload["state"]
+            state["seq"] += 1
+            _write_json(status_file, dict(payload, seq=state["seq"], run=status_file.stem,
+                                          results=list(rows)))
 
     def set_state(value: str, error: str = "") -> None:
-        state["value"] = value
-        payload = {"state": value, "task": args.task, "label": label}
-        if error:
-            payload["error"] = error
-        _write_json(status_file, payload)
+        publish({"state": value, "task": args.task, "label": label, "error": error})
 
     app = None
     task = None
@@ -164,7 +177,7 @@ def main() -> int:
                 }
                 if payload != last_payload:
                     last_payload = payload
-                    _write_json(status_file, payload)
+                    publish(payload, progress=True)
                 capture = getattr(app.device_manager, "capture_method", None)
                 if capture is not None and time.time() >= lock_start:
                     lock_start = time.time() + 5.0
@@ -244,6 +257,25 @@ def main() -> int:
         print("云游戏引擎已初始化，等待 Edge 页面就绪…", flush=True)
         print("首次运行若停在登录页，请在弹出的 Edge 里登录一次；登录状态会保存在本机。", flush=True)
 
+        def run_mijin(weekly):
+            started = datetime.now()
+            task_holder["task"] = weekly
+            weekly.weekly_progress_check = True
+            set_state("检查迷津进度")
+            try:
+                _run_task_keep_runtime(app, weekly, stop_file, done)
+                if stop_file.exists():
+                    return
+                error = _task_error(weekly)
+                if error or not weekly.info.get("迷津周常已核验"):
+                    raise RuntimeError(error or "迷津周进度或奖励未确认")
+            except Exception as exc:
+                rows.append(result("dna_mijin", "迷津", "uncertain", exc,
+                                   game="dna", weekly=True, started=started))
+                raise
+            rows.append(result("dna_mijin", "迷津", "success", "36000/36000，行迹奖励已核验",
+                               game="dna", weekly=True, started=started))
+
         if args.task == "dna_daily":
             from garden_pilot.dna.engine.daily import (
                 DnaBardPoemClaimTask,
@@ -268,6 +300,8 @@ def main() -> int:
             entry = task
             for target_mode in target_modes:
                 completed = False
+                rounds = 0
+                counted = False
                 for attempt in range(1, 6):
                     if stop_file.exists():
                         set_state("stopped")
@@ -280,10 +314,12 @@ def main() -> int:
                     set_state(f"每日入口 {label} {attempt}/5")
                     try:
                         _run_task_keep_runtime(app, entry, stop_file, done)
-                    except Exception as error:  # noqa: BLE001 - retry below
+                    except Exception as error:
                         print(f"每日入口第 {attempt} 次失败：{error}", flush=True)
+                        continue
                     if _task_error(entry):
                         print(f"每日入口第 {attempt} 次报错：{_task_error(entry)}", flush=True)
+                        continue
                     if stop_file.exists():
                         set_state("stopped")
                         return
@@ -295,8 +331,8 @@ def main() -> int:
                     combat = app.get_onetime_task(combat_class)
                     combat.daily_round_limit = 3
                     combat.daily_done = False
-                    combat.daily_rounds = 0
-                    combat._daily_settlement_counted = False
+                    combat.daily_rounds = rounds
+                    combat._daily_settlement_counted = counted
                     if mode == MODE_DEFENCE:
                         combat.config["轮次"] = 3
                     task_holder["task"] = combat
@@ -320,16 +356,21 @@ def main() -> int:
                                 return
 
                     threading.Thread(target=combat_watchdog, daemon=True).start()
+                    combat_error = ""
                     try:
                         _run_task_keep_runtime(app, combat, stop_file, done)
                     except Exception as error:  # noqa: BLE001 - retry below
+                        combat_error = str(error)
                         print(f"每日战斗第 {attempt} 次异常：{error}", flush=True)
                     finally:
                         watchdog_stop.set()
                     if stop_file.exists():
                         set_state("stopped")
                         return
-                    if getattr(combat, "daily_done", False):
+                    rounds = max(rounds, int(getattr(combat, "daily_rounds", 0)))
+                    counted = getattr(combat, "_daily_settlement_counted", False)
+                    if getattr(combat, "daily_done", False) and not (combat_error or _task_error(combat)):
+                        rows.append(result("battle", label, "success", "已完成 3 轮", game="dna", attempts=attempt))
                         completed = True
                         break
                     print(f"每日战斗第 {attempt} 次未打满 3 轮，重试", flush=True)
@@ -339,75 +380,56 @@ def main() -> int:
                         pass
 
                 if not completed:
+                    rows.append(result("battle", label, "failed", "重试后未确认 3 轮", game="dna", attempts=5))
                     raise RuntimeError(f"每日{label}重试 5 次仍未完成")
 
-            claim = app.get_onetime_task(DnaDailyClaimTask)
-            task_holder["task"] = claim
-            set_state("每日领奖")
-            for claim_attempt in range(3):
-                if stop_file.exists():
-                    set_state("stopped")
-                    return
-                try:
-                    _run_task_keep_runtime(app, claim, stop_file, done)
-                    break
-                except Exception as error:  # noqa: BLE001 - retry claim
-                    print(f"每日领奖第 {claim_attempt + 1} 次失败：{error}", flush=True)
-                    if claim_attempt == 2:
+            claims = (
+                ("claim", "今日行程", DnaDailyClaimTask, "daily_claimed"),
+                ("bard", "吟游诗集", DnaBardPoemClaimTask, "bard_claimed"),
+                ("guild", "协会", DnaGuildClaimTask, "guild_claimed"),
+            )
+            for index, (key, name, cls, flag) in enumerate(claims):
+                claim = app.get_onetime_task(cls)
+                task_holder["task"] = claim
+                set_state("每日领奖" if key == "claim" else name + "领奖")
+                for attempt in range(1, 4):
+                    if stop_file.exists():
+                        set_state("stopped")
+                        return 0
+                    try:
+                        claim.info.pop(flag, None)
+                        _run_task_keep_runtime(app, claim, stop_file, done)
+                        if stop_file.exists():
+                            set_state("stopped")
+                            return 0
+                        error = _task_error(claim)
+                        if error or not claim.info.get(flag):
+                            raise RuntimeError(error or "缺少领奖确认")
+                    except Exception as exc:
+                        print(f"{name}第 {attempt} 次未确认：{exc}", flush=True)
+                        if attempt < 3 and not claim.info.get(flag) and not getattr(claim, "claim_pending", False):
+                            continue
+                        rows.append(result(key, name, "uncertain", exc, game="dna", attempts=attempt))
+                        rows.extend(result(k, n, "blocked", "上一项未核验", game="dna", attempts=0)
+                                    for k, n, _, _ in claims[index+1:])
                         raise
-            if _task_error(claim):
-                raise RuntimeError(_task_error(claim))
-
-            bard = app.get_onetime_task(DnaBardPoemClaimTask)
-            task_holder["task"] = bard
-            set_state("吟游诗集领奖")
-            for bard_attempt in range(3):
-                if stop_file.exists():
-                    set_state("stopped")
-                    return
-                try:
-                    _run_task_keep_runtime(app, bard, stop_file, done)
+                    rows.append(result(key, name, "success", "领奖流程已核验", game="dna", attempts=attempt))
                     break
-                except Exception as error:  # noqa: BLE001 - retry claim
-                    print(f"吟游诗集领奖第 {bard_attempt + 1} 次失败：{error}", flush=True)
-                    if bard_attempt == 2:
-                        raise
-            if _task_error(bard):
-                raise RuntimeError(_task_error(bard))
 
-            guild = app.get_onetime_task(DnaGuildClaimTask)
-            task_holder["task"] = guild
-            set_state("协会领奖")
-            for guild_attempt in range(3):
-                if stop_file.exists():
-                    set_state("stopped")
-                    return
-                try:
-                    _run_task_keep_runtime(app, guild, stop_file, done)
-                    break
-                except Exception as error:  # noqa: BLE001 - retry claim
-                    print(f"协会领奖第 {guild_attempt + 1} 次失败：{error}", flush=True)
-                    if guild_attempt == 2:
-                        raise
-            if _task_error(guild):
-                raise RuntimeError(_task_error(guild))
-
-            if "mijin" in dna_settings.extra_tasks and datetime.now().weekday() == 0:
+            if "mijin" in dna_settings.extra_tasks and run_week == week_key() and weekly_due("dna_mijin"):
                 from garden_pilot.dna.engine.mijin import DnaMijinWeeklyTask
+                from garden_pilot.dna.settings import load_mijin_task_config
 
                 weekly = app.get_onetime_task(DnaMijinWeeklyTask)
-                task_holder["task"] = weekly
-                set_state("周一检查迷津进度")
+                # 周常任务是 AutoMijinTask 的子类，gpcore 会读它自己那份旧配置
+                # （DnaMijinWeeklyTask.json）。设置页改的是 AutoMijinTask.json，
+                # 这里以设置页那份为准覆盖，轮次/超时/手法才跟界面一致。
                 try:
-                    _run_task_keep_runtime(app, weekly, stop_file, done)
-                except Exception as error:  # noqa: BLE001 - daily already finished
-                    print(f"周一迷津检查失败：{error}", flush=True)
-                if stop_file.exists():
-                    set_state("stopped")
-                    return
-                weekly_error = _task_error(weekly)
-                if weekly_error:
-                    print(f"周一迷津检查报错：{weekly_error}", flush=True)
+                    for key, value in load_mijin_task_config().items():
+                        weekly.config[key] = value
+                except Exception as error:  # noqa: BLE001 - keep the task defaults
+                    print(f"迷津周常检查读取设置失败：{error}", flush=True)
+                run_mijin(weekly)
             success = True
         elif args.task == "dna_mijin":
             from garden_pilot.dna.engine.daily import DnaClientEntryTask
@@ -421,29 +443,32 @@ def main() -> int:
                 return
             if _task_error(entry):
                 raise RuntimeError(_task_error(entry))
-            task_holder["task"] = task
-            set_state("迷津：开始自动迷津")
-            _run_task_keep_runtime(app, task, stop_file, done)
+            run_mijin(task)
             success = not stop_file.exists() and not _task_error(task)
         else:
             app.run_task(task)
             success = not stop_file.exists() and not _task_error(task)
         task = task_holder.get("task", task)
-        error = ""
-        info = getattr(task, "info", None) or {}
-        try:
-            error = str(info.get("Error") or "")
-        except Exception:
-            error = ""
+        error = _task_error(task)
         if stop_file.exists():
             set_state("stopped")
             return 0
-        if error:
-            set_state("error", error)
+        if error or not success:
+            success = False
+            set_state("error", error or "未确认任务完成")
             return 2
         set_state("finished")
+        # 父进程已收到最终快照才允许关闭本次云游戏。
+        ack = status_file.with_suffix(".ack")
+        deadline = time.monotonic() + 5
+        while not ack.exists() and time.monotonic() < deadline and not stop_file.exists():
+            time.sleep(0.1)
+        if not ack.exists() or stop_file.exists():
+            success = False
+            return 2
         return 0
     except Exception as exc:  # noqa: BLE001 - reported to the parent
+        success = False
         traceback.print_exc()
         set_state("error", str(exc))
         return 2
@@ -457,8 +482,8 @@ def main() -> int:
                 pass
         sys.argv = original_argv
         if app is not None:
-            if stop_file.exists():
-                # 手动停止：保留云游戏窗口，只断开引擎与浏览器的连接。
+            if not success or stop_file.exists() or not (args.close_on_finish or force_close):
+                # 未核验、手动停止或未要求退出时只断开连接。
                 capture = getattr(
                     getattr(app, "device_manager", None), "capture_method", None
                 )

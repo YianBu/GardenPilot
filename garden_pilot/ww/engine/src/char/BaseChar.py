@@ -645,7 +645,7 @@ class BaseChar:
                     self.logger.debug(f'not in_team successfully casted liberation')
                 else:
                     self.task.in_liberation = False
-                    self.logger.error(f'clicked liberation but no effect')
+                    self.logger.warning(f'clicked liberation but no effect')
                     return False
             else:
                 start = time.time()
@@ -988,11 +988,23 @@ class BaseChar:
         return False
 
     def switch_other_char(self, allow_auto_combat=False):
-        target_index = (self.index + 1) % len(self.task.chars)
+        char_count = len(self.task.chars)
+        target_index = None
         for char in self.task.chars:
-            if char and char.is_healer and char.index != self.index:
+            if (char and char.is_healer and char.index != self.index
+                    and char.get_switch_priority(current_char=self, has_intro=False)
+                    > SwitchPriority.NO):
                 target_index = char.index
                 break
+        if target_index is None:
+            for offset in range(1, char_count):
+                char = self.task.chars[(self.index + offset) % char_count]
+                if (char and char.get_switch_priority(current_char=self, has_intro=False)
+                        > SwitchPriority.NO):
+                    target_index = char.index
+                    break
+        if target_index is None:
+            target_index = (self.index + 1) % char_count
         next_char = str(target_index + 1)
 
         from src.task.AutoCombatTask import AutoCombatTask
@@ -1003,6 +1015,12 @@ class BaseChar:
         start = time.time()
         while time.time() - start < 6:
             in_team, current_index, count = self.task.in_team()
+            if in_team and current_index < 0:
+                # 4.0 三格都显示数字时读不到当前编号：发出切人键并短暂等待，按目标索引认定已切换。
+                self.task.send_key(next_char)
+                self.sleep(0.3, False)
+                current_index = target_index
+                self.task._known_current_index = target_index
             if in_team and current_index != self.index:
                 for char in self.task.chars:
                     if char:

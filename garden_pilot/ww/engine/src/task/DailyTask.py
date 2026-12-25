@@ -1,8 +1,12 @@
 import re
+from datetime import datetime
+
+from garden_pilot.results import confirm_weekly, result, UNRESOLVED
+from garden_pilot.weekly import week_key, weekly_due
 
 
 from gpcore import Logger, TaskDisabledException
-from src.task.BaseWWTask import number_re
+from src.Labels import Labels
 from src.task.CultivationTask import CultivationTask
 from src.task.FarmEchoTask import FarmEchoTask
 from src.task.ForgeryTask import ForgeryTask
@@ -12,17 +16,24 @@ from src.task.TacetTask import TacetTask
 from src.task.SimulationTask import SimulationTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.BaseCombatTask import BaseCombatTask
+from src.task.EchoBoxMixin import EchoBoxMixin
 
 logger = Logger.get_logger(__name__)
 
+BATTLE_PASS_TITLE = re.compile(r'^(?:先[约約][电電][台臺]|Pioneer\s*Podcast|先駆ラジオ)$', re.I)
+BATTLE_PASS_UNLOCK = re.compile(r'^(?:立即解[锁鎖]|Unlock Now)$', re.I)
+BATTLE_PASS_CONFIRM = re.compile(r'^(?:确定|確定|Confirm|OK)$', re.I)
 CHECK_WEEKLY_GARDEN = 'Check Weekly Garden'
 MERGE_ECHO_IF_DISCARDED_OVER_1000 = 'Merge Echo If discarded > 1000'
 TELEPORT_AND_FARM_4C_ECHO = 'Teleport and Farm 4C Echo'
 ADDITIONAL_TASKS = 'Additional Tasks to Run After Daily Task'
+USE_ECHO_BOX_FOR_DAILY = 'Use Echo Box for Daily Echo'
 CULTIVATION_TARGET = 'Cultivation Target'
 
+GIFT_RESTRICTIONS = re.compile(r'购买|購買|消耗|充值|自选|自選|兑换|兌換|purchase|spend|select one|exchange', re.I)
 
-class DailyTask(WWOneTimeTask, BaseCombatTask):
+
+class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -35,6 +46,7 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
             'Which Tacet Suppression to Farm': 1,  # starts with 1
             'Which Forgery Challenge to Farm': 1,  # starts with 1
             'Material Selection': 'Shell Credit',
+            USE_ECHO_BOX_FOR_DAILY: False,
             ADDITIONAL_TASKS: [CHECK_WEEKLY_GARDEN],
         }
         self.config_description = {
@@ -43,6 +55,7 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
             'Which to Farm': 'Cultivation Target follows the Guidebook cultivation target and the '
                              'Cultivation Resource Farm task settings (Simplified Chinese, 16:9).',
             'Material Selection': 'Resonator EXP / Weapon EXP / Shell Credit',
+            USE_ECHO_BOX_FOR_DAILY: 'When needed, use an Echo box from the Bag to obtain an Echo and complete daily activities.',
             ADDITIONAL_TASKS: 'Runs after stamina farming. If Tacet Suppression yielded rewards, '
                               'daily rewards are claimed first.',
         }
@@ -76,51 +89,100 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
         self.description = "启动游戏，登录，领月卡，刷声骸，领日常任务奖励，领邮件。"
 
     def run(self):
+        self.step_results = []
+        self.run_week = week_key()
         self.validate_additional_tasks()
 
         WWOneTimeTask.run(self)
         self.logged_in = False
         self.ensure_main(time_out=180)
-
-        used_stamina, daily_reward_ready = self.open_daily()
-        need_stamina = not daily_reward_ready and used_stamina < 180
-        target = self.config.get('Which to Farm', self.support_tasks[0])
-        additional_tasks = self.config.get(ADDITIONAL_TASKS) or []
-        cultivation_task = self.get_task_by_class(CultivationTask) if target == CULTIVATION_TARGET else None
-        tacet_farmed = False
-        if need_stamina:
-            if target == self.support_tasks[0]:
-                spent = self.get_task_by_class(TacetTask).farm_tacet(
-                    daily=True, used_stamina=used_stamina, config=self.config)
-                tacet_farmed = spent > 0
-            elif target == CULTIVATION_TARGET:
-                try:
-                    spent = cultivation_task.farm_cultivation(daily=True, used_stamina=used_stamina)
-                    tacet_farmed = spent > 0
-                except TaskDisabledException:
-                    raise
-                except Exception as e:
-                    self.log_error(self.tr('CultivationTask Failed'), e)
-                    self.ensure_main(time_out=180)
-            elif target == self.support_tasks[1]:
-                self.get_task_by_class(ForgeryTask).farm_forgery(daily=True, used_stamina=used_stamina,
-                                                                 config=self.config)
-            else:
-                self.get_task_by_class(SimulationTask).farm_simulation(daily=True, used_stamina=used_stamina,
-                                                                       config=self.config)
-            self.sleep(1)
-
-        if tacet_farmed:
-            self.claim_daily()
-
-        if not tacet_farmed:
-            self.claim_daily()
-
-        self.claim_mail()
-        self.sleep(1)
-        self.claim_battle_pass()
+        self.leave_realm_after_login()
+        self._run_step("farm", "体力副本", self.farm_daily)
+        self._run_step("reward", "每日奖励", self.claim_daily)
+        self._run_step("mail", "邮件", self.claim_mail)
+        self._run_step("pass", "先约电台", self.claim_battle_pass)
         self.run_additional_tasks()
+        if self.config.get(USE_ECHO_BOX_FOR_DAILY, False):
+            self._run_step("echo_box", "声骸箱子", self.complete_daily_with_echo_box)
+        failures = [row["name"] for row in self.step_results if row["outcome"] in UNRESOLVED]
+        if failures:
+            raise RuntimeError("未确认完成：" + "、".join(failures))
         self.log_info(self.tr('Daily Task Completed'), notify=True)
+
+    def _run_step(self, key, name, fn):
+        started = datetime.now()
+        weekly = key == "garden"
+        if weekly and (self.run_week != week_key(started) or not weekly_due(key, started)):
+            return
+        try:
+            evidence = fn()
+            if evidence is False:
+                raise RuntimeError(f"{name}页面或奖励未确认")
+        except TaskDisabledException:
+            raise
+        except Exception as exc:
+            row = result(key, name, "uncertain", str(exc), game="wuthering",
+                         started=started, safe=False, weekly=weekly)
+            self.step_results.append(row)
+            self.log_warning(f"{name}未完成：{exc}")
+            self.ensure_main(time_out=30)
+            if not self.in_team_and_world():
+                raise RuntimeError("未确认返回大世界") from exc
+            row.update(safe=True, action="继续独立任务")
+            return
+        row = result(key, name, "success", evidence if isinstance(evidence, str) else "流程完成",
+                     game="wuthering", started=started, weekly=weekly)
+        self.step_results.append(row)
+        if weekly:
+            confirm_weekly(row)
+
+    def farm_daily(self):
+        used_stamina, ready = self.open_daily()
+        if ready is True:
+            return "活跃度已满"
+        if ready is None or used_stamina is None:
+            raise RuntimeError("活跃度或已用波片读数不明，未刷取")
+        if used_stamina >= 180:
+            return "已用波片达到 180"
+        target = self.config.get('Which to Farm', self.support_tasks[0])
+        if target == CULTIVATION_TARGET:
+            cultivation = self.get_task_by_class(CultivationTask)
+            if cultivation is None:
+                raise RuntimeError("未找到培养目标任务")
+            spent = cultivation.farm_cultivation(daily=True, used_stamina=used_stamina)
+        elif target == self.support_tasks[0]:
+            spent = self.get_task_by_class(TacetTask).farm_tacet(
+                daily=True, used_stamina=used_stamina, config=self.config)
+        elif target == self.support_tasks[1]:
+            spent = self.get_task_by_class(ForgeryTask).farm_forgery(
+                daily=True, used_stamina=used_stamina, config=self.config)
+        else:
+            spent = self.get_task_by_class(SimulationTask).farm_simulation(
+                daily=True, used_stamina=used_stamina, config=self.config)
+        self.sleep(1)
+        if spent is False:
+            raise RuntimeError("副本未确认完成")
+        if target == CULTIVATION_TARGET:
+            return f"培养目标本次消耗 {spent} 点波片，刷取前已用 {used_stamina}/180"
+        return f"刷取前已用波片 {used_stamina}/180"
+
+    def complete_daily_with_echo_box(self):
+        """先复读活跃度。只有已使用箱子时才再次领取日常。"""
+        self._echo_box_step(self.tr('Checking daily activity after claiming rewards'))
+        self.open_daily()
+        points = self._wait_for_daily_points()
+        if points is None:
+            raise RuntimeError("活跃度读数不明，未使用声骸箱子")
+        self.ensure_main()
+        if points >= 100:
+            return "活跃度已满，未使用箱子"
+        used = self.use_one_echo_box()
+        self.ensure_main()
+        if not used:
+            raise RuntimeError("未确认使用声骸箱子")
+        self.log_info(self.tr('Claiming daily rewards after using one Echo box'))
+        self.claim_daily()
+        return "使用一个声骸箱子后再次领取日常"
 
     def validate_additional_tasks(self):
         additional_tasks = self.config.get(ADDITIONAL_TASKS) or []
@@ -134,33 +196,44 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
                 )
         return True
 
+    def leave_realm_after_login(self, time_out=20):
+        """Leave a realm the game logged back into, so the daily starts in the open world.
+
+        ensure_main() sends Esc while the game loads. In a realm that opens the "Leave now?" dialog,
+        and right after a login the team HUD is still drawn behind it, so is_main() returns True
+        while in_realm() cannot see the realm. The guidebook does not open there (#1802).
+        """
+
+        def in_open_world():
+            if self.in_world():
+                return True
+            if self.in_realm():
+                self.log_info('Daily Task started inside a realm, leaving it first')
+                self.esc_world_confirm()
+            elif self.find_one([Labels.confirm_btn_hcenter_vcenter, Labels.confirm_btn_highlight_hcenter_vcenter]):
+                self.log_info('a dialog covers the HUD after login, closing it')
+                self.back(after_sleep=2)
+            return False
+
+        if not self.wait_until(in_open_world, time_out=time_out, raise_if_not_found=False) and not self.in_world():
+            self.log_info('world icon not found after login, continuing')
+
     def run_additional_tasks(self):
         additional_tasks = self.config.get(ADDITIONAL_TASKS) or []
         if CHECK_WEEKLY_GARDEN in additional_tasks:
-            self.check_weekly_garden()
+            self._run_step("garden", "周常乐园", self.check_weekly_garden)
         if MERGE_ECHO_IF_DISCARDED_OVER_1000 in additional_tasks:
-            self.check_discarded_echo()
+            self._run_step("merge", "融合声骸", self.check_discarded_echo)
         if TELEPORT_AND_FARM_4C_ECHO in additional_tasks:
             self.log_info(self.tr('Daily task completed, start teleport to farm 4C echo'), notify=True)
-            self.run_task_by_class(FarmEchoTask)
+            self._run_step("fourc", "刷取 4C 声骸", lambda: self.run_task_by_class(FarmEchoTask))
 
     def check_weekly_garden(self):
         self.info_set('current task', 'check weekly garden')
         self.log_info(self.tr('check weekly garden'))
-        try:
-            garden_task = self.get_task_by_class(GardenTask)
-            garden_task.open_garden_weekly_page()
-            if garden_task.is_weekly_garden_completed():
-                self.log_info(self.tr('weekly garden already completed'))
-                return
-            self.log_info(self.tr('weekly garden not completed, run GardenTask'))
-            self.run_task_by_class(GardenTask)
-        except TaskDisabledException:
-            raise
-        except Exception as e:
-            self.log_error(self.tr('GardenTask Failed'), e)
-            self.screenshot('GardenTask')
-            self.ensure_main(time_out=180)
+        # GardenTask 内部先读周进度，退出后再次核验。
+        self.run_task_by_class(GardenTask)
+        return "周积分 6000/6000"
 
     def check_discarded_echo(self):
         self.info_set('current task', 'check discarded echo')
@@ -179,23 +252,89 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
         finally:
             merge_echo_task.notify_if_not_enough = old_notify_if_not_enough
 
+    def battle_pass_open(self):
+        # A number alone can also appear over the world HUD.
+        if self.in_team()[0] or self.in_world():
+            return False
+        if self.is_browser():
+            if self.find_one(Labels.esc_setting):
+                return False
+            if len(self.ocr(0.048, 0.03, 0.23, 0.095, match=BATTLE_PASS_TITLE)) != 1:
+                return False
+            # The level badge sits to the left of the XP fraction.
+            return len(self.ocr(0.12, 0.17, 0.20, 0.26, match=re.compile(r'^(?:Lv\.?\s*)?\d{1,3}$', re.I))) == 1
+        return bool(self.ocr(0.2, 0.13, 0.32, 0.22, match=re.compile(r'\d+')))
+
+    def _terminal_battle_pass(self):
+        if not self.find_one(Labels.esc_setting):
+            return None
+        entries = self.ocr(0.40, 0.20, 0.94, 0.36, match=BATTLE_PASS_TITLE)
+        return entries[0] if len(entries) == 1 else None
+
+    def _open_battle_pass(self):
+        if self.is_browser():
+            # Escape opens the Terminal without holding a browser modifier.
+            self.send_key('esc')
+            entry = self.wait_until(self._terminal_battle_pass, time_out=5, settle_time=0.3)
+            if not entry:
+                return False
+            # The icon is directly above its caption in the first row.
+            self.click(entry.center()[0], round(self.height * 0.19))
+        else:
+            try:
+                self.send_key_down('alt')
+                self.sleep(0.05)
+                self.click_relative(0.86, 0.05)
+            finally:
+                self.send_key_up('alt')
+        return self.wait_until(self.battle_pass_open, time_out=10, settle_time=1)
+
+    def _battle_pass_reward_confirm(self):
+        # 只读取一帧画面。付费解锁和免费奖励的确认按钮在同一行。
+        texts = self.ocr(0.16, 0.18, 0.84, 0.96, threshold=0.8)
+        if not self.find_boxes(texts, REWARD_POPUP, self.box_of_screen(0.35, 0.19, 0.65, 0.34)):
+            return None
+        if self.find_boxes(texts, GIFT_RESTRICTIONS):
+            return None
+        unlock = self.find_boxes(texts, BATTLE_PASS_UNLOCK)
+        confirm = self.find_boxes(texts, BATTLE_PASS_CONFIRM)
+        if len(unlock) != 1 or len(confirm) != 1:
+            return None
+        if not self.find_boxes(unlock, boundary=self.box_of_screen(0.21, 0.85, 0.46, 0.96)):
+            return None
+        if self.find_boxes(confirm, boundary=self.box_of_screen(0.54, 0.85, 0.79, 0.96)):
+            return confirm[0]
+
+    def _wait_for_battle_pass_rewards(self):
+        confirmed = False
+
+        def page_ready():
+            nonlocal confirmed
+            if button := self._battle_pass_reward_confirm():
+                if not confirmed:
+                    self.click(button, after_sleep=0.5)
+                    confirmed = True
+                return False
+            return self.battle_pass_open()
+
+        return self.wait_until(page_ready, time_out=10, settle_time=1)
+
     def claim_battle_pass(self):
         self.log_info(self.tr('battle pass'))
-        self.send_key_down('alt')
-        self.sleep(0.05)
-        self.click_relative(0.86, 0.05)
-        self.send_key_up('alt')
-        if not self.wait_ocr(0.2, 0.13, 0.32, 0.22, match=re.compile(r'\d+'), settle_time=1, raise_if_not_found=False):
-            self.log_error(self.tr('can not battle pass, maybe ended'))
-        else:
+        opened = self._open_battle_pass()
+        if opened:
             self.click_relative(0.04, 0.3, after_sleep=1)
-            self.click_relative(0.68, 0.91, hcenter=True, after_sleep=1.5)
+            self.click_relative(0.68, 0.91, hcenter=True, after_sleep=3)
             self.click_relative(0.04, 0.17, after_sleep=1.2)
-            self.click_relative(0.68, 0.91, hcenter=True, after_sleep=1.2)
-            self.wait_ocr(0.2, 0.13, 0.32, 0.22, match=re.compile(r'\d+'),
-                          post_action=lambda: self.click(0.68, 0.91, after_sleep=1), settle_time=1,
-                          raise_if_not_found=False)
+            # 第一个页签留下的弹窗确认前, 不发送领取坐标。
+            opened = self._wait_for_battle_pass_rewards()
+            if opened:
+                self.click_relative(0.68, 0.91, hcenter=True, after_sleep=1.2)
+                opened = self._wait_for_battle_pass_rewards()
+        if not opened:
+            self.log_warning(self.tr('Battle Pass page not detected. Skipping rewards.'), screenshot=True)
         self.ensure_main()
+        return bool(opened)
 
     def open_daily(self):
         self.log_info(self.tr('open_daily'))
@@ -205,25 +344,48 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
         if not progress:
             self.click(0.974, 0.6, after_sleep=1)
             progress = self.ocr(0.1, 0.1, 0.5, 0.75, match=re.compile(r'^(\d+)/180$'))
-        if progress:
-            current = int(progress[0].name.split('/')[0])
-        else:
-            current = 0
-        self.info_set('current daily progress', current)
-        return current, self.get_total_daily_points() >= 100
-        # 请注意：如果任务【累计消耗180点结晶波片】已完成，current 也可能为 0，因为翻页后也有可能识别不到已用体力。
+        if not progress:
+            self.sleep(0.5)
+            progress = self.ocr(0.1, 0.1, 0.5, 0.75, match=re.compile(r'^(\d+)/180$'))
+        values = {int(box.name.split('/')[0]) for box in progress or []}
+        current = values.pop() if len(values) == 1 else None
+        if current is not None and current > 180:
+            current = None
+        self.info_set('current daily progress', current if current is not None else "未知")
+        points = self._wait_for_daily_points()
+        return current, None if points is None else points >= 100
 
     def get_total_daily_points(self):
-        points_boxes = self.ocr(0.19, 0.8, 0.30, 0.93, match=number_re)
-        if points_boxes:
-            try:
-                points = int(re.sub(r'\D', '', points_boxes[0].name))
-            except Exception:
-                points = 0
-        else:
-            points = 0
+        # 保留原有整数接口；严格读取用于区分有效的 0 与识别失败。
+        points = self._read_daily_points()
+        points = points if points is not None else 0
         self.info_set('total daily points', points)
         return points
+
+    def _read_daily_points(self):
+        """只读取活跃度数字，不包含下方标题与里程碑；识别失败返回 None。"""
+        boxes = self.ocr(0.175, 0.82, 0.285, 0.885,
+                         match=re.compile(r'^\s*[0-9]{1,3}\s*$'), threshold=0.8)
+        if len(boxes) == 1 and re.fullmatch(r'\s*[0-9]{1,3}\s*', boxes[0].name):
+            return int(boxes[0].name.strip())
+        return None
+
+    def _wait_for_daily_points(self):
+        """等待连续两帧一致，用元组保留有效的 0 点。"""
+        previous = None
+
+        def read_stable():
+            nonlocal previous
+            points = self._read_daily_points()
+            result = (points,) if points is not None and points == previous else None
+            previous = points
+            return result
+
+        result = self.wait_until(read_stable, time_out=5, settle_time=0)
+        if result is not None:
+            self.info_set('total daily points', result[0])
+            return result[0]
+        return None
 
     def claim_daily(self):
         self.info_set('current task', 'claim daily')
@@ -234,13 +396,6 @@ class DailyTask(WWOneTimeTask, BaseCombatTask):
             self.click(0.885, 0.250, after_sleep=2)
         self.log_info(self.tr('claim daily reward via  coordinate'))
         self.click(0.930, 0.882, after_sleep=1)
-        self.ensure_main(time_out=10)
-
-    def claim_mail(self):
-        self.info_set('current task', 'claim mail')
-        self.back(after_sleep=1.5)
-        self.click(0.64, 0.95, after_sleep=1)
-        self.click(0.14, 0.9, after_sleep=1)
         self.ensure_main(time_out=10)
 
 

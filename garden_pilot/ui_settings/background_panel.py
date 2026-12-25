@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app_settings import AppSettings
-from ..ui_theme import FAILED, TEXT_MUTED
+from ..ui_theme import FAILED, TEXT_MUTED, set_themed_style
 
 
 class BackgroundPanel(QWidget):
@@ -48,32 +48,43 @@ class BackgroundPanel(QWidget):
         close_index = self.close_action_combo.findData(app_settings.close_action)
         self.close_action_combo.setCurrentIndex(max(0, close_index))
         background_layout.addWidget(self.close_action_combo, 0, 1)
-        self.autostart_check = QCheckBox("开机自动启动 GardenPilot（后台托盘）")
+        self.autostart_check = QCheckBox("开机自动启动 GardenPilot 并显示主窗口")
         self.autostart_check.setChecked(bool(app_settings.autostart_enabled))
         background_layout.addWidget(self.autostart_check, 1, 0, 1, 2)
         self.background_schedule_check = QCheckBox("按计划任务时间自动执行（含托盘后台）")
         self.background_schedule_check.setChecked(bool(app_settings.background_schedule))
         background_layout.addWidget(self.background_schedule_check, 2, 0, 1, 2)
-        background_layout.addWidget(QLabel("错过计划后补跑"), 3, 0)
+        self.wake_for_plans_check = QCheckBox("计划到点自动唤醒电脑（睡眠/休眠）")
+        self.wake_for_plans_check.setChecked(bool(app_settings.wake_for_plans))
+        self.wake_for_plans_check.setToolTip(
+            "开启后，电脑处于睡眠或休眠时会在计划时间自动唤醒并启动 GardenPilot；"
+            "完全关机无法由软件唤醒，夜间请用「休眠」代替关机。"
+            "唤醒后需保持桌面未锁屏（控制面板 → 电源选项 → 系统设置 → 唤醒时需要密码：否），"
+            "否则自动任务无法操作。"
+        )
+        background_layout.addWidget(self.wake_for_plans_check, 3, 0, 1, 2)
+        background_layout.addWidget(QLabel("错过计划后补跑"), 4, 0)
         self.catch_up_spin = QSpinBox()
         self.catch_up_spin.setRange(0, 60)
         self.catch_up_spin.setValue(max(0, int(app_settings.catch_up_minutes)))
         self.catch_up_spin.setSuffix(" 分钟")
-        background_layout.addWidget(self.catch_up_spin, 3, 1)
-        background_layout.addWidget(QLabel("每日刷新时间"), 4, 0)
+        background_layout.addWidget(self.catch_up_spin, 4, 1)
+        background_layout.addWidget(QLabel("每日刷新时间"), 5, 0)
         self.reset_hour_spin = QSpinBox()
         self.reset_hour_spin.setRange(0, 23)
         self.reset_hour_spin.setValue(max(0, min(23, int(app_settings.daily_reset_hour))))
         self.reset_hour_spin.setSuffix(":00")
-        background_layout.addWidget(self.reset_hour_spin, 4, 1)
+        background_layout.addWidget(self.reset_hour_spin, 5, 1)
         background_layout.setColumnStretch(1, 1)
         background_hint = QLabel(
             "开机自启会写入 Windows 任务计划程序的 GardenPilot 文件夹；"
             "启动计划由 GardenPilot 按启动时间执行；程序未运行时会先自动拉起到托盘。"
+            "开启自动唤醒后，电脑需处于睡眠或休眠（非完全关机），并保持「允许使用唤醒定时器」，"
+            "且唤醒后不锁屏（唤醒时需要密码设为「否」）。"
         )
         background_hint.setObjectName("hint")
         background_hint.setWordWrap(True)
-        background_layout.addWidget(background_hint, 5, 0, 1, 2)
+        background_layout.addWidget(background_hint, 6, 0, 1, 2)
 
         actions = QHBoxLayout()
         actions.setSpacing(10)
@@ -85,7 +96,7 @@ class BackgroundPanel(QWidget):
         self.status_label.setObjectName("hint")
         self.status_label.setWordWrap(True)
         actions.addWidget(self.status_label, 1)
-        background_layout.addLayout(actions, 6, 0, 1, 2)
+        background_layout.addLayout(actions, 7, 0, 1, 2)
         layout.addWidget(background)
         layout.addStretch(1)
 
@@ -94,12 +105,13 @@ class BackgroundPanel(QWidget):
             "close_action": self.close_action_combo.currentData(),
             "autostart_enabled": self.autostart_check.isChecked(),
             "background_schedule": self.background_schedule_check.isChecked(),
+            "wake_for_plans": self.wake_for_plans_check.isChecked(),
             "catch_up_minutes": self.catch_up_spin.value(),
             "daily_reset_hour": self.reset_hour_spin.value(),
         }
 
     def set_status(self, message: str, error: bool = False) -> None:
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(
+        set_themed_style(self.status_label,
             f"color: {FAILED[0]};" if error else f"color: {TEXT_MUTED};"
         )
