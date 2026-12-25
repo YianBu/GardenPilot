@@ -786,16 +786,21 @@ def _tree_digest(relative: str) -> str:
         rel = path.relative_to(base)
         if "__pycache__" in rel.parts or path.suffix in (".pyc", ".pyo"):
             continue
+        # 本地运行记录、玩家配置与按需下载的扩展不随源码分发。
+        if "logs" in rel.parts or (relative == "ww/engine" and rel.parts[0] == "configs"):
+            continue
+        if relative == "nte/app_home" and rel.parts[0] in {"configs", "custom_chars", "mid_lib", "i18n"}:
+            continue
         files.append((rel.as_posix(), path))
     files.sort(key=lambda item: item[0])
     for rel, path in files:
         digest.update(rel.encode("utf-8"))
         digest.update(b"\0")
-        content = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                content.update(chunk)
-        digest.update(content.hexdigest().encode("ascii"))
+        # Git 在不同平台检出时可能转换文本换行，二进制资源仍逐字节校验。
+        data = path.read_bytes()
+        if b"\0" not in data[:8192]:
+            data = data.replace(b"\r\n", b"\n")
+        digest.update(hashlib.sha256(data).hexdigest().encode("ascii"))
         digest.update(b"\n")
     return f"{len(files)}:{digest.hexdigest()}"
 
