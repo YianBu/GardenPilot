@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 
 from .executor import Worker
 
@@ -241,9 +241,12 @@ class LauncherStepExecutor(StepExecutor):
         worker = self.worker
         return bool(worker is not None and worker.stop_event.is_set())
 
+    def _create_worker(self):
+        return self.worker_type()
+
     def start(self) -> None:
         thread = QThread(self.owner)
-        worker = self.worker_type()
+        worker = self._create_worker()
         self.thread = thread
         self.worker = worker
         worker.moveToThread(thread)
@@ -253,7 +256,6 @@ class LauncherStepExecutor(StepExecutor):
         worker.finished.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._on_thread_finished)
-        thread.finished.connect(thread.deleteLater)
         thread.start()
 
     @Slot(str)
@@ -262,12 +264,23 @@ class LauncherStepExecutor(StepExecutor):
 
     @Slot(bool)
     def _on_worker_finished(self, ok: bool) -> None:
+        if self.ok is not None:
+            return
         self.ok = bool(ok)
-        worker = self.worker
-        self.cancelled = bool(worker is not None and worker.stop_event.is_set())
+        self.cancelled = self.stop_requested or bool(getattr(self.worker, "cancelled", False))
         self.finished.emit()
 
+    @Slot()
     def _on_thread_finished(self) -> None:
+        # QThread.finished 发出时，线程仍可能在处理 worker.deleteLater。
+        # 等线程真正退出后再释放 Python 引用，避免与 Qt 同时析构工作对象。
+        thread = self.thread
+        if thread is None:
+            return
+        if not thread.wait(0):
+            QTimer.singleShot(10, self._on_thread_finished)
+            return
+        thread.deleteLater()
         self.thread = None
         self.worker = None
         self.closed.emit(self)

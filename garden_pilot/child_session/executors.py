@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Signal, Slot
 
 from ..games import get_game
-from ..orchestration.steps import StepExecutor
+from ..orchestration.steps import LauncherStepExecutor
 from ..weekly import week_key
 from ..results import resolve_completion
 
@@ -146,10 +146,8 @@ class ChildLaunchWorker(QObject):
         self.finished.emit(self.ok)
 
 
-class ChildLaunchExecutor(StepExecutor):
+class ChildLaunchExecutor(LauncherStepExecutor):
     """在子会话中启动游戏的启动器步骤执行器。"""
-
-    kind = "launcher"
 
     def __init__(self, owner, game_key: str, keys) -> None:
         super().__init__(keys)
@@ -162,46 +160,11 @@ class ChildLaunchExecutor(StepExecutor):
         self.start_status = f"正在子会话中启动{name}…"
         self.launch_notices = [f"子会话：正在准备在 Windows 子会话中启动{name}…"]
         self.worker: ChildLaunchWorker | None = None
-        self.thread: QThread | None = None
-
-    @property
-    def stop_requested(self) -> bool:
-        if self._stop_requested:
-            return True
-        worker = self.worker
-        return bool(worker is not None and worker.stop_event.is_set())
 
     def is_chatter(self, message: str) -> bool:
         return str(message or "").startswith("子会话：")
 
-    def start(self) -> None:
-        thread = QThread(self.owner)
+    def _create_worker(self) -> ChildLaunchWorker:
         worker = ChildLaunchWorker(self.game_key, self.task_keys)
         worker.location = self.location
-        self.thread = thread
-        self.worker = worker
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.log.connect(self._on_worker_log, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(self._on_worker_finished, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._on_thread_finished)
-        thread.finished.connect(thread.deleteLater)
-        thread.start()
-
-    @Slot(str)
-    def _on_worker_log(self, message: str) -> None:
-        self.log.emit(message)
-
-    @Slot(bool)
-    def _on_worker_finished(self, ok: bool) -> None:
-        self.ok = bool(ok)
-        worker = self.worker
-        self.cancelled = bool(worker is not None and worker.cancelled)
-        self.finished.emit()
-
-    def _on_thread_finished(self) -> None:
-        self.thread = None
-        self.worker = None
-        self.closed.emit(self)
+        return worker

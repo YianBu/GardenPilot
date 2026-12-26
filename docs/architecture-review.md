@@ -8,6 +8,8 @@
 
 > **P2 实施更新（轨道状态）**　实际计划只走 `AutoSequence` 单队列。旧双轨仅用于兼容测试，每轨与单队列共用无 Qt 依赖的 [SerialRun](../garden_pilot/orchestration/serial.py)，统一取步、切换重试、启动、等待退出、队尾待办和结束。等待工作线程退出按单调时钟计时，单队列上限 120 秒，兼容轨道上限 60 秒。跨游戏关闭另由 [GameReleaseWait](../garden_pilot/orchestration/state.py) 处理。见[核心状态测试](../tests/test_p2_core.py)和[兼容轨道重试与迟到回调测试](../tests/test_serial_p0.py)。启动执行器和更新界面仍由各自的控制器负责。
 
+> **P2 实施更新（启动器交接）**　主桌面与子会话共用 [LauncherStepExecutor](../garden_pilot/orchestration/steps.py)。`finished` 只提交首次启动结果，待 Qt 线程退出并清理工作对象后才发出 `closed`。手动运行和单队列与兼容轨道一样，在 `closed` 后才交接给任务线程。自动计划在交接时重新筛选仍有效的任务。等待退出超过 60 秒则停止后续任务，实际退出前仍占用执行位置和已取得的运行锁。见[交接与资源占用回归](../tests/test_plan_integration.py)。
+
 ## 1. 先解决哪三个问题
 
 **第一优先级是让无人值守计划能够安全停止、可靠退出，并留下可核对的结果。** 保留现有五款游戏模块、任务注册表、两行计划和共享运行时。先在这些边界补上缺失的约束，再逐步缩小主窗口的职责。

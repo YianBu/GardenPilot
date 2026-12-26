@@ -2,10 +2,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 from garden_app import GardenWindow
+from garden_pilot.child_session.executors import ChildLaunchExecutor
 from garden_pilot.plans import Plan
 from garden_pilot.orchestration.sequence import AutoSequence
 from garden_pilot.orchestration.lanes import ParallelLanes
 from garden_pilot.orchestration.serial import Phase, SerialRun
+from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
+from garden_pilot.orchestration.steps import LauncherStepExecutor
 
 
 class TestPlanIntegration(unittest.TestCase):
@@ -95,6 +98,157 @@ class TestPlanIntegration(unittest.TestCase):
         GardenWindow._flush_after_close(win)
         win.sequence.resources_changed()
         win._auto_lock.release.assert_called_once()
+
+    def _launcher(self, *, scheduled=True):
+        win = self._make_start_win()
+        win.auto_mode = win._auto_sequence_active = scheduled
+        win._auto_started_at = "2026-12-27 06:00:00"
+        win._run_location = Mock(remote=True)
+        win.nav_buttons = [Mock()]
+        for name in ("_on_launch_step_finished", "_on_launcher_timeout", "_on_launcher_closed",
+                     "_on_step_closed", "_start_executor"):
+            setattr(win, name, getattr(GardenWindow, name).__get__(win))
+        step = ChildLaunchExecutor(win, "wuthering", ["garden"])
+        win.sender.return_value = step
+        step.start = Mock()
+        board = Mock()
+        timer = self.enterContext(patch("garden_app.QTimer"))
+        self.enterContext(patch("garden_app._append_runtime_log"))
+        with patch("garden_pilot.child_session.launch_executor", return_value=step):
+            self.assertTrue(GardenWindow._start_launch_step(win, board, step.task_keys, step.game_key))
+        step.start.assert_called_once()
+        self.assertIs(step.location, win._run_location)
+        step.worker = step._create_worker()
+        self.assertIs(step.worker.location, win._run_location)
+        return win, step, board, timer.singleShot
+
+    def test_launcher_rechecks_actions_only_after_close_and_dispatches_once(self):
+        win, step, board, later = self._launcher()
+        with patch("garden_app.orch_plan.current_actions", return_value=["garden"]) as actions:
+            step._on_worker_finished(True)
+            step._on_worker_finished(False)
+            later.assert_called_once()
+            self.assertEqual(later.call_args.args[0], 60_000)
+            self.assertIs(win._step, step)
+            actions.assert_not_called()
+            win.start.assert_not_called()
+            board.set_running.assert_called_once_with(True)
+            step.closed.emit(step)
+            actions.assert_called_once_with(["garden"], win._auto_started_at)
+            self.assertIsNone(win._step)
+            new_step = win._step = Mock()
+            step.closed.emit(step)
+            step.finished.emit()
+            later.call_args.args[1]()
+            self.assertIs(win._step, new_step)
+            new_step.stop.assert_not_called()
+            win.start.assert_called_once_with(board, keys=["garden"], allow_launch=False, internal=True)
+
+    def test_launcher_expired_actions_skip_worker(self):
+        win, step, _, _ = self._launcher()
+        step._on_worker_finished(True)
+        with patch("garden_app.orch_plan.current_actions", return_value=[]):
+            step.closed.emit(step)
+        win.start.assert_not_called()
+        win._auto_plan_step_finished.assert_called_once()
+
+    def test_manual_stop_during_launcher_exit_prevents_handoff(self):
+        win, step, board, _ = self._launcher(scheduled=False)
+        step._on_worker_finished(True)
+        step.stop()
+        step.closed.emit(step)
+        self.assertFalse(win._any_run_active())
+        win.start.assert_not_called()
+        board.set_status.assert_called_with("已停止")
+
+    def test_launcher_timeout_retains_lock_until_late_close(self):
+        win, step, _, later = self._launcher()
+        self.assertTrue(win.sequence.try_auto_lock())
+        win._abort_auto_sequence.side_effect = win.sequence.abort_sequence
+        win._release_auto_lock.side_effect = win.sequence.release_auto_lock
+        win.sequence.aggregate_summary = Mock(return_value={})
+        win.auto_keys = ["garden"]
+        step._on_worker_finished(True)
+        later.call_args.args[1]()
+        self.assertTrue(step.stop_requested)
+        win._abort_auto_sequence.assert_called_once_with(mark_done=False)
+        self.assertFalse(win._auto_sequence_active)
+        win._mark_plan_done.assert_not_called()
+        win._auto_lock.release.assert_not_called()
+        step.closed.emit(step)
+        win._auto_lock.release.assert_called_once()
+        win.start.assert_not_called()
+
+    def test_launcher_missing_result_and_first_failure_cannot_start_worker(self):
+        for finished in (False, True):
+            with self.subTest(finished=finished):
+                win, step, _, _ = self._launcher()
+                if finished:
+                    step._on_worker_finished(False)
+                    step._on_worker_finished(True)
+                step.closed.emit(step)
+                step.finished.emit()
+                win._report_start_failure.assert_called_once()
+                win._auto_plan_step_finished.assert_called_once()
+                win.start.assert_not_called()
+
+    def test_launcher_retains_worker_until_thread_cleanup_completes(self):
+        for step in (LauncherStepExecutor(["garden"]), ChildLaunchExecutor(None, "wuthering", ["garden"])):
+            with self.subTest(kind=type(step)), patch("garden_pilot.orchestration.steps.QTimer") as timer:
+                thread = step.thread = Mock()
+                worker = step.worker = Mock()
+                thread.wait.side_effect = [False, True]
+                closed = Mock()
+                step.closed.connect(closed)
+                step._on_thread_finished()
+                thread.wait.assert_called_once_with(0)
+                closed.assert_not_called()
+                thread.deleteLater.assert_not_called()
+                self.assertIs(step.worker, worker)
+                timer.singleShot.call_args.args[1]()
+                step._on_thread_finished()
+                self.assertIsNone(step.worker)
+                self.assertIsNone(step.thread)
+                thread.deleteLater.assert_called_once()
+                closed.assert_called_once_with(step)
+
+    def test_child_launcher_remote_cancellation_is_preserved(self):
+        win, step, board, _ = self._launcher(scheduled=False)
+        step.worker.cancelled = True
+        step._on_worker_finished(False)
+        step.closed.emit(step)
+        win.start.assert_not_called()
+        win._report_start_failure.assert_not_called()
+        board.set_status.assert_called_with("已停止")
+
+    def test_legacy_launcher_waits_for_close_and_honors_abort(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop), patch("garden_pilot.orchestration.lanes.QTimer"), \
+                    patch("garden_pilot.orchestration.lanes.append_runtime_log"):
+                win = self._make_start_win()
+                lanes = ParallelLanes(win)
+                lanes.start_lane_executor = Mock()
+                lane = AutoLaneState("client", "客户端", ["garden"], [("worker", ["garden"])])
+                win._parallel_run = ParallelAutoRun("A", "", lane.task_keys, [lane])
+                step = LauncherStepExecutor(lane.task_keys)
+                step.game_key = "wuthering"
+                callbacks = win._lane_callbacks.return_value
+                callbacks.step_finished = lambda: lanes.on_executor_finished("client")
+                callbacks.step_closed = lambda ex: lanes.on_executor_closed("client", ex)
+                lanes._attach_lane_executor(lane, step)
+                step._on_worker_finished(True)
+                lanes.start_lane_executor.assert_not_called()
+                if stop:
+                    lanes.abort_run(mark_done=False)
+                    self.assertTrue(step.stop_requested)
+                step.closed.emit(step)
+                step.closed.emit(step)
+                self.assertIsNone(lane.executor)
+                if stop:
+                    self.assertTrue(win._parallel_run.aborted)
+                    lanes.start_lane_executor.assert_not_called()
+                else:
+                    lanes.start_lane_executor.assert_called_once_with("client", ["garden"], "worker", False)
 
     def test_start_background_plan_arms_timer_and_passes_exit_options(self):
         plan = Plan("p", "A", "12:00", ["daily"], timeout_hours=2, exit_after=True)

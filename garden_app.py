@@ -2392,6 +2392,7 @@ class GardenWindow(QMainWindow, ScheduleWindowMixin, ReportsWindowMixin, HudWind
         self._step = executor
         self._active_step_target = target
         self._nte_launch_keys = list(keys)
+        executor.scheduled = self._auto_sequence_active
         for notice in executor.launch_notices:
             self.append_log(notice, target)
         if target is not None:
@@ -2401,7 +2402,7 @@ class GardenWindow(QMainWindow, ScheduleWindowMixin, ReportsWindowMixin, HudWind
             button.setEnabled(False)
         executor.log.connect(self._on_launch_step_log)
         executor.finished.connect(self._on_launch_step_finished)
-        executor.closed.connect(self._on_step_closed)
+        executor.closed.connect(self._on_launcher_closed)
         if self._start_executor(executor):
             self._refresh_run_indicators()
         return True
@@ -2416,18 +2417,37 @@ class GardenWindow(QMainWindow, ScheduleWindowMixin, ReportsWindowMixin, HudWind
 
     @Slot()
     def _on_launch_step_finished(self) -> None:
-        executor = self._step
-        if executor is None:
+        executor = self.sender()
+        if executor is not None and self._step is executor:
+            QTimer.singleShot(60_000, lambda: self._on_launcher_timeout(executor))
+
+    def _on_launcher_timeout(self, executor) -> None:
+        if self._step is not executor:
+            return
+        message = "启动线程超过 60 秒仍未退出，已停止后续任务。"
+        self.append_log(message, self._active_step_target)
+        executor.stop()
+        if self._auto_sequence_active:
+            self._append_schedule_log(message, central=False)
+            self._auto_run_failed = True
+            self._auto_error = message
+            self._abort_auto_sequence(mark_done=False)
+
+    @Slot(object)
+    def _on_launcher_closed(self, executor) -> None:
+        if self._step is not executor:
             return
         target = self._active_step_target
+        cancelled = bool(executor.cancelled or executor.stop_requested
+                         or (executor.scheduled and not self._auto_sequence_active))
+        ok = bool(executor.ok) and not cancelled
+        self._on_step_closed(executor)
         keys = list(executor.task_keys)
         game_key = executor.game_key
         try:
             game_name = get_game(game_key).name
         except KeyError:
             game_name = game_key
-        cancelled = bool(executor.cancelled or executor.stop_requested)
-        ok = bool(executor.ok) and not cancelled
         if not ok and not cancelled:
             self._auto_error = f"{game_name}启动失败。"
             self._auto_run_failed = True
@@ -2443,17 +2463,16 @@ class GardenWindow(QMainWindow, ScheduleWindowMixin, ReportsWindowMixin, HudWind
             target.set_running(False)
         for button in self.nav_buttons:
             button.setEnabled(True)
-        self._refresh_run_indicators()
         if ok:
             if target is not None:
                 target.set_status("启动完成")
-            if self._auto_sequence_active:
-                keys = orch_plan.current_actions(keys, self._auto_started_at)
-                if not keys:
-                    self._append_schedule_log("启动期间任务过期或关闭，跳过执行。")
-                    self._auto_plan_step_finished()
-                    return
             try:
+                if self._auto_sequence_active:
+                    keys = orch_plan.current_actions(keys, self._auto_started_at)
+                    if not keys:
+                        self._append_schedule_log("启动期间任务过期或关闭，跳过执行。")
+                        self._auto_plan_step_finished()
+                        return
                 self.start(target, keys=keys, allow_launch=False, internal=True)
             except Exception as exc:
                 if self._auto_sequence_active:
