@@ -200,6 +200,18 @@ class WorkerStepExecutor(StepExecutor):
 
     @Slot()
     def _relay_finished(self) -> None:
+        from ..results import resolve_completion
+
+        if getattr(self, "_finished_once", False):
+            return
+        self._finished_once = True
+        final = resolve_completion(
+            "stopped" if self.stop_requested else "success", self.results,
+            required=self.task_keys, failures=getattr(self.worker, "failures", ()),
+        )
+        self.ok = final.outcome == "success"
+        self.completion = final
+        self._stop_requested = final.outcome == "stopped"
         self.finished.emit()
 
     def _on_thread_finished(self) -> None:

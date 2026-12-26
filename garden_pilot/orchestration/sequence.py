@@ -4,8 +4,8 @@
 任务线程 / 鸣潮每日引擎 / 异环启动器，步骤之间等待上一个模块与游戏完全退出；结束后
 写当日完成标记、聚合摘要并发送通知，最后交还运行锁并按需退出。
 
-运行状态保存在宿主窗口（``self.win``）的 ``auto_*`` / ``_auto_*`` 字段上，本类只承载
-流程逻辑；窗口的方法保留为同名转发，Qt 控件交互仍在 ``GardenWindow`` 中完成。
+SerialRun 负责派发、重试、等待和收尾，RunLease 管理互斥锁占用。
+本控制器适配 Qt 计时器与窗口事件，向 HUD 提供当前步骤和剩余队列。
 """
 
 from __future__ import annotations
@@ -17,32 +17,36 @@ from PySide6.QtCore import QTimer
 
 from ..games import get_game
 from ..modules import REGISTRY
-from ..plans import normalize_plan_keys, runs_last
+from ..plans import normalize_plan_keys
 from ..tasks import (
     DEFAULT_TASKS,
     schedule_plan_name,
     task_names,
 )
 from .plan import ENGINE_STEP, build_plan_groups, current_actions, pending_group, plan_target_game
+from .serial import Advance, Phase, RunLease, SerialRun
 from .state import GameReleaseWait
 from .summary import aggregate_auto_summary
 
 
 class AutoSequence:
-    """单轨自动计划的步骤调度；状态字段保存在宿主窗口上。"""
+    """将单队列调度决定传给桌面应用。"""
 
     def __init__(self, win) -> None:
         self.win = win
-        self._generation = 0
+        self.run: SerialRun | None = None
+        self.lease = RunLease()
+        self._wait_token = None
         self._startup_error = False
-        self._tail_checked = False
         self._release_wait: GameReleaseWait | None = None
 
     def _later(self, delay, callback):
-        generation = self._generation
+        run = self.run
+        token = run.token if run is not None else None
 
         def invoke():
-            if self._generation == generation and self.win._auto_sequence_active:
+            if (self.win._auto_sequence_active and run is self.run
+                    and (run is None or run.accepts(token))):
                 try:
                     callback()
                 except Exception as exc:
@@ -69,18 +73,13 @@ class AutoSequence:
     def try_auto_lock(self, quiet: bool = False) -> bool:
         """Acquire the cross-process lock or schedule a retry when waiting."""
         try:
-            acquired = self.win._auto_lock.try_acquire()
+            acquired = self.lease.acquire(self.win._auto_lock)
         except Exception as exc:
-            self.release_auto_lock()
             self.win.append_log(f"自动模式：运行锁初始化失败，未启动：{exc}")
             return False
         if acquired:
-            if self.win._auto_waiting:
-                self.win._auto_waiting = False
-                self.win.append_log("自动模式：上一个任务已结束，开始本次任务。")
-                self.win._append_schedule_log("上一个任务已结束，开始本次计划。")
+            self._wait_token = None
             return True
-        self.win._auto_lock.release()
         if not self.win.auto_wait_previous:
             if not quiet:
                 self.win.append_log(
@@ -96,21 +95,39 @@ class AutoSequence:
             self.win.append_log("自动模式：等待上一个 GardenPilot 任务执行完毕…")
             self.win._append_schedule_log("等待上一个 GardenPilot 任务执行完毕…")
             self.win._auto_wait_logged = now
-            self.win._auto_waiting = True
-        if not self.win._auto_wait_scheduled:
-            self.win._auto_wait_scheduled = True
-            QTimer.singleShot(2000, self.win._auto_lock_retry)
+        self.win._auto_waiting = True
+        if self._wait_token is None:
+            token = self._wait_token = object()
+
+            def retry():
+                if self._wait_token is token:
+                    self._wait_token = None
+                    self.win.start_auto()
+
+            QTimer.singleShot(2000, retry)
         return False
 
-    def auto_lock_retry(self) -> None:
-        self.win._auto_wait_scheduled = False
-        self.win.start_auto()
+    def cancel_lock_wait(self):
+        if not self.win._auto_waiting:
+            return False
+        self._wait_token = None
+        self.win._auto_waiting = False
+        self.win.auto_mode = self.win.auto_exit = False
+        self.win._append_schedule_log("已取消等待运行锁。")
+        self.win._refresh_run_indicators()
+        return True
+
+    def _resources_busy(self):
+        return bool(getattr(self.win, "_pending_closes", 0) or getattr(self.win, "_step", None) is not None)
 
     def release_auto_lock(self) -> None:
-        try:
-            self.win._auto_lock.release()
-        except Exception:
-            pass
+        # 兼容已由旧入口取得锁的运行。
+        if self.lease.lock is None and getattr(self.win._auto_lock, "owned", False):
+            self.lease.lock = self.win._auto_lock
+        self.lease.release(busy=self._resources_busy())
+
+    def resources_changed(self):
+        self.lease.settle(busy=self._resources_busy())
 
     def run_next(self) -> None:
         try:
@@ -130,10 +147,14 @@ class AutoSequence:
         ):
             self.win._schedule_auto_advance()
             return
-        if not self.win._auto_plans:
+        run = self.run
+        if run is None or run.phase != Phase.READY:
+            return
+        step = run.take()
+        if step is None:
             self.win._finish_auto_sequence()
             return
-        kind, keys = self.win._auto_plans.pop(0)
+        kind, keys = step
         label = schedule_plan_name(keys)
         self.win._active_auto_label = label
         self.win._active_auto_step = (kind, list(keys))
@@ -151,7 +172,10 @@ class AutoSequence:
         if not self.win._auto_sequence_active:
             return
         if not ok:
-            self.win._auto_plans.insert(0, (kind, list(keys)))
+            if self.run is None:
+                self.win._auto_plans.insert(0, (kind, list(keys)))
+            elif not self.run.retry():
+                return
             self.win._active_auto_label = None
             self.win._active_auto_step = None
             wait = self._release_wait
@@ -160,11 +184,16 @@ class AutoSequence:
                 if self._release_wait is wait and self.win._auto_sequence_active:
                     self.win._run_next_auto_plan()
 
-            QTimer.singleShot(3000, retry)
+            self._later(3000, retry)
             return
-        self.win._launch_auto_plan(kind, list(keys), label)
+        try:
+            self.win._launch_auto_plan(kind, list(keys), label)
+        except Exception as exc:
+            self.startup_failed(exc)
 
     def launch_plan(self, kind: str, keys: list[str], label: str) -> None:
+        if self.run is not None and not self.run.launch():
+            return
         keys = current_actions(keys, self.win._auto_started_at)
         if not keys:
             self.win._append_schedule_log(f"{label}已过期或关闭，跳过启动。")
@@ -225,9 +254,9 @@ class AutoSequence:
             self.win._append_schedule_log(message)
 
         def done(closed: bool) -> None:
-            self.win._auto_release_pending = False
             if not self.win._auto_sequence_active or self._release_wait is not wait:
                 return
+            self.win._auto_release_pending = False
             if closed:
                 self._release_wait = None
                 self.win._active_auto_game = ""
@@ -281,54 +310,43 @@ class AutoSequence:
         self.win._schedule_auto_advance()
 
     def schedule_advance(self) -> None:
-        if not self.win._auto_sequence_active or self.win._auto_advance_pending:
+        if not self.win._auto_sequence_active or self.run is None:
             return
-        self.win._auto_advance_pending = True
-        self.win._auto_advance_attempts = 0
-        self.win._auto_advance_logged = False
-        self._later(1200, self.win._auto_advance_when_idle)
+        if self.run.drain(time.monotonic()):
+            self._later(1200, self.win._auto_advance_when_idle)
 
     def advance_when_idle(self) -> None:
-        if not self.win._auto_sequence_active:
-            self.win._auto_advance_pending = False
+        if not self.win._auto_sequence_active or self.run is None:
             return
-        busy = bool(
-            self.win.worker is not None
-            or self.win.ww_engine_worker is not None
-            or self.win.nte_launch_worker is not None
-            or self.win._auto_release_pending
-        )
-        if busy:
-            self.win._auto_advance_attempts += 1
-            if not self.win._auto_advance_logged and self.win._auto_advance_attempts >= 3:
-                self.win._auto_advance_logged = True
+        busy = (self.win.worker is not None or self.win.ww_engine_worker is not None
+                or self.win.nte_launch_worker is not None or self.win._auto_release_pending)
+        decision = self.run.advance(time.monotonic(), busy=busy,
+                                    queued=bool(self.win._schedule_queue), pending_group=pending_group)
+        if decision == Advance.TIMEOUT:
+            message = "上一模块超过 2 分钟仍未退出，停止后续模块。"
+            self.win._auto_run_failed = True
+            self.win._auto_error = message
+            self.win.append_log(message)
+            self.win._append_schedule_log(message)
+            self.win._abort_auto_sequence(mark_done=False)
+        elif decision in (Advance.WAIT, Advance.LOG_WAIT):
+            if decision == Advance.LOG_WAIT:
                 self.win.append_log("自动模式：等待上一模块的工作线程和游戏进程完全退出…")
                 self.win._append_schedule_log("等待上一模块完全退出…")
-            if self.win._auto_advance_attempts > 300:
-                self.win._auto_advance_pending = False
-                self.win.append_log("自动模式：上一模块超过 2 分钟仍未退出，停止后续模块。")
-                self.win._append_schedule_log("上一模块未退出，停止后续模块。")
-                self.win._abort_auto_sequence(mark_done=False)
-                return
             self._later(400, self.win._auto_advance_when_idle)
-            return
-        self.win._auto_advance_pending = False
-        self.win._auto_advance_attempts = 0
-        self.win._auto_advance_logged = False
-        plans = self.win._auto_plans
-        if not self._tail_checked and (not plans or runs_last(plans[0][1][0])):
-            self._tail_checked = True
-            if not self.win._schedule_queue:
-                plans[:0] = pending_group(self.win.auto_keys)
-        if not self.win._auto_plans:
+        elif decision == Advance.COMPLETE:
             self.win._finish_auto_sequence()
-            return
-        self.win._run_next_auto_plan()
+        else:
+            self.win._run_next_auto_plan()
 
     def finish_sequence(self) -> None:
+        if self.run is not None and not self.run.finish():
+            return
         self._release_wait = None
         notification = self.aggregate_summary()
         background = self.win._background_run_active
+        if notification and notification.get("outcome") != "success":
+            self.win._auto_run_failed = True
         if self.win.auto_keys and not self.win._auto_run_failed:
             self.win._mark_plan_done(self.win.auto_keys)
         elif self.win._auto_run_failed:
@@ -338,8 +356,6 @@ class AutoSequence:
         self.win._active_auto_label = None
         self.win._active_auto_step = None
         self.win._active_auto_game = ""
-        self.win._auto_advance_pending = False
-        self.win._auto_advance_attempts = 0
         self.win._release_auto_lock()
         self.win._append_schedule_log(
             "计划结束（有失败项）。" if self.win._auto_run_failed else "全部计划模块已完成。"
@@ -364,7 +380,10 @@ class AutoSequence:
                 limits = getattr(self.win, "_plan_limits", None)
                 if limits is not None and limits.complete():
                     return
-                self.win._append_schedule_log("后台计划完成，继续在托盘运行。")
+                self.win._append_schedule_log(
+                    "后台计划有失败项，继续在托盘运行。" if self.win._auto_run_failed
+                    else "后台计划完成，继续在托盘运行。"
+                )
                 QTimer.singleShot(1500, self.win._pump_schedule_queue)
                 return
             if self.win.auto_exit:
@@ -375,7 +394,10 @@ class AutoSequence:
                     self.win.append_log("自动模式结束，准备退出。")
                     QTimer.singleShot(600, self.win._request_quit)
             else:
-                self.win.append_log("自动任务完成，GardenPilot 保持运行。")
+                self.win.append_log(
+                    "自动任务有失败项，GardenPilot 保持运行。" if self.win._auto_run_failed
+                    else "自动任务完成，GardenPilot 保持运行。"
+                )
                 QTimer.singleShot(1500, self.win._pump_schedule_queue)
 
         self.win._when_closes_done(finish_tail)
@@ -383,7 +405,10 @@ class AutoSequence:
     def abort_sequence(self, mark_done: bool = True) -> None:
         if not self.win._auto_sequence_active:
             return
+        if self.run is not None:
+            self.run.finish()
         self._release_wait = None
+        self.win._auto_release_pending = False
         notification = self.aggregate_summary(
             "failed" if self.win._auto_run_failed else "stopped"
         )
@@ -393,16 +418,14 @@ class AutoSequence:
             limits.cancel()
         background = self.win._background_run_active
         if self.win.auto_keys and mark_done and not timed_out:
-            # A user stop also counts as today's attempt so the background
-            # dispatcher does not immediately restart the same plan.
-            self.win._mark_plan_done(self.win.auto_keys)
+            # 继续防止当天自动重启，手动停止不再伪装成完成。
+            self.win._mark_plan_done(self.win.auto_keys, stopped=True)
         self.win._auto_sequence_active = False
         self.win._auto_plans = []
+        self.win._child_session_logoff_pending = False
         self.win._active_auto_label = None
         self.win._active_auto_step = None
         self.win._active_auto_game = ""
-        self.win._auto_advance_pending = False
-        self.win._auto_advance_attempts = 0
         if timed_out:
             QTimer.singleShot(1500, self.win._pump_schedule_queue)
         else:
@@ -441,9 +464,8 @@ class AutoSequence:
         keys: list[str],
         exit_after: bool,
     ) -> None:
-        self._tail_checked = False
         self._release_wait = None
-        self._generation += 1
+        self.run = None
         self.win._run_location = None
         self.win.auto_keys = normalize_plan_keys(keys)
         self.win.auto_exit = bool(exit_after)
@@ -451,20 +473,21 @@ class AutoSequence:
         self.win._active_auto_game = ""
         self.win._active_auto_step = None
         self.win._last_schedule_status = ""
-        self.win._auto_advance_pending = False
-        self.win._auto_advance_attempts = 0
-        self.win._auto_advance_logged = False
         self.win._auto_run_failed = False
         self.win._auto_summaries = []
         self.win._auto_started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.win._auto_error = ""
-        self.win._auto_plans = self.build_auto_plans(list(self.win.auto_keys))
+        self.run = SerialRun(tuple(self.win.auto_keys), self.build_auto_plans(list(self.win.auto_keys)),
+                             self.win._auto_started_at)
+        self.win._auto_plans = self.run.pending
         if not self.win._auto_plans:
             self.win.append_log("自动模式：没有可执行的每日任务，跳过。")
             self.win._append_schedule_log("没有可执行的计划模块，跳过。")
             self.win._finish_auto_sequence()
             return
-        self._tail_checked = runs_last(self.win._auto_plans[0][1][0])
+        limits = getattr(self.win, "_plan_limits", None)
+        if limits is not None and self.win._background_run_active:
+            limits.arm()
         self.win._auto_sequence_active = True
         sequence_text = " → ".join(
             schedule_plan_name(keys) for _kind, keys in self.win._auto_plans
@@ -501,14 +524,30 @@ class AutoSequence:
             return
         self._startup_error = True
         win = self.win
-        self._generation += 1
         self._release_wait = None
+        step = getattr(win, "_step", None)
+        thread = getattr(step, "thread", None)
+        if thread is not None and thread.isRunning() is True:
+            # 已移交给工作线程时，由该线程的结束回调收尾，禁止提前释放运行锁。
+            win._auto_run_failed = True
+            win._auto_error = str(exc)
+            win.append_log(f"启动后发生异常，正在停止当前步骤：{exc}")
+            step.stop()
+            return
+        if self.run is not None:
+            self.run.finish()
+        win._step = win._active_step_target = win.run_board = None
+        win._active_engine_keys = []
+        win._nte_launch_keys = []
         win._auto_sequence_active = win._auto_started = False
         win._background_run_active = win.auto_mode = win.auto_exit = False
         win._background_marker = win._background_plan_name = ""
         win._auto_started_at = win._active_auto_game = ""
+        win._child_session_logoff_pending = False
+        win._run_location = None
+        win._auto_summaries = []
         win._active_auto_label = win._active_auto_step = None
-        win._auto_release_pending = win._auto_advance_pending = False
+        win._auto_release_pending = False
         win._auto_plans = []
         win._auto_run_failed = True
         win._auto_error = str(exc)
@@ -517,12 +556,26 @@ class AutoSequence:
         if limits is not None:
             limits.cancel()
         win.append_log(f"自动计划启动失败：{exc}")
-        win._refresh_run_indicators()
+        recorder = getattr(win, "report_recorder", None)
+        if recorder is not None:
+            win.report_recorder = None
+            try:
+                recorder.finish("failed", str(exc))
+            except Exception as report_error:
+                win.append_log(f"启动失败报告写入失败：{report_error}")
+        try:
+            win._refresh_run_indicators()
+        except Exception as refresh_error:
+            win.append_log(f"刷新运行状态失败：{refresh_error}")
 
     def _begin_locked(self, keys, exit_after, name=None, marker=None) -> bool:
         self._startup_error = False
         try:
             self.win._auto_started = True
+            if self.win._auto_waiting:
+                self.win._auto_waiting = False
+                self.win.append_log("自动模式：上一个任务已结束，开始本次任务。")
+                self.win._append_schedule_log("上一个任务已结束，开始本次计划。")
             if name is not None:
                 self.win._background_run_active = True
                 self.win._background_plan_name = name
@@ -536,6 +589,24 @@ class AutoSequence:
         except Exception as exc:
             self.startup_failed(exc)
             return False
+
+    def dispatch(self, keys, name, marker=None, plan=None) -> bool:
+        """为这次派发固定超时和完成选项，启动失败时撤销其定时器。"""
+        from .plan_limits import PlanLimits
+
+        if self.win._any_run_active():
+            return False
+        previous = getattr(self.win, "_plan_limits", None)
+        if previous is not None:
+            previous.cancel()
+        limits = self.win._plan_limits = PlanLimits(self.win, plan)
+        started = False
+        try:
+            started = self.start_background_plan(keys, name, marker=marker)
+            return started
+        finally:
+            if not started:
+                limits.cancel()
 
     def start_background_plan(
         self,

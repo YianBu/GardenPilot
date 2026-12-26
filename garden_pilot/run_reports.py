@@ -6,7 +6,6 @@ import html
 import json
 import os
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -20,12 +19,13 @@ from .capture import create_capture
 from .games import get_game
 from .modules.registry import REGISTRY
 from .paths import LOG_DIR
+from .report_store import (
+    HISTORY_PATH, REPORT_DAYS, REPORT_ROOT, ReportStore, _OUTCOME_LABELS, _parse_time,
+)
+from .runtime_log import append_runtime_log
 from .window import find_game_window
 
 
-REPORT_ROOT = LOG_DIR / "reports"
-HISTORY_PATH = REPORT_ROOT / "history.json"
-REPORT_DAYS = 7
 LOG_RETENTION_DAYS = 7
 SCREENSHOT_RETENTION_DAYS = 7
 SCREENSHOT_KEEP_MAX = 200
@@ -35,13 +35,17 @@ STUCK_SECONDS = 300.0
 MAX_FRAMES = 160
 MAX_LOG_LINES = 3000
 
-_HISTORY_LOCK = threading.RLock()
+_STORE_LOCK = threading.Lock()
+_HISTORY_CACHE = {}
 
-_OUTCOME_LABELS = {
-    "success": "成功",
-    "failed": "失败",
-    "stopped": "已停止",
-}
+
+def _store() -> ReportStore:
+    with _STORE_LOCK:
+        current = _HISTORY_CACHE.get("store")
+        if current is None or current.path != HISTORY_PATH or current.root != REPORT_ROOT:
+            current = _HISTORY_CACHE["store"] = ReportStore(REPORT_ROOT, HISTORY_PATH)
+        return current
+
 
 # Daily plans are the only ones that feed the daily completion report.  A
 # plan may carry extra NTE keys, so membership is checked instead of equality.
@@ -55,8 +59,8 @@ def daily_game_order() -> tuple[str, ...]:
 
 
 def default_capture_games() -> list[str]:
-    """并行/整组运行未指定 game_keys 时，报告按轨道顺序尝试抓图的客户端游戏。"""
-    return [module.key for module in REGISTRY.modules if module.plan_lane == "client"]
+    """没有指定目标时仅考虑可通过游戏进程取图的模块。"""
+    return [module.key for module in REGISTRY.modules if not module.owns_game_session]
 
 
 DAILY_TASK_KEYS = daily_task_keys()
@@ -112,102 +116,26 @@ def format_seconds(seconds: int) -> str:
     return f"{seconds} 秒"
 
 
-def _parse_time(value: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        return None
-
-
 def _safe_slug(label: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", str(label)).strip("-")
     return slug[:40] or "run"
 
 
-# 历史文件按 (mtime_ns, size) 缓存，UI 热路径反复查询时不重复全量解析。
-_HISTORY_CACHE: dict = {"key": None, "entries": []}
-
-
+# 保留原有调用接口，录制与历史页共用同一存储实例。
 def load_history() -> list[dict]:
-    with _HISTORY_LOCK:
-        try:
-            stat = HISTORY_PATH.stat()
-        except OSError:
-            _HISTORY_CACHE["key"] = None
-            _HISTORY_CACHE["entries"] = []
-            return []
-        key = (stat.st_mtime_ns, stat.st_size)
-        if _HISTORY_CACHE["key"] == key:
-            return list(_HISTORY_CACHE["entries"])
-        try:
-            raw = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        entries = raw.get("reports") if isinstance(raw, dict) else raw
-        if not isinstance(entries, list):
-            return []
-        cleaned = [entry for entry in entries if isinstance(entry, dict)]
-        _HISTORY_CACHE["key"] = key
-        _HISTORY_CACHE["entries"] = cleaned
-        return list(cleaned)
+    return _store().load()
 
 
 def save_history(entries: list[dict]) -> None:
-    with _HISTORY_LOCK:
-        REPORT_ROOT.mkdir(parents=True, exist_ok=True)
-        tmp = HISTORY_PATH.with_name(
-            f"history-{os.getpid()}-{threading.get_ident()}.tmp"
-        )
-        tmp.write_text(
-            json.dumps({"reports": entries}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        tmp.replace(HISTORY_PATH)
-        try:
-            stat = HISTORY_PATH.stat()
-            _HISTORY_CACHE["key"] = (stat.st_mtime_ns, stat.st_size)
-            _HISTORY_CACHE["entries"] = [entry for entry in entries if isinstance(entry, dict)]
-        except OSError:
-            _HISTORY_CACHE["key"] = None
-            _HISTORY_CACHE["entries"] = []
+    _store().save(entries)
+
+
+def check_history(*, repair=False):
+    return _store().check(repair=repair)
 
 
 def prune_reports(days: int = REPORT_DAYS) -> list[dict]:
-    cutoff = datetime.now() - timedelta(days=days)
-    entries = load_history()
-    kept: list[dict] = []
-    referenced: set[Path] = set()
-    for entry in entries:
-        started = _parse_time(entry.get("started_at", ""))
-        report_path = Path(str(entry.get("report_path") or ""))
-        if started is None or started < cutoff or not report_path.is_file():
-            continue
-        kept.append(entry)
-        referenced.add(report_path.resolve().parent)
-    if REPORT_ROOT.is_dir():
-        for folder in REPORT_ROOT.iterdir():
-            if not folder.is_dir():
-                continue
-            if folder.resolve() in referenced:
-                continue
-            try:
-                if datetime.fromtimestamp(folder.stat().st_mtime) >= cutoff:
-                    continue
-            except OSError:
-                continue
-            try:
-                shutil.rmtree(folder, ignore_errors=True)
-            except OSError:
-                pass
-        for daily in REPORT_ROOT.glob("daily-*.html"):
-            try:
-                if datetime.fromtimestamp(daily.stat().st_mtime) < cutoff:
-                    daily.unlink()
-            except OSError:
-                continue
-    if kept != entries:
-        save_history(kept)
-    return kept
+    return _store().prune(days, snapshot=load_history())
 
 
 def prune_logs(
@@ -607,7 +535,8 @@ class RunReportRecorder:
             self.started.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
         )
         folder = f"{self.report_id}-{_safe_slug(self.label)}"
-        self.folder = REPORT_ROOT / folder
+        self.store = _store()
+        self.folder = self.store.root / folder
         self.frames_dir = self.folder / "frames"
         self.log_path = self.folder / "run.log"
         self.report_path = self.folder / "report.html"
@@ -642,6 +571,7 @@ class RunReportRecorder:
         self._document: dict | None = None
         self.location = None
         self._local_capture = True
+        self.cleanup_error = ""
         self.outcome = "stopped"
         self.error = ""
 
@@ -708,12 +638,14 @@ class RunReportRecorder:
     # ------------------------------------------------------------------ lifecycle
     def start(self, *, capture=True) -> None:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
+        self.store.begin(self)
         try:
             self.log_path.write_text("", encoding="utf-8")
         except OSError:
             pass
-        self._local_capture = bool(capture)
-        if not capture and not (self.location and self.location.remote):
+        remote = bool(self.location and self.location.remote)
+        self._local_capture = bool(capture) and not remote
+        if not self._local_capture and not remote:
             return
         self._thread = threading.Thread(
             target=self._loop,
@@ -722,7 +654,29 @@ class RunReportRecorder:
         )
         self._thread.start()
 
+    def capture_before_close(self):
+        if not set(self.task_keys) & daily_task_keys():
+            return
+        try:
+            self._stop.set()
+            if self._thread is not None:
+                self._thread.join(timeout=4)
+                if self._thread.is_alive():
+                    return
+            self._capture_final()
+        except Exception as exc:
+            append_runtime_log(f"报告 {self.report_id} 结束帧不可用：{type(exc).__name__}")
+
+    def note_cleanup_error(self, message):
+        self.cleanup_error = str(message)
+        self.add_issue("退出未确认", self.cleanup_error)
+
     def finish(self, outcome: str, error: str = "") -> Path | None:
+        from .results import resolve_completion
+
+        if self.kind == "run":
+            final = resolve_completion(outcome, self.results, error=error)
+            outcome, error = final.outcome, final.error
         with self._lock:
             if self._finished:
                 return self.report_path if self.report_path.is_file() else None
@@ -749,10 +703,15 @@ class RunReportRecorder:
         try:
             self._write_report()
             self._append_history()
-            prune_reports()
-        except OSError:
-            return None
-        return self.report_path
+        except (OSError, TypeError, ValueError) as exc:
+            append_runtime_log(f"报告 {self.report_id} 保存失败：{type(exc).__name__}")
+        finally:
+            self.store.end(self)
+        try:
+            self.store.prune()
+        except OSError as exc:
+            append_runtime_log(f"报告清理失败：{type(exc).__name__}")
+        return self.report_path if self.report_path.is_file() else None
 
     # ---------------------------------------------------------------------- input
     def log(self, message: str) -> None:
@@ -982,7 +941,7 @@ class RunReportRecorder:
                 "name": name,
                 "at": at,
                 "game": game,
-                "label": "领取完成",
+                "label": "领取完成" if fresh else "最后可用画面",
                 "fresh": bool(fresh),
             }
             return self._final
@@ -1023,6 +982,12 @@ class RunReportRecorder:
         )
         doc = self._build_document(ended, duration, outcome_label)
         self._document = doc
+        try:
+            tmp = self.json_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(self.json_path)
+        except (OSError, TypeError, ValueError) as exc:
+            append_runtime_log(f"报告 {self.report_id} JSON 保存失败：{type(exc).__name__}")
         issues_html = ""
         if self._issues:
             blocks = []
@@ -1272,13 +1237,9 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
 <section><h2>日志末尾</h2>{log_html}</section>
 </main></body></html>
 """
-        self.report_path.write_text(document, encoding="utf-8")
-        try:
-            self.json_path.write_text(
-                json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
-        except OSError:
-            pass
+        tmp = self.report_path.with_suffix(".html.tmp")
+        tmp.write_text(document, encoding="utf-8")
+        tmp.replace(self.report_path)
 
     # ------------------------------------------------------------ 精细报告结构
     def _build_timeline(self, results: list[dict], evidence_events: list[dict]) -> list[dict]:
@@ -1383,6 +1344,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
             "outcome": self.outcome,
             "outcome_label": outcome_label,
             "error": self.error,
+            "cleanup_error": self.cleanup_error,
             "started_at": self.started.strftime("%Y-%m-%d %H:%M:%S"),
             "ended_at": ended.strftime("%Y-%m-%d %H:%M:%S"),
             "duration_seconds": duration,
@@ -1425,46 +1387,42 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
         }
 
     def _append_history(self) -> None:
-        with _HISTORY_LOCK:
-            entries = [
-                entry for entry in load_history() if entry.get("id") != self.report_id
-            ]
-            entries.append(
-                {
-                    "id": self.report_id,
-                    "label": self.label,
-                    "task_keys": list(self.task_keys),
-                    "task_results": list(self.results),
-                    "game_keys": list(self.game_keys),
-                    "started_at": _now_text(self.started),
-                    "ended_at": _now_text(),
-                    "outcome": self.outcome,
-                    "issues": list(self._issues),
-                    "frame_count": len(self._frames),
-                    "final_frame": (
-                        f"frames/{self._final['name']}" if self._final else ""
-                    ),
-                    "final_at": self._final["at"] if self._final else "",
-                    "final_game": self._final["game"] if self._final else "",
-                    "report_path": str(self.report_path),
-                    "report_json": str(self.json_path),
-                    "log_path": str(self.log_path),
-                    "kind": self.kind,
-                    "duration_seconds": max(0, int((datetime.now() - self.started).total_seconds())),
-                    "failure": (self._document or {}).get("failure"),
-                    "timeline_count": len((self._document or {}).get("timeline") or []),
-                    "evidence": [
-                        {
-                            "id": item.get("id", ""),
-                            "kind": item.get("kind", ""),
-                            "message": item.get("message", ""),
-                            "at": item.get("at", ""),
-                            "clip": item.get("clip", ""),
-                            "frames": item.get("frames", {}),
-                        }
-                        for item in (self._evidence_summary.get("events") or [])
-                    ],
-                }
-            )
-            entries.sort(key=lambda item: str(item.get("started_at", "")))
-            save_history(entries)
+        self.store.append(
+            {
+                "id": self.report_id,
+                "label": self.label,
+                "task_keys": list(self.task_keys),
+                "task_results": list(self.results),
+                "game_keys": list(self.game_keys),
+                "started_at": _now_text(self.started),
+                "ended_at": _now_text(),
+                "outcome": self.outcome,
+                "cleanup_error": self.cleanup_error,
+                "run_location": (self._document or {}).get("run_location"),
+                "issues": list(self._issues),
+                "frame_count": len(self._frames),
+                "final_frame": (
+                    f"frames/{self._final['name']}" if self._final else ""
+                ),
+                "final_at": self._final["at"] if self._final else "",
+                "final_game": self._final["game"] if self._final else "",
+                "report_path": str(self.report_path),
+                "report_json": str(self.json_path),
+                "log_path": str(self.log_path),
+                "kind": self.kind,
+                "duration_seconds": max(0, int((datetime.now() - self.started).total_seconds())),
+                "failure": (self._document or {}).get("failure"),
+                "timeline_count": len((self._document or {}).get("timeline") or []),
+                "evidence": [
+                    {
+                        "id": item.get("id", ""),
+                        "kind": item.get("kind", ""),
+                        "message": item.get("message", ""),
+                        "at": item.get("at", ""),
+                        "clip": item.get("clip", ""),
+                        "frames": item.get("frames", {}),
+                    }
+                    for item in (self._evidence_summary.get("events") or [])
+                ],
+            }
+        )

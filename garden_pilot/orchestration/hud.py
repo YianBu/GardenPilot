@@ -34,6 +34,52 @@ def queued_rows(schedule_queue) -> list[HudRow]:
     return rows
 
 
+def child_session_row(
+    snapshot: dict | None, *, running: bool = False, remote_run: bool = False
+) -> dict | None:
+    """HUD 子会话监控开关行：连接/运行子会话或监控窗口已打开时出现。
+
+    返回 ``None`` 表示本次运行的悬浮窗不显示这一行；否则给出状态文字、语气
+    （``running`` / ``error`` / ``muted`` / ``idle``）、开关是否打开与是否可点。
+    """
+    snap = dict(snapshot or {})
+    session_id = snap.get("session")
+    connecting = bool(snap.get("connecting"))
+    preview_visible = bool(snap.get("preview_visible"))
+    active_remote = bool(remote_run and running)
+    if session_id is None:
+        if not (active_remote or connecting):
+            return None
+        error = str(snap.get("error") or "")
+        if error and active_remote:
+            return {
+                "status": "子会话连接失败",
+                "tone": "error",
+                "checked": preview_visible,
+                "enabled": False,
+                "tooltip": error,
+            }
+        return {
+            "status": "正在连接子会话…",
+            "tone": "muted",
+            "checked": preview_visible,
+            "enabled": False,
+            "tooltip": "自动任务正在连接 Windows 子会话。",
+        }
+    busy = bool(snap.get("busy")) or active_remote
+    if preview_visible:
+        tooltip = "关闭独立的子会话监控窗口（只隐藏窗口，任务继续运行）。"
+    else:
+        tooltip = "打开独立的子会话监控窗口，实时查看子会话里的游戏画面。"
+    return {
+        "status": f"子会话 #{session_id} · " + ("运行中" if busy else "已连接"),
+        "tone": "running" if busy else "idle",
+        "checked": preview_visible,
+        "enabled": True,
+        "tooltip": tooltip,
+    }
+
+
 def parallel_snapshot(
     run,
     *,
@@ -173,7 +219,9 @@ def final_snapshot(
     status = str(last_status or "")
     snapshot_failed = bool(snapshot.get("failed"))
     lanes_failed = any(getattr(row, "state", "") == "failed" for row in rows)
-    if stop_requested or "停止" in status:
+    if "超时" in status:
+        caption, detail = "failed", "计划超时"
+    elif stop_requested or "停止" in status:
         caption, detail = "stopped", "已停止"
     elif snapshot_failed or lanes_failed or "失败" in status:
         caption, detail = "failed", hud_short(

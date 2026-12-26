@@ -844,6 +844,30 @@ def check_gui_pages() -> None:
         ("二重螺旋-迷津", "pending"),
     ]
 
+    # 悬浮窗子会话监控开关行：未连接不显示；连接中提示；已连接/运行中可开关监控窗口。
+    from garden_pilot.orchestration.hud import child_session_row
+
+    assert child_session_row(None) is None
+    assert child_session_row({"session": None}, running=False, remote_run=False) is None
+    connecting = child_session_row({"session": None}, running=True, remote_run=True)
+    assert connecting["status"] == "正在连接子会话…" and not connecting["enabled"]
+    failed = child_session_row(
+        {"session": None, "error": "连接子会话超时"}, running=True, remote_run=True
+    )
+    assert failed["status"] == "子会话连接失败" and failed["tone"] == "error"
+    idle = child_session_row({"session": 12, "busy": False, "preview_visible": False})
+    assert idle["status"] == "子会话 #12 · 已连接" and idle["enabled"]
+    assert idle["checked"] is False and idle["tone"] == "idle"
+    active = child_session_row({"session": 12, "busy": True, "preview_visible": True})
+    assert active["status"] == "子会话 #12 · 运行中" and active["tone"] == "running"
+    assert active["checked"] is True and active["enabled"]
+    remote = child_session_row(
+        {"session": 12, "busy": False, "preview_visible": False},
+        running=True,
+        remote_run=True,
+    )
+    assert remote["status"] == "子会话 #12 · 运行中"
+
     from types import SimpleNamespace
 
     class _HudStub:
@@ -1063,14 +1087,17 @@ def check_gui_pages() -> None:
         assert reports_page.tree.columnCount() == 6
         dialog = ScheduleDialog()
         assert dialog.values()["tasks"] == ["daily"]
+        assert dialog.values()["logoff_child_session"] is False
         assert "repeat" not in dialog.values() and "days" not in dialog.values()
         plan = Plan.from_dict(
             {
                 "name": "界面检查",
                 "time_text": "09:00",
                 "task_keys": ["daily", "dna_daily"],
+                "logoff_child_session": True,
             }
         )
+        assert plan.logoff_child_session is True
         card = ScheduleCard(plan)
         assert card.row is plan
         chip = ModuleChip(0, "daily", "每日")
@@ -1454,9 +1481,9 @@ def check_orchestration() -> None:
     free_host = _SeqHost(ok=True)
     assert AutoSequence(free_host).try_auto_lock() is True
     assert free_host._auto_lock.released == 0
-    idle = SimpleNamespace(_auto_sequence_active=False, _auto_advance_pending=True)
-    AutoSequence(idle).advance_when_idle()
-    assert idle._auto_advance_pending is False
+    idle = AutoSequence(SimpleNamespace(_auto_sequence_active=False))
+    idle.advance_when_idle()
+    assert idle.run is None
 
     # 序列启动：按计划编译结果写入窗口状态，再进入第一步调度。
     class _BeginHost:
@@ -1467,9 +1494,6 @@ def check_orchestration() -> None:
             self._active_auto_game = "x"
             self._active_auto_step = ("worker", ["y"])
             self._last_schedule_status = "z"
-            self._auto_advance_pending = True
-            self._auto_advance_attempts = 3
-            self._auto_advance_logged = True
             self._auto_run_failed = True
             self._auto_summaries = [{"stale": 1}]
             self._auto_started_at = ""
@@ -1489,7 +1513,10 @@ def check_orchestration() -> None:
             self.next_calls += 1
 
     begin_host = _BeginHost()
-    AutoSequence(begin_host).begin_sequence(["daily", "dna_daily"], exit_after=False)
+    controller = AutoSequence(begin_host)
+    controller.begin_sequence(["daily", "dna_daily"], exit_after=False)
+    assert controller.run.pending is begin_host._auto_plans
+    assert controller.run.keys == ("daily", "dna_daily")
     assert begin_host.auto_keys == ["daily", "dna_daily"]
     assert begin_host.auto_exit is False and begin_host.auto_mode is True
     assert begin_host._auto_sequence_active is True
@@ -2778,8 +2805,8 @@ def check_lane_executor_flow() -> None:
         def _release_auto_lock(self):
             self.events.append("release_lock")
 
-        def _mark_plan_done(self, keys):
-            self.events.append("mark_done")
+        def _mark_plan_done(self, keys, *, stopped=False):
+            self.events.append("mark_stopped" if stopped else "mark_done")
 
         def _notify_run_finished(self, summary, is_auto=False):
             self.events.append(("notify", summary.get("outcome")))
@@ -2970,6 +2997,7 @@ def check_lane_executor_flow() -> None:
         clock.flush()
         assert win5._parallel_run is None
         assert ("notify", "stopped") in win5.events, win5.events
+        assert "mark_stopped" in win5.events and "mark_done" not in win5.events, win5.events
     finally:
         lanes_mod.QTimer = old[0]
         lanes_mod.find_game_window = old[1]

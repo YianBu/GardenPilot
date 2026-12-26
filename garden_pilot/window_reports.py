@@ -128,7 +128,11 @@ class ReportsWindowMixin:
             if on_done is not None:
                 on_done(None)
             return
+        limits = getattr(self, "_plan_limits", None)
+        if limits is not None and limits.timed_out:
+            outcome, error = "failed", self._auto_error or "计划超时"
         summary = orch_summary.recorder_summary(recorder, outcome, error)
+        outcome, error = summary["outcome"], summary["error"]
         reset_hour = int(getattr(self.app_settings, "daily_reset_hour", 5))
         is_daily = outcome == "success" and bool(
             set(str(key) for key in recorder.task_keys) & DAILY_TASK_KEYS
@@ -138,7 +142,9 @@ class ReportsWindowMixin:
             path = ""
             try:
                 path = str(recorder.finish(outcome, error) or "")
-            except Exception:
+            except Exception as exc:
+                from .runtime_log import append_runtime_log
+                append_runtime_log(f"报告收尾失败：{type(exc).__name__}")
                 path = ""
             daily_path = ""
             if is_daily:
@@ -160,12 +166,16 @@ class ReportsWindowMixin:
             if daily_path:
                 summary["daily_report_path"] = daily_path
             self._last_run_summary = summary
-            if hasattr(self, "progress_panel"):
-                self._refresh_harvest()
-            self._schedule_reports_refresh()
-            self._refresh_task_statuses()
-            if on_done is not None:
-                on_done(summary)
+            try:
+                if hasattr(self, "progress_panel"):
+                    self._refresh_harvest()
+                self._schedule_reports_refresh()
+                self._refresh_task_statuses()
+            except Exception as exc:
+                self.append_log(f"刷新报告界面失败：{exc}")
+            finally:
+                if on_done is not None:
+                    on_done(summary)
 
         def handle_error(message: str) -> None:
             self.append_log(f"保存运行报告失败：{message}")
@@ -173,10 +183,11 @@ class ReportsWindowMixin:
 
         if blocking:
             try:
-                complete(work(None))
+                value = work(None)
             except Exception as exc:  # noqa: BLE001 - shutdown must continue
                 self.append_log(f"保存运行报告失败：{exc}")
-                complete(("", ""))
+                value = ("", "")
+            complete(value)
             return
         BackgroundTask(self).start(work, on_result=complete, on_error=handle_error)
 
@@ -190,10 +201,16 @@ class ReportsWindowMixin:
         recorder = self.report_recorder
         self.report_recorder = None
         self._run_failed = False
+        batch = self._auto_summaries if self._auto_sequence_active else None
 
         def complete(summary) -> None:
+            # 写盘期间旧计划可能已停止，不能把结果或推进回调交给下一轮。
+            if self._auto_sequence_active and self._auto_summaries is not batch:
+                return
             if summary is not None:
                 if self._auto_sequence_active and self._parallel_run is None:
+                    if summary["outcome"] == "failed":
+                        self._auto_run_failed = True
                     self._auto_summaries.append(summary)
                 elif self._parallel_run is None:
                     self._notify_run_finished(summary, is_auto=False)

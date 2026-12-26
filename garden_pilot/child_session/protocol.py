@@ -34,6 +34,7 @@ except ImportError:  # pragma: no cover - non-Windows
     _winapi = None  # type: ignore[assignment]
 
 PROTOCOL_VERSION = 1
+AGENT_VERSION = 2  # 长命令按 job_id 隔离，并校验 Windows 会话与进程。
 HOST = "127.0.0.1"
 PIPE_PREFIX = "GardenPilot-child-runner-"
 PIPE_BUFFER = 65536

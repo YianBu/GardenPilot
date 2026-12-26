@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from ..games import get_game
-from ..results import UNRESOLVED
+from ..results import UNRESOLVED, resolve_completion
 from ..tasks import get_spec, notification_task_label, schedule_plan_name
 
 
@@ -72,11 +72,17 @@ def task_result_rows(items):
 
 
 def resolve_run_outcome(outcome: str | None, summaries: list[dict], failed: bool) -> str:
-    if outcome is not None:
+    if outcome == "stopped":
         return outcome
-    if failed or any(item.get("outcome") == "failed" for item in summaries):
+    if failed or outcome == "failed":
         return "failed"
-    if any(item.get("outcome") == "stopped" for item in summaries):
+    states = [
+        resolve_completion(item.get("outcome", "success"), item.get("task_results")).outcome
+        for item in summaries
+    ]
+    if "failed" in states:
+        return "failed"
+    if "stopped" in states:
         return "stopped"
     return "success"
 
@@ -126,6 +132,7 @@ def build_run_summary(
         "label": label,
         "outcome": outcome,
         "issues": sum(int(item.get("issues") or 0) for item in summaries),
+        "cleanup_errors": [item["cleanup_error"] for item in summaries if item.get("cleanup_error")],
         "seconds": seconds,
         "tasks": tasks,
         "task_results": list(task_results or []),
@@ -144,7 +151,13 @@ def recorder_summary(recorder, outcome: str, error: str = "") -> dict:
         issue_items = list(recorder.issues_snapshot())
     except Exception:
         issue_items = []
+    rows = list(getattr(recorder, "results", ()))
+    final = resolve_completion(outcome, rows, error=error)
+    outcome, error = final.outcome, final.error
+    cleanup_error = getattr(recorder, "cleanup_error", "")
     summary = {
+        "cleanup_error": cleanup_error,
+        "cleanup_errors": [cleanup_error] if cleanup_error else [],
         "label": recorder.label,
         "outcome": outcome,
         "issues": recorder.issue_count,
@@ -169,9 +182,8 @@ def recorder_summary(recorder, outcome: str, error: str = "") -> dict:
     summary["module"] = module_label
     if outcome == "failed":
         summary["flow"] = notification_failure_flows(summary["error"], module_label)
-    rows = list(getattr(recorder, "results", ()))
     if rows:
-        failed_steps = [row["name"] for row in rows if row["outcome"] in UNRESOLVED]
+        failed_steps = [str(row.get("name") or row.get("key") or "任务") for row in rows if row.get("outcome") in UNRESOLVED]
         if failed_steps:
             summary["flow"] = "、".join(failed_steps)
         summary["task_results"] = rows
@@ -199,7 +211,10 @@ def aggregate_auto_summary(
     outcome: str | None = None,
 ) -> dict:
     """Merge per-step summaries of a single-lane auto plan sequence."""
-    items = list(summaries)
+    items = []
+    for summary in summaries:
+        final = resolve_completion(summary.get("outcome", "success"), summary.get("task_results"))
+        items.append(dict(summary, outcome=final.outcome, error=summary.get("error") or final.error))
     label = background_plan_name or schedule_plan_name(auto_keys) or "计划任务"
     final_outcome = resolve_run_outcome(outcome, items, auto_run_failed)
     tasks: list[str] = []

@@ -531,7 +531,9 @@ def run_engine(
         fatal = getattr(monitored, "_fatal_error", None) if monitored is not None else None
         if mode == "daily" and not stop_event.is_set() and fatal is None:
             rows = getattr(monitored, "step_results", ())
-            if not rows or any(row["outcome"] in ("failed", "uncertain") for row in rows):
+            from ..results import resolve_completion
+
+            if not rows or resolve_completion("success", rows).outcome != "success":
                 on_log("每日任务：存在未核验的步骤")
                 return False
         if fatal is not None and not stop_event.is_set():
@@ -542,9 +544,15 @@ def run_engine(
             try:
                 from ..session import close_game_session
 
-                close_game_session("wuthering", on_log)
-            except Exception as exc:  # noqa: BLE001 - reported to the task log
+                closed = close_game_session("wuthering", on_log)
+            except Exception as exc:
+                closed = False
                 on_log(f"每日任务：关闭游戏和启动器时出错：{exc}")
+            if not closed:
+                warning = "鸣潮任务已完成，未确认游戏和启动器退出"
+                on_log(warning)
+                if results:
+                    results[-1]["cleanup_error"] = warning
         return True
     except Exception as exc:  # noqa: BLE001 - reported to the UI
         on_log("引擎错误：" + _engine_error_text(exc))

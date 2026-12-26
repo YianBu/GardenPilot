@@ -152,6 +152,9 @@ class RunnerClient:
             self._closed = True
             pending = list(self._pending.items())
             self._pending.clear()
+            handler = self._handler
+        if handler is not None:
+            handler({"event": "disconnected", "error": "子会话运行器连接已关闭"}, b"")
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -228,7 +231,7 @@ class RunnerClient:
         except OSError as exc:
             raise AgentError(f"发送子会话命令失败：{exc}") from exc
 
-    def call(self, cmd: str, timeout: float = CALL_TIMEOUT, **params) -> dict:
+    def call(self, cmd: str, timeout: float = CALL_TIMEOUT, *, cancelled=None, **params) -> dict:
         if not self.connected:
             self.connect()
         with self._lock:
@@ -242,16 +245,25 @@ class RunnerClient:
         message = dict(params, cmd=cmd, id=request_id)
         try:
             with self._send_lock:
+                if cancelled is not None and cancelled():
+                    with self._lock:
+                        self._pending.pop(request_id, None)
+                    return command_failure(stopped=True)
                 protocol.send_message(sock, message)
         except OSError as exc:
             with self._lock:
                 self._pending.pop(request_id, None)
             self.close()
             raise AgentError(f"发送子会话命令失败：{exc}") from exc
-        if not entry["event"].wait(timeout):
-            with self._lock:
-                self._pending.pop(request_id, None)
-            raise AgentError(f"子会话命令 {cmd} 超时")
+        deadline = time.monotonic() + timeout
+        while not entry["event"].wait(max(0, min(0.1, deadline - time.monotonic()))):
+            stopped = cancelled is not None and cancelled()
+            if stopped or time.monotonic() >= deadline:
+                with self._lock:
+                    self._pending.pop(request_id, None)
+                if stopped:
+                    raise AgentError(f"等待子会话命令 {cmd} 确认时已取消")
+                raise AgentError(f"子会话命令 {cmd} 超时")
         result = entry["result"] or {"ok": False, "error": "子会话运行器没有应答"}
         if result.get("error") and result.get("ok") is None:
             raise AgentError(str(result["error"]))
@@ -293,6 +305,7 @@ class RunnerClient:
         stop_timeout: float = 10.0,
         on_frame=None,
         location=None,
+        on_active=None,
     ) -> dict:
         """执行一个长步骤并等待 ``finished`` 事件，返回运行器给的结束数据。"""
         cancelled = stop_requested or (lambda: False)
@@ -305,13 +318,14 @@ class RunnerClient:
                 return command_failure("子会话命令排队超时")
             if self._command_lock.acquire(timeout=min(0.1, left)):
                 break
+        active = False
         try:
             if cancelled():
                 return command_failure(stopped=True)
             if not self.connected:
                 self.connect()
             info = self.info
-            if info.get("version", 2) != 2:
+            if info.get("version") != protocol.AGENT_VERSION:
                 return command_failure("子会话运行器版本不匹配，请重启运行器")
             if location is not None:
                 location.bind(info)
@@ -358,10 +372,17 @@ class RunnerClient:
                     return command_failure(stopped=True)
                 args = dict(params or {}, job_id=job_id, expected_session=info.get("session"),
                             expected_pid=info.get("pid"))
-                reply = self.call(cmd, timeout=ack_timeout, **args)
+                if on_active is not None:
+                    active = True
+                    on_active(cmd)
+                reply = self.call(cmd, timeout=ack_timeout, cancelled=cancelled, **args)
+                if reply.get("stopped") and not reply.get("ok"):
+                    return command_failure(stopped=True)
                 if not reply.get("ok"):
+                    if state["error"]:
+                        self._uncertain = True
                     error = str(reply.get("error") or f"子会话命令 {cmd} 被拒绝")
-                    return {"ok": False, "error": error, "stopped": False, "results": [], "failures": []}
+                    return command_failure(error)
                 if reply.get("finished"):
                     return dict(reply)
                 limit = COMMAND_TIMEOUTS.get(cmd, 6 * 3600) if execution_timeout is None else execution_timeout
@@ -386,7 +407,7 @@ class RunnerClient:
             except AgentError as exc:
                 self._uncertain = True
                 self.fire("stop", job_id=job_id)
-                return command_failure(str(exc))
+                return command_failure(str(exc), stopped=cancelled())
             finally:
                 with self._lock:
                     if self._handler is handler:
@@ -395,7 +416,11 @@ class RunnerClient:
         except (AgentError, ValueError) as exc:
             return command_failure(str(exc))
         finally:
-            self._command_lock.release()
+            try:
+                if active:
+                    on_active("")
+            finally:
+                self._command_lock.release()
 
     def wait_reachable(self, timeout: float = 30.0, interval: float = 0.4) -> bool:
         deadline = time.monotonic() + max(0.0, timeout)

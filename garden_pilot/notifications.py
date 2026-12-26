@@ -448,6 +448,9 @@ def build_payload(summary: dict) -> tuple[str, str]:
         title = title[:97] + "..."
 
     lines = ["**各游戏完成情况**", *status_lines]
+    cleanup = list(dict.fromkeys(summary.get("cleanup_errors") or []))
+    if cleanup:
+        lines += ["", "**退出未确认**", *[f"- {message}" for message in cleanup]]
     if error_lines:
         lines += ["", "**出错位置**", *error_lines]
     return title, "\n".join(lines)

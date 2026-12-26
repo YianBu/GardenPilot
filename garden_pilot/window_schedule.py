@@ -723,6 +723,8 @@ class ScheduleWindowMixin:
         index = keys.index(target_key)
         if not before:
             index += 1
+        if not before and runs_last(target_key) and not runs_last(dragged_key):
+            index -= 1
         keys.insert(index, dragged_key)
         requested = list(keys)
         keys = normalize_plan_keys(keys)
@@ -796,6 +798,7 @@ class ScheduleWindowMixin:
             enabled=True,
             timeout_hours=int(values["timeout_hours"]),
             exit_after=bool(values["exit_after"]),
+            logoff_child_session=bool(values["logoff_child_session"]),
             wait_previous=bool(values["wait_previous"]),
         )
         upsert_plan(plan)
@@ -830,6 +833,7 @@ class ScheduleWindowMixin:
         ]
         plan.timeout_hours = int(values["timeout_hours"])
         plan.exit_after = bool(values["exit_after"])
+        plan.logoff_child_session = bool(values["logoff_child_session"])
         plan.wait_previous = bool(values["wait_previous"])
         if plan.windows_task_name:
             task_name = plan.windows_task_name

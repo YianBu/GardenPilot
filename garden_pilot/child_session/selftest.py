@@ -234,7 +234,7 @@ def _check_runner(tmp: Path) -> None:
                 on_log=logs.append,
                 on_failed=failed.append,
             )
-            assert payload.get("ok") is True, payload
+            assert payload.get("ok") is False and payload.get("error"), payload
             assert failed and "__missing_child_session_task__" in failed[0], (failed, logs)
             rows = payload.get("results") or []
             assert len(rows) == 1 and rows[0].get("outcome") == "unstarted", rows

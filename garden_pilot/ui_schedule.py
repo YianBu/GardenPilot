@@ -218,16 +218,17 @@ class ScheduleDialog(QDialog):
         self.select_all.clicked.connect(self._toggle_all)
         heading.addWidget(self.select_all)
         body.addLayout(heading)
-        self._module_labels = {key: title for key, title, _ in SCHEDULE_MODULES}
+        choices = sorted(SCHEDULE_MODULES, key=lambda row: runs_last(row[0]))
+        self._module_labels = {key: title for key, title, _ in choices}
         self.game_buttons = _choices(body, [
-            (key, title.removesuffix("每日"), tip) for key, title, tip in SCHEDULE_MODULES
+            (key, title.removesuffix("每日"), tip) for key, title, tip in choices
         ])
         for key, button in self.game_buttons.items():
             button.clicked.connect(lambda on, k=key: self._toggle_module(k, on))
 
         order = QHBoxLayout()
         order.addWidget(_label("执行顺序", "planTitle"))
-        order.addWidget(_label("同一行从左到右执行，可拖动排序", "scheduleMeta"))
+        order.addWidget(_label("从左到右依次执行，可拖动排序", "scheduleMeta"))
         order.addStretch()
         self.move_buttons = []
         for delta, text in ((-1, "左移"), (1, "右移")):
@@ -253,10 +254,17 @@ class ScheduleDialog(QDialog):
         self.exit_check = QCheckBox("完成后自动退出")
         self.exit_check.setChecked(True)
         self.exit_check.setToolTip("计划结束后退出 GardenPilot。手动停止、超时或仍有排队计划时不退出。")
+        self.logoff_check = QCheckBox("完成后注销子会话")
+        self.logoff_check.setToolTip(
+            "计划结束后关闭并注销 Windows 子会话（其中的游戏随之关闭），"
+            "GardenPilot 继续在托盘运行。手动停止、超时或仍有排队计划时不注销。"
+        )
         self.timeout_spin.setToolTip("从计划实际启动时计时，整个计划共用时限。超时后请求停止本计划，保留排队任务。")
         self.wait_check = QCheckBox("有任务运行时排队等待")
         self.wait_check.setToolTip("不勾选时，若到点仍有任务运行，本次计划将跳过。")
         options.addWidget(self.exit_check)
+        options.addSpacing(20)
+        options.addWidget(self.logoff_check)
         options.addSpacing(20)
         options.addWidget(self.wait_check)
         options.addStretch()
@@ -270,6 +278,7 @@ class ScheduleDialog(QDialog):
                 self._add_module(key)
             self.timeout_spin.setValue(int(plan.timeout_hours))
             self.exit_check.setChecked(bool(plan.exit_after))
+            self.logoff_check.setChecked(bool(plan.logoff_child_session))
             self.wait_check.setChecked(bool(plan.wait_previous))
         elif self.game_buttons:
             self._add_module(next(iter(self.game_buttons)))
@@ -447,6 +456,7 @@ class ScheduleDialog(QDialog):
             "tasks": tasks,
             "timeout_hours": self.timeout_spin.value(),
             "exit_after": self.exit_check.isChecked(),
+            "logoff_child_session": self.logoff_check.isChecked(),
             "wait_previous": self.wait_check.isChecked(),
         }
 
@@ -620,6 +630,7 @@ class ModuleChip(QFrame):
         parent=None,
         *,
         large: bool = False,
+        stacked: bool = False,
     ) -> None:
         super().__init__(parent)
         self.key = key
@@ -630,7 +641,7 @@ class ModuleChip(QFrame):
         self._state_detail = ""
         self._progress_phase = 0.0
         self.setObjectName("moduleCard")
-        self.setFixedHeight(44 if self.large else 27)
+        self.setFixedHeight(66 if stacked else (44 if self.large else 27))
         self.setCursor(Qt.OpenHandCursor)
         self.setAcceptDrops(True)
         self.setProperty("dragOver", False)
@@ -639,7 +650,15 @@ class ModuleChip(QFrame):
         self.setProperty("taskState", self._state)
         self._press_pos = None
         self._dragging = False
-        layout = QHBoxLayout(self)
+        if stacked:
+            stack = QVBoxLayout(self)
+            stack.setContentsMargins(4, 6, 4, 6)
+            stack.setSpacing(2)
+            layout = QHBoxLayout()
+            stack.addLayout(layout)
+            layout.addStretch()
+        else:
+            layout = QHBoxLayout(self)
         self.state_label = None
         self._left_stack = None
         self._grip = None
@@ -678,14 +697,21 @@ class ModuleChip(QFrame):
             name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
             name.setMinimumWidth(0)
         self.name_label = name
-        layout.addWidget(name)
+        if stacked:
+            stack.insertWidget(0, name)
+        else:
+            layout.addWidget(name)
         if self.large:
             self.task_switch = _TaskSwitch(self.task_enabled)
+            if stacked:
+                layout.addSpacing(8)
             layout.addWidget(self.task_switch)
+            if stacked:
+                layout.addStretch()
         self._tooltip_base = (
             (description + "\n" if description else "")
             + ("当前已停用；点击启用；" if not self.task_enabled else "点击启用或停用；")
-            + "拖动可调整执行顺序"
+            + ("固定在计划末尾" if runs_last(key) else "拖动可调整执行顺序")
         )
         self._refresh_tooltip()
         self._progress_timer = None
@@ -964,6 +990,7 @@ class ScheduleCard(QFrame):
             plan_id=self.row.id,
             enabled=key not in self.row.disabled_task_keys,
             large=self.large,
+            stacked=self.large and len(self.row.task_keys) >= 5,
         )
         chip.reorder_requested.connect(
             lambda dragged, target, before: self.module_reorder_requested.emit(
@@ -1121,23 +1148,22 @@ class ScheduleCard(QFrame):
 
     def _add_large_sequence(self, body: QVBoxLayout, keys: list[str]) -> None:
         body.addWidget(_label("执行顺序", "scheduleGroupTitle"))
-        counter = 0
+        columns = 5 if len(keys) >= 5 else 4
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(0)
         grid.setVerticalSpacing(8)
-        for slot in range(4):
+        for slot in range(columns):
             grid.setColumnStretch(slot * 2, 1)
-        for slot in range(3):
+        for slot in range(columns - 1):
             grid.setColumnMinimumWidth(slot * 2 + 1, 18)
         for index, key in enumerate(keys):
-            row_index, slot = divmod(index, 4)
+            row_index, slot = divmod(index, columns)
             card_column = slot * 2
-            chip = self._make_chip(counter, key)
+            chip = self._make_chip(index, key)
             chip.setMinimumWidth(0)
             grid.addWidget(chip, row_index, card_column)
-            counter += 1
-            if slot < 3 and index + 1 < len(keys):
+            if slot + 1 < columns and index + 1 < len(keys):
                 arrow = ModuleLink()
                 arrow.setAlignment(Qt.AlignCenter)
                 grid.addWidget(arrow, row_index, card_column + 1)

@@ -1,4 +1,6 @@
 import inspect
+import tempfile
+from pathlib import Path
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
@@ -42,6 +44,8 @@ class FakeWindow:
 
 class ScheduleTests(unittest.TestCase):
     def setUp(self):
+        log_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(garden_app, "LOG_DIR", log_dir))
         self.win = FakeWindow()
         self.plans = []
         self.one_offs = []
@@ -304,3 +308,51 @@ class ScheduleTests(unittest.TestCase):
             self.win._start_background_plan.call_args.kwargs["marker"], "oneoff-a"
         )
         self.assertEqual(self.win._schedule_queue, [])
+
+    def test_manual_stop_suppresses_retry_without_success(self):
+        del self.win._plan_done_today, self.win._mark_plan_done
+        self.win._background_marker = "a"
+        self.win._mark_plan_done(["daily"], stopped=True)
+        for key in ("a", ["daily"]):
+            self.assertFalse(self.win._plan_done_today(key))
+            self.assertTrue(self.win._plan_marker_path(key).with_suffix(".stopped").is_file())
+        self.assertTrue(self.win._skip_marked_plan(Plan("a", "A", "12:00", ["daily"])))
+        self.assertIn("已手动停止", self.win._append_schedule_log.call_args.args[0])
+
+    def test_same_cards_preserve_legacy_dedup_and_log_reason(self):
+        del self.win._plan_done_today, self.win._mark_plan_done
+        self.win._background_marker = "a"
+        self.win._mark_plan_done(["daily"])
+        self.assertTrue(self.win._plan_done_today("a"))
+        self.assertFalse(self.win._plan_done_today("b"))
+        self.plans.append(Plan("b", "B", "12:00", ["daily"]))
+        self.win._check_schedule_times()
+        self.win._start_background_plan.assert_not_called()
+        self.assertIn("相同任务组合", self.win._append_schedule_log.call_args.args[0])
+
+    def test_edit_and_revalidation_keep_original_week_boundary(self):
+        self.win.app_settings.daily_reset_hour = 7
+        self.clock.now.return_value = datetime(2026, 12, 28, 4, 59)
+        self.plans.append(Plan("p", "A", "04:59", ["daily"], wait_previous=True))
+        self.win._step = object()
+        self.win._check_schedule_times()
+        self.plans[0] = Plan("p", "B", "04:59", ["daily"], wait_previous=True)
+        self.win._check_schedule_times()
+        self.assertEqual(self.win._schedule_queue[0]._queued_for, self.clock.now())
+        self.clock.now.return_value = datetime(2026, 12, 28, 5, 0)
+        self.win._step = None
+        self.win._pump_schedule_queue()
+        self.assertEqual(self.win._schedule_queue, [])
+        self.win._start_background_plan.assert_not_called()
+        self.assertIn("跨过有效期", str(self.win._append_schedule_log.call_args_list))
+
+    def test_no_restore_when_plan_started_during_confirmation(self):
+        self.win._any_run_active = Mock(side_effect=[False, True])
+        with (patch.object(garden_app, "QFileDialog") as dialog,
+              patch.object(garden_app, "QMessageBox") as box,
+              patch.object(garden_app, "restore_config_backup") as restore):
+            dialog.getOpenFileName.return_value = ("test.zip", "")
+            box.question.return_value = box.Yes
+            self.win.restore_config()
+            restore.assert_not_called()
+            box.information.assert_called_once()

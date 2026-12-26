@@ -20,10 +20,11 @@ from mcp.server.mcpserver import Image
 from mcp.types import ToolAnnotations
 from PIL import Image as PillowImage
 
-from garden_pilot import plans, run_reports
+from garden_pilot import plans
+from garden_pilot.report_store import ReportIndex
 from garden_pilot.child_session import dispatch_games as games_enabled
 from garden_pilot.modules import REGISTRY
-from garden_pilot.orchestration.plan import build_plan_groups, plan_target_game
+from garden_pilot.orchestration.plan import compile_plan, select_plan
 from garden_pilot.paths import LOG_DIR, TEMPLATE_DIR
 from garden_pilot.tasks import task_names
 
@@ -61,10 +62,16 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+@lru_cache(maxsize=1)
+def _index(root):
+    return ReportIndex(root)
+
+
 def _history():
-    if not _inside(run_reports.HISTORY_PATH, LOG_DIR):
+    index = _index(LOG_DIR / "reports")
+    if not _inside(index.path, LOG_DIR):
         return []
-    return sorted(run_reports.load_history(), key=lambda row: str(row.get("started_at")), reverse=True)
+    return index.recent()
 
 
 def _report(run_id):
@@ -77,7 +84,7 @@ def _report(run_id):
 
 def _folder(run_id):
     # 历史条目中的绝对路径可能已经失效，只按已核实的报告编号查找本地目录。
-    root = run_reports.REPORT_ROOT
+    root = LOG_DIR / "reports"
     found = [p for p in root.glob(run_id + "-*") if _inside(p, root) and p.is_dir()]
     if len(found) != 1:
         raise ValueError("报告目录缺失或有重名。")
@@ -132,6 +139,11 @@ def _image(run_id, frame):
 
 def _summary(row):
     result = _fields(row, ("id", "label", "started_at", "ended_at", "outcome"))
+    location = row.get("run_location")
+    if isinstance(location, dict):
+        result["location"] = _fields(location, ("desktop", "missing_frames"))
+    if row.get("cleanup_error"):
+        result["cleanup_error"] = _text(row["cleanup_error"])
     result["games"] = [_text(g, 40) for g in (row.get("game_keys") or [])[:8]]
     result["frame_count"] = row.get("frame_count") if isinstance(row.get("frame_count"), int) else 0
     failure = row.get("failure")
@@ -168,11 +180,14 @@ def inspect_run(run_id: str) -> dict[str, Any]:
         folder = _folder(run_id)
         result["timeline"] = _timeline(folder, run_id)
         result["frames"] = [
-            {"frame": i, "name": _text(path.relative_to(folder).as_posix(), 100)}
+            {"frame": i, "name": _text(path.relative_to(folder).as_posix(), 100),
+             "source": "evidence" if path.relative_to(folder).parts[0] == "evidence" else "report"}
             for i, path in enumerate(_frames(folder), 1)
         ]
+        result["frame_status"] = "available" if result["frames"] else (
+            "missing" if result["frame_count"] else "not_captured")
     except ValueError:
-        result.update(frames=[], timeline=[], warning="原始报告目录不可用，仅返回历史摘要。")
+        result.update(frames=[], timeline=[], frame_status="unavailable", warning="原始报告目录不可用，仅返回历史摘要。")
     return result
 
 
@@ -259,26 +274,21 @@ def preview_plans() -> dict[str, Any]:
     """按本机今天的配置预览串行执行顺序和一次性接管。不会触发任务，运行时的条件分支仍以实际画面为准。"""
     today = date.today().isoformat()
     one_offs = plans.load_one_off_plans()
-    replaced = plans.one_off_games_on(today, one_offs)
     child = games_enabled()
-
-    def steps(keys):
-        result = []
-        for kind, group in build_plan_groups(keys):
-            game = plan_target_game(kind, group)
-            result.append({"game": game, "location": "子会话" if child.get(game) else "主桌面",
-                           "kind": kind, "keys": group, "tasks": task_names(group)})
-        return result
 
     items = []
     for plan in [*plans.load_plans(), *(p for p in one_offs if p.applies_on(today))]:
         single = isinstance(plan, plans.OneOffPlan)
-        keys, skipped = ([plan.module_key], []) if single else plans.strip_one_off_games(
-            plan.active_task_keys, replaced
-        )
+        selected = select_plan(plan, today, one_offs)
+        compiled = compile_plan(selected)
+        steps = [{"game": step.game, "location": "子会话" if child.get(step.game) else "主桌面",
+                  "kind": step.kind, "keys": list(step.keys), "tasks": task_names(list(step.keys))}
+                 for step in compiled.steps]
         items.append({"name": _text(plan.name), "time": plan.time_text, "one_off": single,
-                      "enabled": single or plan.enabled, "skipped": skipped,
-                      "steps": steps(keys)})
+                      "occurrence": _text(plans.occurrence_key(plan, today)),
+                      "skip_reason": selected.skip_reason, "disabled": list(selected.disabled),
+                      "enabled": single or plan.enabled, "skipped": list(selected.skipped),
+                      "steps": steps})
     return {"as_of": datetime.now().isoformat(timespec="seconds"),
             "plans": sorted(items, key=lambda p: p["time"])}
 

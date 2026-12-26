@@ -91,7 +91,7 @@ class RunContext:
 class BaseGameModule:
     """游戏模块的可选能力默认实现。
 
-    各游戏模块继承本类并声明自己的元数据与钩子：计划轨道 ``plan_lane``、
+    各游戏模块继承本类并声明自己的元数据与钩子：计划末尾排序 ``schedule_last``、
     每日入口 ``daily_entry()``、每日归并子任务 ``daily_group_keys()``、
     页面 ``build_page()`` 等。共享层（计划、报告、导航、HUD、运行器）只查询
     这些接口，不再判断具体游戏 key；未声明的能力使用这里的默认值。

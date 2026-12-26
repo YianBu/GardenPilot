@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton, QWidget
 
 import garden_app as app
 from garden_pilot import window_schedule
-from garden_pilot.plans import OneOffPlan, Plan, task_lane
+from garden_pilot.plans import OneOffPlan, Plan, normalize_plan_keys
 from garden_pilot.tasks import SCHEDULE_MODULES
 from garden_pilot.ui_progress import next_plan_hint
 from garden_pilot.ui_schedule import ModuleChip, ModuleLink, ScheduleCard
@@ -88,10 +88,8 @@ class ScheduleUiTests(TestCase):
         self.assertEqual(received[-1], (plan, chip.key))
 
     def test_large_card_switch_manual_run_and_states(self):
-        client_key = next(
-            key for key, _label, _ in SCHEDULE_MODULES if task_lane(key) == "client"
-        )
-        plan = Plan("a", "晨间", "06:00", [client_key], enabled=False)
+        first_key = SCHEDULE_MODULES[0][0]
+        plan = Plan("a", "晨间", "06:00", [first_key], enabled=False)
         card = ScheduleCard(plan, large=True)
         self.addCleanup(card.deleteLater)
         self.assertTrue(card.large)
@@ -106,15 +104,15 @@ class ScheduleUiTests(TestCase):
         card.run_button.click()
         self.assertEqual(received, [("toggle", plan), ("run", plan)])
 
-        chip = card.module_chips[client_key]
-        card.set_module_states({client_key: ("running", "06:00 运行中")}, {client_key})
+        chip = card.module_chips[first_key]
+        card.set_module_states({first_key: ("running", "06:00 运行中")}, {first_key})
         self.assertEqual(chip.property("taskState"), "running")
-        self.assertIs(card.module_chips[client_key], chip)
-        card.set_module_states({client_key: ("done", "06:00 完成")})
+        self.assertIs(card.module_chips[first_key], chip)
+        card.set_module_states({first_key: ("done", "06:00 完成")})
         self.assertEqual(chip.property("taskState"), "done")
         self.assertEqual(chip.state_label._gp_symbol[:2], ("harvest", 14))
         self.assertFalse(chip.state_label.isHidden())
-        card.set_module_states({client_key: ("failed", "06:00 运行失败")})
+        card.set_module_states({first_key: ("failed", "06:00 运行失败")})
         self.assertEqual(chip.property("taskState"), "failed")
         self.assertEqual(chip.state_label._gp_symbol[:2], ("failed", 13))
         self.assertIn("失败", chip.toolTip())
@@ -124,21 +122,16 @@ class ScheduleUiTests(TestCase):
     @patch.object(window_schedule, "load_one_off_plans", return_value=[])
     @patch.object(app, "LogsPage", QWidget)
     def test_single_plan_large_card_layout(self, *_):
-        client_keys = [
-            key for key, _label, _ in SCHEDULE_MODULES if task_lane(key) == "client"
-        ][:4]
-        cloud_keys = [
-            key for key, _label, _ in SCHEDULE_MODULES if task_lane(key) == "cloud"
-        ][:1]
-        self.assertEqual(len(client_keys), 4)
-        self.assertTrue(cloud_keys)
+        keys = normalize_plan_keys([key for key, _label, _ in SCHEDULE_MODULES])
+        self.assertEqual(len(keys), 5)
+        self.assertEqual(keys[-1], "dna_daily")
         window = Preview()
         self.addCleanup(window.deleteLater)
         plan = Plan(
             "only",
             "很长的每日计划名称" * 6,
             "06:00",
-            [*client_keys, *cloud_keys],
+            keys,
         )
         edited = []
         window.edit_schedule = lambda target=None: edited.append(target)
@@ -172,20 +165,17 @@ class ScheduleUiTests(TestCase):
         self.assertTrue(window.one_off_hint.isVisible())
         self.assertEqual(window.one_off_hint.text(), "暂无安排")
 
-        chips = [card.module_chips[key] for key in client_keys]
-        cloud_chip = card.module_chips[cloud_keys[0]]
-        self.assertEqual([chip.height() for chip in chips], [44] * 4)
-        self.assertEqual(cloud_chip.height(), 44)
+        chips = [card.module_chips[key] for key in keys]
+        self.assertEqual([chip.height() for chip in chips], [66] * 5)
+        self.assertTrue(all(c.task_switch.isVisible() for c in chips))
+        self.assertTrue(all(c.name_label.width() >= c.name_label.sizeHint().width() for c in chips))
         rows = {chip.mapTo(card, QPoint(0, 0)).y() for chip in chips}
         self.assertEqual(len(rows), 1)
         widths = [chip.width() for chip in chips]
         self.assertLessEqual(max(widths) - min(widths), 1)
-        self.assertLessEqual(abs(cloud_chip.width() - chips[0].width()), 1)
-        self.assertEqual(
-            cloud_chip.mapTo(card, QPoint(0, 0)).x(),
-            chips[0].mapTo(card, QPoint(0, 0)).x(),
-        )
-        self.assertEqual(len(card.findChildren(ModuleLink)), 3)
+        positions = [chip.mapTo(card, QPoint(0, 0)).x() for chip in chips]
+        self.assertEqual(sorted(positions), positions)
+        self.assertEqual(len(card.findChildren(ModuleLink)), 4)
         self.assertEqual(window.schedule_scroll.horizontalScrollBar().maximum(), 0)
 
     @patch.object(window_schedule, "load_history", return_value=[])

@@ -1,0 +1,223 @@
+"""本地报告索引与归档维护。只读查询不依赖图形界面、截图和游戏引擎。"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import threading
+import weakref
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from .paths import LOG_DIR
+
+REPORT_ROOT = LOG_DIR / "reports"
+HISTORY_PATH = REPORT_ROOT / "history.json"
+REPORT_DAYS = 7
+
+_OUTCOME_LABELS = {
+    "success": "成功",
+    "failed": "失败",
+    "stopped": "已停止",
+}
+
+def _parse_time(value: str) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(str(value))
+        return stamp.astimezone().replace(tzinfo=None) if stamp.tzinfo else stamp
+    except (TypeError, ValueError):
+        return None
+
+def _from_document(folder):
+    """Reconstruct an index row from a local report, never from paths in its JSON."""
+    path = folder / "report.json"
+    html_path = folder / "report.html"
+    if (path.is_symlink() or html_path.is_symlink() or not html_path.is_file()
+            or path.stat().st_size > 16 * 1024 * 1024):
+        raise ValueError("报告文件缺失或超出范围")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or not re.fullmatch(r"\d{8}-\d{6}-[a-f0-9]{6}", str(doc.get("id", ""))):
+        raise ValueError("无效报告编号")
+    if (not folder.name.startswith(doc["id"] + "-") or not _parse_time(doc.get("started_at"))
+            or doc.get("outcome") not in _OUTCOME_LABELS):
+        raise ValueError("报告数据不完整")
+    for key in ("game_keys", "task_keys", "issues", "results", "timeline"):
+        if not isinstance(doc.get(key, []), list):
+            raise ValueError("报告字段格式无效")
+    if any(not isinstance(row, dict) for key in ("results", "issues") for row in doc.get(key, [])):
+        raise ValueError("报告明细格式无效")
+    row = {key: doc.get(key) for key in (
+        "id", "kind", "label", "outcome", "started_at", "ended_at", "duration_seconds",
+        "task_keys", "game_keys", "issues", "failure", "run_location", "cleanup_error",
+    )}
+    artifacts = doc.get("artifacts") or {}
+    final = str(artifacts.get("final_frame") or "")
+    if not re.fullmatch(r"frames/final_[\w-]+\.jpg", final):
+        final = ""
+    row.update(
+        report_path=str(html_path), report_json=str(path), log_path=str(folder / "run.log"),
+        task_results=doc.get("results") or [], timeline_count=len(doc.get("timeline") or []),
+        frame_count=len(artifacts.get("frames") or []), final_frame=final,
+        final_at=str(doc.get("ended_at") or "")[-8:] if final else "",
+        final_game=next(iter(doc.get("game_keys") or []), "") if final else "",
+        evidence=(doc.get("evidence") or {}).get("events") or [],
+    )
+    return row
+
+
+class ReportIndex:
+    """仅查询现有历史，不创建目录，也不尝试修复。"""
+
+    def __init__(self, root: Path, path: Path | None = None):
+        self.root = root
+        self.path = path if path is not None else root / "history.json"
+        self._cache = {"key": None, "entries": []}
+        self._lock = threading.RLock()
+
+    def load(self) -> list[dict]:
+        with self._lock:
+            try:
+                stat = self.path.stat()
+            except OSError:
+                self._cache["key"] = None
+                self._cache["entries"] = []
+                return []
+            key = (str(self.path), stat.st_mtime_ns, stat.st_size)
+            if self._cache["key"] == key:
+                return list(self._cache["entries"])
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return []
+            entries = raw.get("reports") if isinstance(raw, dict) else raw
+            if not isinstance(entries, list):
+                return []
+            cleaned = [entry for entry in entries if isinstance(entry, dict)]
+            self._cache["key"] = key
+            self._cache["entries"] = cleaned
+            return list(cleaned)
+
+
+    def recent(self):
+        return sorted(self.load(), key=lambda row: str(row.get("started_at")), reverse=True)
+
+
+class ReportStore(ReportIndex):
+    """每个写入方共享一个实例。扫描目录时释放锁，提交时再核对最新索引。"""
+
+    def __init__(self, root: Path, path: Path | None = None):
+        super().__init__(root, path)
+        self._active = weakref.WeakSet()
+
+    def begin(self, recorder):
+        with self._lock:
+            self._active.add(recorder)
+
+    def end(self, recorder):
+        with self._lock:
+            self._active.discard(recorder)
+
+    def append(self, row: dict):
+        with self._lock:
+            entries = [item for item in self.load() if item.get("id") != row["id"]]
+            entries.append(row)
+            entries.sort(key=lambda item: str(item.get("started_at", "")))
+            self.save(entries)
+
+    def save(self, entries: list[dict]) -> None:
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(
+                f"history-{os.getpid()}-{threading.get_ident()}.tmp"
+            )
+            tmp.write_text(
+                json.dumps({"reports": entries}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(self.path)
+            try:
+                stat = self.path.stat()
+                self._cache["key"] = (str(self.path), stat.st_mtime_ns, stat.st_size)
+                self._cache["entries"] = [entry for entry in entries if isinstance(entry, dict)]
+            except OSError:
+                self._cache["key"] = None
+                self._cache["entries"] = []
+
+    def check(self, *, repair=False):
+        """Merge complete orphan reports without overwriting concurrently appended or legacy entries."""
+        found, damaged, legacy = {}, 0, 0
+        with self._lock:
+            active = {rec.folder for rec in self._active}
+            indexed = {(str(row.get("id")), Path(str(row.get("report_path") or "")))
+                       for row in self.load()}
+        for folder in self.root.glob("????????-??????-??????-*"):
+            if not folder.is_dir() or folder in active or folder.is_symlink() or folder.is_junction():
+                continue
+            try:
+                html_path = folder / "report.html"
+                report_id = "-".join(folder.name.split("-", 3)[:3])
+                if (not (folder / "report.json").exists() and html_path.is_file()
+                        and (report_id, html_path) in indexed):
+                    legacy += 1
+                    continue
+                row = _from_document(folder)
+                if row["id"] in found:
+                    raise ValueError("报告编号重复")
+                found[row["id"]] = row
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                damaged += 1
+        with self._lock:
+            entries = self.load()
+            valid = {str(row.get("id")) for row in entries
+                     if Path(str(row.get("report_path") or "")).is_file()}
+            missing = {key: row for key, row in found.items() if key not in valid}
+            if repair and missing:
+                entries = [row for row in entries if str(row.get("id")) not in missing]
+                entries.extend(missing.values())
+                entries.sort(key=lambda item: str(item.get("started_at", "")))
+                self.save(entries)
+        return {"missing": len(missing), "repaired": len(missing) if repair else 0, "damaged": damaged, "legacy": legacy}
+
+
+    def prune(self, days: int = REPORT_DAYS, *, snapshot=None) -> list[dict]:
+        cutoff = datetime.now() - timedelta(days=days)
+        obsolete = {}
+        for entry in (snapshot if snapshot is not None else self.load()):
+            started = _parse_time(entry.get("started_at", ""))
+            report_path = Path(str(entry.get("report_path") or ""))
+            if started is None or started < cutoff or not report_path.is_file():
+                obsolete.setdefault(str(entry.get("id")), []).append(entry)
+        # 目录检查可能很慢。只提交仍与扫描时完全一致的旧行，保留新增及修复项。
+        with self._lock:
+            latest = self.load()
+            active = {rec.folder.resolve() for rec in self._active}
+            kept = [row for row in latest if row not in obsolete.get(str(row.get("id")), ())]
+            if kept != latest:
+                self.save(kept)
+        referenced = active | {Path(str(row["report_path"])).resolve().parent
+                               for row in kept if row.get("report_path")}
+        if self.root.is_dir():
+            for folder in self.root.iterdir():
+                if (not folder.is_dir() or folder.is_symlink() or folder.is_junction()
+                        or not re.match(r"^\d{8}-\d{6}-[a-f0-9]{6}-", folder.name)):
+                    continue
+                if folder.resolve() in referenced:
+                    continue
+                try:
+                    if datetime.fromtimestamp(folder.stat().st_mtime) >= cutoff:
+                        continue
+                except OSError:
+                    continue
+                try:
+                    shutil.rmtree(folder, ignore_errors=True)
+                except OSError:
+                    pass
+            for daily in self.root.glob("daily-*.html"):
+                try:
+                    if datetime.fromtimestamp(daily.stat().st_mtime) < cutoff:
+                        daily.unlink()
+                except OSError:
+                    continue
+        return kept

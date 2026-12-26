@@ -1,9 +1,9 @@
-"""Windows 子会话（GardenPilot）· 子会话画面预览窗口。
+"""Windows 子会话（GardenPilot）· 子会话监控（画面预览）窗口。
 
-与脚本管理器的「子会话预览」类似：日常任务在子会话里自动执行时不需要打开
-这个窗口；只有需要人工查看/手动登录子会话（比如游戏更新弹窗、账号登录）时
-才打开。默认只读——不把宿主机的鼠标键盘传进子会话，取消勾选后可直接在预览
-里操作子会话。关闭窗口只是隐藏画面，子会话和运行器继续工作。
+日常任务在子会话里自动执行时不需要打开这个窗口；悬浮窗 RunHud 的「子会话监控」
+开关或设置页「连接子会话并打开画面」都可以独立显示/隐藏它。默认只读——不把
+宿主机的鼠标键盘传进子会话，取消勾选后可直接在画面里操作子会话。关闭窗口只是
+隐藏画面，子会话和运行器继续工作。
 """
 
 from __future__ import annotations
@@ -17,10 +17,11 @@ from .rdp import RdpView
 class ChildSessionPreview(QWidget):
     disconnect_requested = Signal()
     view_only_changed = Signal(bool)
+    visibility_changed = Signal(bool)
 
     def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Tool)
-        self.setWindowTitle("GardenPilot · 子会话画面")
+        self.setWindowTitle("GardenPilot · 子会话监控")
         self.resize(960, 620)
         self._closing_to_hide = True
         layout = QVBoxLayout(self)
@@ -79,6 +80,14 @@ class ChildSessionPreview(QWidget):
     def hide_preview(self) -> None:
         # 只隐藏窗口，RDP 连接与子会话保持运行。
         super().hide()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self.visibility_changed.emit(True)
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().hideEvent(event)
+        self.visibility_changed.emit(False)
 
     def dispose(self) -> None:
         try:

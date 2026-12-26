@@ -8,11 +8,18 @@ from garden_pilot.orchestration.plan_limits import PlanLimits
 class TestPlanLimits(unittest.TestCase):
     def setUp(self):
         self.qt = self.enterContext(patch("garden_pilot.orchestration.plan_limits.QTimer"))
+        self.enterContext(
+            patch(
+                "garden_pilot.orchestration.plan_limits._deferred_work_pending",
+                return_value=False,
+            )
+        )
         self.win = Mock()
         self.win._auto_sequence_active = True
         self.win._background_run_active = True
         self.win._parallel_run = None
         self.win._schedule_queue = []
+        self.win._child_session_logoff_pending = False
         self.win._pending_closes = 0
         self.win._serverchan_pending = 0
         self.win._force_quit = False
@@ -23,6 +30,7 @@ class TestPlanLimits(unittest.TestCase):
         self.win._abort_parallel_run = Mock()
         self.win._append_schedule_log = Mock()
         self.win._request_quit = Mock()
+        self.win._logoff_child_session_after_plan = Mock()
         self.limits = PlanLimits(self.win, SimpleNamespace(timeout_hours=2, exit_after=True))
         self.win._plan_limits = self.limits
 
@@ -170,9 +178,103 @@ class TestPlanLimits(unittest.TestCase):
 
         self.assertEqual(limits.timeout_hours, 0)
         self.assertFalse(limits.exit_after)
+        self.assertFalse(limits.logoff_child_session)
         self.assertFalse(limits.timed_out)
 
         limits.arm()
         self.qt.assert_not_called()
         self.assertIsNone(limits.timer)
         self.assertFalse(limits.complete())
+
+    def _new_limits(self, **fields):
+        values = {
+            "timeout_hours": 0,
+            "exit_after": False,
+            "logoff_child_session": False,
+        }
+        values.update(fields)
+        limits = PlanLimits(self.win, SimpleNamespace(**values))
+        self.win._plan_limits = limits
+        return limits
+
+    def test_complete_logoff_only_keeps_app_and_schedules_logoff(self):
+        limits = self._new_limits(logoff_child_session=True, timeout_hours=2)
+        limits.arm()
+        t = self._timer_mock()
+
+        result = limits.complete()
+
+        self.assertFalse(result)
+        self.win._append_schedule_log.assert_called_once_with("计划已完成，准备注销子会话。")
+        self.qt.singleShot.assert_called_once_with(500, limits._try_logoff)
+        self.win._request_quit.assert_not_called()
+        self.assertIsNone(self.win._plan_limits)
+        t.stop.assert_called_once_with()
+
+        limits._try_logoff()
+        self.win._logoff_child_session_after_plan.assert_called_once_with()
+
+    def test_complete_logoff_and_exit_schedules_both(self):
+        limits = self._new_limits(exit_after=True, logoff_child_session=True)
+
+        result = limits.complete()
+
+        self.assertTrue(result)
+        scheduled = [call.args[1] for call in self.qt.singleShot.call_args_list]
+        self.assertIn(limits._try_logoff, scheduled)
+        self.assertIn(limits._try_quit, scheduled)
+        self.assertIs(self.win._plan_limits, limits)
+
+    def test_complete_logoff_deferred_while_queue_nonempty_then_runs_after_last(self):
+        limits = self._new_limits(logoff_child_session=True)
+        self.win._schedule_queue = [object()]
+
+        result = limits.complete()
+
+        self.assertFalse(result)
+        self.assertTrue(self.win._child_session_logoff_pending)
+        self.win._append_schedule_log.assert_called_once_with(
+            "仍有排队计划，全部完成后再注销子会话。"
+        )
+        self.qt.singleShot.assert_not_called()
+        self.assertIsNone(self.win._plan_limits)
+
+        # 队列最后一个计划没有勾选注销，也会补做被延后的注销。
+        self.win._schedule_queue = []
+        next_limits = self._new_limits()
+
+        self.assertFalse(next_limits.complete())
+
+        self.assertFalse(self.win._child_session_logoff_pending)
+        self.win._append_schedule_log.assert_called_with("计划已完成，准备注销子会话。")
+        self.qt.singleShot.assert_called_once_with(500, next_limits._try_logoff)
+
+    def test_try_logoff_defers_when_queue_or_deferred_work_pending(self):
+        self.win._schedule_queue = [object()]
+        self.limits._try_logoff()
+        self.assertTrue(self.win._child_session_logoff_pending)
+        self.win._logoff_child_session_after_plan.assert_not_called()
+
+        self.win._schedule_queue = []
+        self.win._child_session_logoff_pending = False
+        with patch(
+            "garden_pilot.orchestration.plan_limits._deferred_work_pending",
+            return_value=True,
+        ):
+            self.limits._try_logoff()
+        self.assertTrue(self.win._child_session_logoff_pending)
+        self.win._logoff_child_session_after_plan.assert_not_called()
+
+        self.win._any_run_active.return_value = True
+        self.win._child_session_logoff_pending = False
+        self.limits._try_logoff()
+        self.assertFalse(self.win._child_session_logoff_pending)
+        self.win._logoff_child_session_after_plan.assert_not_called()
+
+    def test_expire_clears_deferred_logoff_pending(self):
+        self.win._child_session_logoff_pending = True
+
+        self.limits.expire()
+
+        self.assertTrue(self.limits.timed_out)
+        self.assertFalse(self.win._child_session_logoff_pending)

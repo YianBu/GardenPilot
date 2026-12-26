@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 from ..games import get_game
 from ..orchestration.steps import StepExecutor
 from ..weekly import week_key
+from ..results import resolve_completion
 
 
 class ChildPilotWorker(QObject):
@@ -72,14 +73,24 @@ class ChildPilotWorker(QObject):
             self.failed.emit(str(message))
         rows = payload.get("results")
         if isinstance(rows, list):
-            self.results.extend(rows)
+            self.results.extend(row for row in rows if isinstance(row, dict))
         failures = payload.get("failures")
         if isinstance(failures, list):
             self.failures.extend(str(item) for item in failures)
-        error = str(payload.get("error") or "")
+        final = resolve_completion(
+            "stopped" if payload.get("stopped") or self.stop_requested else
+            ("success" if payload.get("ok") else "failed"),
+            self.results, required=self.task_keys, failures=self.failures,
+            error=payload.get("error"),
+        )
+        if final.outcome == "stopped":
+            self.stop_requested = True
+        error = final.error or ("子会话未确认任务完成" if final.outcome == "failed" else "")
         if error:
             if not self.stop_requested:
                 message = error
+                if error not in self.failures:
+                    self.failures.append(error)
                 if not failed_messages:
                     self.log.emit("错误：" + message)
                     self.failed.emit(message)

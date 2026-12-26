@@ -30,6 +30,7 @@ from .ui_art import glyph
 from .ui_theme import FAILED, NEUTRAL, STOPPED, SUCCESS, TEXT_MUTED, ink
 from .run_reports import (
     REPORT_ROOT,
+    check_history,
     entry_display_label,
     entry_seconds,
     issue_summary,
@@ -78,6 +79,7 @@ class ReportsPage(QWidget):
         menu.addAction("打开报告目录", self._open_folder)
         menu.addAction("导出报告", self._export_reports)
         menu.addSeparator()
+        menu.addAction("检查并补全报告索引", self._repair_reports)
         menu.addAction("清理旧报告", self._cleanup_reports)
         more.setMenu(menu)
         bar.addWidget(more)
@@ -283,6 +285,19 @@ class ReportsPage(QWidget):
             os.startfile(str(target))  # type: ignore[attr-defined]
         except OSError:
             pass
+
+    def _repair_reports(self) -> None:
+        try:
+            stats = check_history(repair=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "运行报告", f"无法保存报告索引：{exc}")
+            return
+        self.refresh()
+        QMessageBox.information(
+            self, "运行报告",
+            f"已补全 {stats['repaired']} 条记录，保留 {stats['legacy']} 份旧版报告，"
+            f"跳过 {stats['damaged']} 个不完整目录。",
+        )
 
     def _cleanup_reports(self) -> None:
         before = len(load_history())

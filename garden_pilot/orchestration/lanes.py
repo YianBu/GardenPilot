@@ -880,11 +880,12 @@ class ParallelLanes:
         outcome = (
             "failed" if any(lane.failed for lane in run.lanes.values()) else "success"
         )
+        notification = aggregate_parallel_summary(run, outcome)
+        outcome = notification["outcome"]
         if outcome == "success" and self.win.auto_keys:
             self.win._mark_plan_done(self.win.auto_keys)
         elif outcome == "failed":
             self.win.append_log("计划存在失败项，不写当日完成标记，便于补跑。")
-        notification = aggregate_parallel_summary(run, outcome)
         self.win._parallel_run = None
         self.win._parallel_statuses = {}
         self.win._auto_sequence_active = False
@@ -929,7 +930,7 @@ class ParallelLanes:
             limits = getattr(self.win, "_plan_limits", None)
             if limits is None or not limits.timed_out:
                 if mark_done and self.win.auto_keys:
-                    self.win._mark_plan_done(self.win.auto_keys)
+                    self.win._mark_plan_done(self.win.auto_keys, stopped=True)
                 self.win._schedule_queue.clear()
             for lane in run.lanes.values():
                 lane.stopping = True
@@ -991,6 +992,7 @@ class ParallelLanes:
         self.win._auto_started = False
         self.win.auto_mode = False
         self.win.auto_exit = False
+        self.win._child_session_logoff_pending = False
         self.win._release_auto_lock()
         if not timed_out:
             self.win._schedule_queue.clear()

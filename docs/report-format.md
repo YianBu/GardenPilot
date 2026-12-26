@@ -17,6 +17,8 @@
 | `label` | 运行名称，如「06:00 计划」「测试：历练 · 入场核对」 |
 | `outcome` / `outcome_label` | `success` / `failed` / `stopped`；标签可能是「部分完成」 |
 | `error` | 顶层失败原因（字符串，可为空） |
+| `cleanup_error` | 游戏退出未确认时的警告，独立于任务结果，旧版可缺省 |
+| `run_location` | 记录执行位置、子会话进程标识和缺帧说明，旧版可缺省 |
 | `started_at` / `ended_at` / `duration_seconds` | 开始、结束、总用时 |
 | `task_keys` / `game_keys` | 参与的任务与游戏 key |
 | `failure` | 首选失败项的结论：`category`（失败分类）、`recovery`/`next_step`（下一步建议）、`needs_agent`、`retryable`、`source`、`message`；无失败时为 `null` |

@@ -204,7 +204,7 @@ Server酱消息在微信的服务号/服务通知里。消息收到但没有横�
 - API URL、Webhook key、SMTP 密码都只保存在本地 `config/notifications.json`；
 - UI 默认隐藏完整 URL，提供“显示/隐藏”；
 - 日志和异常信息里脱敏，不打印完整 URL 和 token；
-- 配置备份会包含通知密钥，恢复或分享备份时要注意；
+- 新版配置备份只导出通知偏好。恢复时保留本机 API URL，没有地址时自动关闭推送。旧版备份可能包含通知密钥，请勿公开分享。
 - 不要把 `config/notifications.json` 提交到公开仓库；
 - 如果系统代理导致发送失败，提供“绕过系统代理”选项，Python `requests` 可用 `Session.trust_env = False`。
 

@@ -94,6 +94,89 @@ class CommandQueueTests(unittest.TestCase):
         self.client.call.side_effect = [{"ok": True, "busy": False}, {"ok": True, "finished": True}]
         self.assertTrue(self.client.run_command("run_worker")["ok"])
 
+    def test_logoff_after_plan_uses_manager(self):
+        manager = Mock()
+        manager.logoff_for_plan.return_value = (True, "已关闭并注销子会话。")
+        with patch.object(child_session, "_manager", manager):
+            self.assertEqual(
+                child_session.logoff_after_plan(), (True, "已关闭并注销子会话。")
+            )
+            manager.logoff_for_plan.assert_called_once_with()
+        with patch.object(child_session, "_manager", None):
+            ok, message = child_session.logoff_after_plan()
+            self.assertFalse(ok)
+            self.assertIn("无需注销", message)
+
+    def test_logoff_for_plan_disconnects_and_logs_off(self):
+        manager = ChildSessionManager.__new__(ChildSessionManager)
+        manager._connected = True
+        manager._runner_info = {"pid": 1}
+        manager._last_error = ""
+        manager._disconnect_gui = Mock()
+        with patch.object(ChildSessionManager, "_is_gui_thread", return_value=True), \
+                patch(
+                    "garden_pilot.child_session.manager.win_api.child_session_id",
+                    return_value=None,
+                ):
+            ok, message = ChildSessionManager.logoff_for_plan(manager)
+        self.assertTrue(ok)
+        self.assertEqual(message, "已关闭并注销子会话。")
+        manager._disconnect_gui.assert_called_once_with(logoff=True)
+
+    def test_logoff_for_plan_skips_when_not_connected(self):
+        manager = ChildSessionManager.__new__(ChildSessionManager)
+        manager._connected = False
+        manager._runner_info = {}
+        manager._last_error = ""
+        manager._disconnect_gui = Mock()
+        with patch.object(ChildSessionManager, "_is_gui_thread", return_value=True), \
+                patch(
+                    "garden_pilot.child_session.manager.win_api.child_session_id",
+                    return_value=None,
+                ):
+            ok, message = ChildSessionManager.logoff_for_plan(manager)
+        self.assertFalse(ok)
+        self.assertIn("无需注销", message)
+        manager._disconnect_gui.assert_not_called()
+
+    def test_logoff_for_plan_reports_windows_refusal(self):
+        manager = ChildSessionManager.__new__(ChildSessionManager)
+        manager._connected = True
+        manager._runner_info = {"pid": 1}
+        manager._last_error = ""
+        manager._disconnect_gui = Mock(
+            side_effect=lambda logoff=True: setattr(
+                manager, "_last_error", "Windows 拒绝注销子会话。"
+            )
+        )
+        with patch.object(ChildSessionManager, "_is_gui_thread", return_value=True), \
+                patch(
+                    "garden_pilot.child_session.manager.win_api.child_session_id",
+                    return_value=None,
+                ):
+            ok, message = ChildSessionManager.logoff_for_plan(manager)
+        self.assertFalse(ok)
+        self.assertEqual(message, "注销子会话失败：Windows 拒绝注销子会话。")
+
+    def test_preview_toggle_only_shows_or_hides_window(self):
+        manager = ChildSessionManager.__new__(ChildSessionManager)
+        preview = Mock()
+        preview.isVisible.return_value = False
+        manager._preview = preview
+        manager._update_preview_status = Mock()
+        manager._emit_status = Mock()
+        with patch.object(ChildSessionManager, "_is_gui_thread", return_value=True):
+            self.assertFalse(ChildSessionManager.preview_visible(manager))
+            ChildSessionManager.toggle_preview(manager)
+            preview.show_preview.assert_called_once_with()
+            preview.isVisible.return_value = True
+            self.assertTrue(ChildSessionManager.preview_visible(manager))
+            ChildSessionManager.toggle_preview(manager)
+            preview.hide_preview.assert_called_once_with()
+            preview.view.disconnect_session.assert_not_called()
+        self.assertEqual(manager._emit_status.call_count, 2)
+        self.assertEqual(manager._update_preview_status.call_count, 2)
+
     def test_reconnected_runner_cannot_take_over(self):
         location = child_session.RunLocation("nte", True)
         location.bind({"session": 7, "pid": 16})

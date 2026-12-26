@@ -165,17 +165,25 @@ def run_engine_remote(mode, settings, on_log, results, stop_requested, *, locati
         location=location,
         on_frame=on_frame,
     )
+    from ..results import resolve_completion
+
     rows = payload.get("results")
-    if isinstance(rows, list) and results is not None:
-        results.extend(rows)
-    error = str(payload.get("error") or "")
-    if error:
+    rows = rows if isinstance(rows, list) else []
+    if results is not None:
+        results.extend(row for row in rows if isinstance(row, dict))
+    if payload.get("stopped") or (stop_requested and stop_requested()):
+        return False
+    final = resolve_completion(
+        "success" if payload.get("ok") else "failed", rows,
+        failures=payload.get("failures"),
+        error=payload.get("error") or ("缺少每日任务结果" if mode == "daily" and not rows else ""),
+    )
+    if final.error:
         try:
-            on_log("每日任务：子会话执行失败 - " + error)
+            on_log("每日任务：子会话执行失败 - " + final.error)
         except Exception:  # noqa: BLE001
             pass
-        return False
-    return bool(payload.get("ok"))
+    return final.outcome == "success"
 
 
 def cancel_pending() -> None:
@@ -185,6 +193,17 @@ def cancel_pending() -> None:
             manager.cancel_pending()
         except Exception:  # noqa: BLE001
             pass
+
+
+def logoff_after_plan() -> tuple[bool, str]:
+    """计划完成后关闭并注销子会话（GardenPilot 继续运行）。返回 (是否已注销, 说明)。"""
+    manager = _manager
+    if manager is None:
+        return False, "子会话未连接，无需注销。"
+    try:
+        return manager.logoff_for_plan()
+    except Exception as exc:  # noqa: BLE001
+        return False, f"注销子会话失败：{exc}"
 
 
 def shutdown() -> None:

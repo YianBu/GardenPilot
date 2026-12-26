@@ -75,7 +75,7 @@ class MaintenancePanel(QWidget):
         backup_layout.setContentsMargins(16, 12, 16, 14)
         backup_layout.setSpacing(8)
         backup_hint = QLabel(
-            "备份 config 目录里的每日、异环、快捷键、后台设置和启动计划。"
+            "备份日常设置、游戏路径、快捷键、后台设置和计划。通知地址、登录凭据、截图和引擎缓存不导出。"
             "恢复前会自动生成一份当前配置备份。"
         )
         backup_hint.setObjectName("hint")

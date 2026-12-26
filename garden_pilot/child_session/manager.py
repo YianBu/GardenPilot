@@ -34,6 +34,14 @@ def _logon_error_text(reason: int, saved_password: bool) -> str:
     )
 
 
+_COMMAND_LABELS = {
+    "run_worker": "任务步骤",
+    "run_engine": "每日引擎",
+    "launch": "启动游戏",
+    "close_session": "关闭游戏",
+}
+
+
 class ChildSessionManager(QObject):
     """子会话连接、运行器与预览窗口的宿主机管理器（活在主界面线程）。"""
 
@@ -71,16 +79,21 @@ class ChildSessionManager(QObject):
         self._cancel_gui_calls = True
         self.stop_active()
 
-    def _call_gui(self, fn, timeout: float = 30.0):
+    def _call_gui(self, fn, timeout: float = 30.0, *, cancelled=None):
+        abandoned = threading.Event()
+
+        def stopping():
+            return self._cancel_gui_calls or abandoned.is_set() or (cancelled and cancelled())
+
         if self._is_gui_thread():
-            if self._cancel_gui_calls:
+            if stopping():
                 raise TimeoutError("子会话正在关闭")
             return fn()
         result: dict = {}
         done = threading.Event()
 
         def wrapper() -> None:
-            if self._cancel_gui_calls:
+            if stopping():
                 done.set()
                 return
             try:
@@ -93,9 +106,10 @@ class ChildSessionManager(QObject):
         self._gui_call.emit(wrapper)
         deadline = time.monotonic() + max(0.1, float(timeout))
         while not done.wait(0.1):
-            if self._cancel_gui_calls:
+            if stopping():
                 raise TimeoutError("子会话正在关闭")
             if time.monotonic() > deadline:
+                abandoned.set()
                 raise TimeoutError("等待界面线程处理子会话请求超时")
         if "error" in result:
             raise result["error"]
@@ -118,12 +132,17 @@ class ChildSessionManager(QObject):
         settings = config.load_settings()
         preview.apply_view_only(bool(settings.get("view_only", True)))
         preview.view_only_changed.connect(self._on_view_only_changed)
+        preview.visibility_changed.connect(self._on_preview_visibility_changed)
         preview.disconnect_requested.connect(lambda: self.disconnect_session(logoff=True))
         preview.view.connected.connect(self._on_view_connected)
         preview.view.login_complete.connect(self._on_view_login_complete)
         preview.view.disconnected.connect(self._on_view_disconnected)
         preview.view.logon_error.connect(self._on_view_logon_error)
         self._preview = preview
+
+    def _on_preview_visibility_changed(self, visible: bool) -> None:
+        # 监控窗口显示/隐藏（含点窗口关闭按钮）时同步给页头与悬浮窗开关。
+        self._emit_status()
 
     def _on_view_only_changed(self, value: bool) -> None:
         settings = config.load_settings()
@@ -166,6 +185,9 @@ class ChildSessionManager(QObject):
         if self._runner_info.get("pid"):
             role = "管理员" if self._runner_info.get("elevated") else "普通权限"
             parts.append(f"运行器 PID {self._runner_info['pid']}（{role}）")
+        if self._busy and self._active_command:
+            label = _COMMAND_LABELS.get(self._active_command, self._active_command)
+            parts.append(f"正在执行：{label}")
         if self._last_error:
             parts.append(self._last_error)
         return " · ".join(parts)
@@ -205,7 +227,7 @@ class ChildSessionManager(QObject):
             self._update_preview_status()
 
     # ------------------------------------------------------------ 同步连接（UI 线程）
-    def _gui_sync_connect(self, timeout: float = 45.0) -> tuple[bool, str]:
+    def _gui_sync_connect(self, timeout: float = 45.0, cancelled=None) -> tuple[bool, str]:
         self._ensure_ui_gui()
         if self._cancel_gui_calls:
             return False, "子会话正在关闭"
@@ -245,6 +267,9 @@ class ChildSessionManager(QObject):
             fail("连接子会话超时，请确认本机允许远程桌面连接并已启用 Windows 子会话。")
 
         def on_poll() -> None:
+            if self._cancel_gui_calls or (cancelled and cancelled()):
+                fail("已取消子会话连接")
+                return
             if win_api.child_session_id() is not None:
                 loop.quit()
 
@@ -299,12 +324,14 @@ class ChildSessionManager(QObject):
         self._runner_info = {}
         return False
 
-    def _launch_runner_and_wait(self, session_id: int, elevate, on_log=None) -> tuple[bool, str]:
+    def _launch_runner_and_wait(self, session_id: int, elevate, on_log=None, cancelled=None) -> tuple[bool, str]:
         if self._ping_runner():
             return True, ""
         if elevate is None:
             elevate = bool(config.load_settings().get("elevate", True))
         host.sync_runner_config()
+        if cancelled and cancelled():
+            return False, "已取消子会话启动"
         ok, msg = launcher.launch_runner_in_session(int(session_id), host.project_dir(), elevate=bool(elevate))
         if on_log is not None and msg:
             on_log("子会话：" + msg)
@@ -313,6 +340,8 @@ class ChildSessionManager(QObject):
         deadline = time.monotonic() + 75.0
         last_note = 0.0
         while time.monotonic() < deadline:
+            if cancelled and cancelled():
+                return False, "已取消等待子会话运行器"
             if self._ping_runner(timeout=1.5):
                 return True, ""
             now = time.monotonic()
@@ -322,13 +351,21 @@ class ChildSessionManager(QObject):
             time.sleep(0.5)
         return False, "等待子会话运行器就绪超时，请在「设置 → 子会话」打开子会话画面查看状态。"
 
-    def ensure_ready(self, on_log=None, elevate=None, connect_timeout: float = 45.0) -> tuple[bool, str]:
+    def ensure_ready(self, on_log=None, elevate=None, connect_timeout: float = 45.0, *, cancelled=None) -> tuple[bool, str]:
         """确保子会话已登录且运行器可达（可在任意线程调用）。"""
         if os.environ.get("GARDENPILOT_CHILD_RUNNER") == "1":
             return True, ""
         if not win_api.is_enabled():
             return False, "Windows 子会话未启用（请在「设置 → 子会话」以管理员身份启用一次）。"
-        with self._ensure_lock:
+        deadline = time.monotonic() + 90
+        while not self._ensure_lock.acquire(timeout=0.1):
+            if cancelled and cancelled():
+                return False, "已取消等待子会话"
+            if time.monotonic() >= deadline:
+                return False, "等待子会话就绪锁超时"
+        try:
+            if cancelled and cancelled():
+                return False, "已取消等待子会话"
             self._cancel_gui_calls = False
             self._shutdown_done = False
             if self._ping_runner():
@@ -337,7 +374,8 @@ class ChildSessionManager(QObject):
             if session_id is None:
                 try:
                     ok, err = self._call_gui(
-                        lambda: self._gui_sync_connect(connect_timeout), connect_timeout + 25
+                        lambda: self._gui_sync_connect(connect_timeout, cancelled),
+                        connect_timeout + 25, cancelled=cancelled,
                     )
                 except Exception as exc:  # noqa: BLE001
                     return False, f"连接子会话失败：{exc}"
@@ -348,7 +386,9 @@ class ChildSessionManager(QObject):
                 session_id = win_api.child_session_id()
             if session_id is None:
                 return False, "子会话未登录"
-            return self._launch_runner_and_wait(int(session_id), elevate, on_log=on_log)
+            return self._launch_runner_and_wait(int(session_id), elevate, on_log=on_log, cancelled=cancelled)
+        finally:
+            self._ensure_lock.release()
 
     def runner_connected(self) -> bool:
         return self._ping_runner(timeout=0.8)
@@ -373,24 +413,32 @@ class ChildSessionManager(QObject):
 
         if stop_requested and stop_requested():
             return command_failure(stopped=True)
-        ok, err = self.ensure_ready(on_log=on_log, elevate=elevate)
-        if stop_requested and stop_requested():
-            return command_failure(stopped=True)
-        if ok and location is not None:
-            session = win_api.child_session_id()
-            if session is None or self._runner_info.get("session") != session:
-                return command_failure("无法确认子会话身份，已阻止派发")
-            try:
-                location.bind(self._runner_info)
-            except ValueError as exc:
-                return command_failure(str(exc))
-        if not ok:
-            self._last_error = err
+        try:
+            if location is not None and location.identity is not None:
+                ok = self._ping_runner()
+                err = "" if ok else "已绑定的子会话运行器断开，已阻止派发"
+            else:
+                ok, err = self.ensure_ready(on_log=on_log, elevate=elevate, cancelled=stop_requested)
+            if stop_requested and stop_requested():
+                return command_failure(stopped=True)
+            if not ok:
+                self._last_error = err
+                self._emit_status()
+                return command_failure(err)
+            if location is not None:
+                session = win_api.child_session_id()
+                info = self._runner_info
+                if session is None or info.get("session") != session:
+                    return command_failure("无法确认子会话身份，已阻止派发")
+                location.bind(info)
+        except Exception as exc:
+            return command_failure(f"子会话准备失败：{exc}")
+
+        def active_changed(current):
+            self._busy = bool(current)
+            self._active_command = current
             self._emit_status()
-            return {"ok": False, "error": err, "stopped": False, "results": [], "failures": []}
-        self._busy = True
-        self._active_command = command
-        self._emit_status()
+
         try:
             result = self._client.run_command(
                 command,
@@ -401,6 +449,7 @@ class ChildSessionManager(QObject):
                 stop_requested=stop_requested,
                 location=location,
                 on_frame=on_frame,
+                on_active=active_changed,
             )
         except Exception as exc:  # noqa: BLE001
             result = {
@@ -410,10 +459,6 @@ class ChildSessionManager(QObject):
                 "results": [],
                 "failures": [],
             }
-        finally:
-            self._busy = False
-            self._active_command = ""
-            self._emit_status()
         if result.get("error"):
             self._last_error = str(result["error"])
         return result
@@ -545,6 +590,10 @@ class ChildSessionManager(QObject):
             self._update_preview_status()
         self._emit_status()
 
+    def preview_visible(self) -> bool:
+        """子会话监控窗口当前是否显示。"""
+        return bool(self._preview is not None and self._preview.isVisible())
+
     def show_preview(self) -> None:
         if not self._is_gui_thread():
             try:
@@ -555,6 +604,34 @@ class ChildSessionManager(QObject):
         self._ensure_ui_gui()
         self._preview.show_preview()
         self._update_preview_status()
+        self._emit_status()
+
+    def hide_preview(self) -> None:
+        """只隐藏子会话监控窗口，不断开连接、不注销子会话。"""
+        if not self._is_gui_thread():
+            try:
+                self._call_gui(self.hide_preview, 5)
+            except Exception:
+                pass
+            return
+        if self._preview is None:
+            return
+        self._preview.hide_preview()
+        self._update_preview_status()
+        self._emit_status()
+
+    def toggle_preview(self) -> None:
+        """开关子会话监控窗口；未连接时显示窗口沿用原有连接/运行器启动流程。"""
+        if not self._is_gui_thread():
+            try:
+                self._call_gui(self.toggle_preview, 5)
+            except Exception:
+                pass
+            return
+        if self.preview_visible():
+            self.hide_preview()
+        else:
+            self.show_preview()
 
     def disconnect_session(self, logoff: bool = True) -> None:
         if not self._is_gui_thread():
@@ -595,6 +672,29 @@ class ChildSessionManager(QObject):
         self._runner_info = {}
         self._update_preview_status()
         self._emit_status()
+
+    def logoff_for_plan(self) -> tuple[bool, str]:
+        """计划完成后关闭并注销子会话（「完成后注销子会话」选项）。
+
+        未连接子会话时不做任何操作；注销后子会话里的游戏随之关闭，
+        GardenPilot 继续运行，下次需要时再自动登录子会话。
+        """
+        if not self._is_gui_thread():
+            try:
+                return self._call_gui(self.logoff_for_plan, 10)
+            except Exception as exc:  # noqa: BLE001
+                return False, f"注销子会话失败：{exc}"
+        if (
+            win_api.child_session_id() is None
+            and not self._connected
+            and not self._runner_info
+        ):
+            return False, "子会话未连接，无需注销。"
+        self._last_error = ""
+        self._disconnect_gui(logoff=True)
+        if self._last_error:
+            return False, f"注销子会话失败：{self._last_error}"
+        return True, "已关闭并注销子会话。"
 
     def shutdown(self) -> None:
         if self._shutdown_done:
@@ -659,6 +759,7 @@ class ChildSessionManager(QObject):
             "session": session_id,
             "state": win_api.session_state(session_id) if session_id is not None else None,
             "rdp_connected": view_connected,
+            "preview_visible": self.preview_visible(),
             "connected": bool(self._connected or view_connected or session_id is not None),
             "connecting": bool(self._connecting),
             "runner": dict(self._runner_info),

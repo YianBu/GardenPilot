@@ -14,6 +14,7 @@ if not importlib.util.find_spec("mcp"):
     raise unittest.SkipTest("可选诊断服务需要 requirements-mcp.txt")
 
 from mcp import Client
+from garden_pilot import run_reports
 from tools import garden_mcp as gp
 
 
@@ -34,7 +35,7 @@ class Reports(unittest.TestCase):
              "outcome": "success"},
         ]}), encoding="utf-8")
         self.enterContext(patch.object(gp, "LOG_DIR", self.root))
-        self.enterContext(patch.multiple(gp.run_reports, HISTORY_PATH=history, REPORT_ROOT=reports,
+        self.enterContext(patch.multiple(run_reports, HISTORY_PATH=history, REPORT_ROOT=reports,
                                          _HISTORY_CACHE={"key": None, "entries": []}))
 
     def test_recent_and_details(self):
@@ -47,6 +48,21 @@ class Reports(unittest.TestCase):
         self.assertNotIn("unrelated", str(details))
         self.assertEqual(details["frames"], [])
         self.assertIn("warning", gp.inspect_run("20261225-163117-d49434"))
+
+    def test_repaired_history_visible_to_mcp(self):
+        recorder = run_reports.RunReportRecorder("test", ["nte_routine"], ["nte"])
+        recorder.start(capture=False)
+        recorder.results = [{"key": "nte_routine", "outcome": "success"}]
+        recorder.note_cleanup_error("未确认退出")
+        recorder.finish("success")
+        run_reports.save_history([])
+        self.assertEqual(run_reports.check_history(repair=True)["repaired"], 1)
+        recent = gp.recent_runs(game="nte")["runs"][0]
+        self.assertEqual(recent["id"], recorder.report_id)
+        self.assertEqual(recent["cleanup_error"], "未确认退出")
+        details = gp.inspect_run(recorder.report_id)
+        self.assertEqual(details["frame_status"], "not_captured")
+        self.assertEqual(details["tasks"][0]["key"], "nte_routine")
 
     def test_log_filters_and_redaction(self):
         (self.folder / "run.log").write_text(
@@ -101,13 +117,18 @@ class Reports(unittest.TestCase):
         for module in (ap, nte, sp):
             self.enterContext(patch.object(module, "SETTINGS_PATH", self.root / module.__name__))
         plan = gp.plans.Plan("main", "每日", "06:00",
-                             ["daily", "nte_routine", "ap_daily", "sp_daily", "dna_daily"])
+                             ["daily", "dna_daily", "nte_routine", "ap_daily", "sp_daily"])
         once = gp.plans.OneOffPlan("once", "wuthering", date.today().isoformat(), "08:00")
         with (patch.object(gp.plans, "load_plans", return_value=[plan]),
               patch.object(gp.plans, "load_one_off_plans", return_value=[once]),
               patch.object(gp, "games_enabled", return_value={"dna": True})):
             main, other = gp.preview_plans()["plans"]
+        self.assertIn("|recurring|main|06:00", main["occurrence"])
+        self.assertIn("|once|once|08:00", other["occurrence"])
+        self.assertIn("接管", main["skip_reason"])
         self.assertEqual(main["skipped"], ["daily"])
+        self.assertEqual([step["game"] for step in main["steps"]], ["nte", "ap", "sp", "dna"])
+        self.assertFalse({"cloud", "client"} & main.keys())
         self.assertEqual(main["steps"][-1]["location"], "子会话")
         self.assertEqual(other["steps"][0]["game"], "wuthering")
         self.assertTrue(all(not p.is_file() for p in self.root.iterdir()))

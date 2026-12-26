@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from ..modules import REGISTRY
-from ..plans import normalize_plan_keys
+from ..plans import OneOffPlan, Plan, normalize_plan_keys, one_off_games_on, strip_one_off_games
 from ..tasks import get_spec, group_by_game
 
 ENGINE_STEP = "engine"
@@ -13,6 +14,54 @@ WORKER_STEP = "worker"
 
 # 单个可执行步骤：(step kind, task keys)。kind 与 HUD / 报告的步骤类型保持一致。
 Step = tuple[str, list[str]]
+
+
+@dataclass(frozen=True)
+class Selection:
+    keys: tuple[str, ...]
+    skipped: tuple[str, ...] = ()
+    disabled: tuple[str, ...] = ()
+
+    @property
+    def skip_reason(self) -> str:
+        return "今日一次性计划接管" if self.skipped else ""
+
+
+def select_keys(keys, day: str, one_offs, *, disabled=()) -> Selection:
+    kept, skipped = strip_one_off_games(keys, one_off_games_on(day, one_offs))
+    return Selection(tuple(kept), tuple(skipped), tuple(disabled))
+
+
+def select_plan(item: Plan | OneOffPlan, day: str, one_offs) -> Selection:
+    """仅做卡片筛选，保持立即运行可手动执行已停用的计划。"""
+    if isinstance(item, OneOffPlan):
+        return Selection((item.module_key,))
+    return select_keys(item.active_task_keys, day, one_offs, disabled=item.disabled_task_keys)
+
+
+@dataclass(frozen=True)
+class CompiledStep:
+    kind: str
+    game: str
+    keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CompiledPlan:
+    selection: Selection
+    steps: tuple[CompiledStep, ...]
+
+    def groups(self) -> list[Step]:
+        # 队列可以插入待办或重试，不能因此改变原始编译结果。
+        return [(step.kind, list(step.keys)) for step in self.steps]
+
+
+def compile_plan(selection: Selection, *, nte_extras=None) -> CompiledPlan:
+    """读取模块声明并展开操作，执行位置由步骤开始时的会话绑定决定。"""
+    groups = _expand(normalize_plan_keys(selection.keys), nte_extras=nte_extras)
+    return CompiledPlan(selection, tuple(
+        CompiledStep(kind, plan_target_game(kind, keys), tuple(keys)) for kind, keys in groups
+    ))
 
 
 def plan_target_game(kind: str, keys: list[str]) -> str:
@@ -81,6 +130,10 @@ def has_following_client(keys, groups) -> bool:
 
 
 def build_plan_groups(keys: list[str], *, nte_extras: list[str] | None = None) -> list[Step]:
+    return compile_plan(Selection(tuple(keys)), nte_extras=nte_extras).groups()
+
+
+def _expand(keys: list[str], *, nte_extras=None) -> list[Step]:
     """Turn the ordered schedule keys into executable plan groups.
 
     - 模块每日入口（``daily_entry()``）单独成组：引擎类每日（如鸣潮每日）编译为
@@ -89,7 +142,7 @@ def build_plan_groups(keys: list[str], *, nte_extras: list[str] | None = None) -
     - ``nte_extras`` 仅供测试显式指定异环每日附加任务，否则读取 config/nte.json。
     """
     plans: list[Step] = []
-    ordered = normalize_plan_keys(keys)
+    ordered = keys
     # 兼容旧计划同时含每日入口和同一主任务的独立卡片。
     pending = set(ordered)
     seen: set[str] = set()

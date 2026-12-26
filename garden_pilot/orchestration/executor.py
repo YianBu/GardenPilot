@@ -19,7 +19,7 @@ from ..games import get_game
 from ..input import GameInput
 from ..modules import REGISTRY
 from ..paths import TEMPLATE_DIR
-from ..results import confirm_weekly, result, task_result
+from ..results import confirm_weekly, resolve_completion, result, task_result
 from ..weekly import week_key, weekly_done, weekly_weekday
 from ..tasks import build_task, get_spec, group_by_game
 from ..window import (
@@ -65,6 +65,7 @@ class Worker(QObject):
         self.use_ocr = use_ocr
         self.foreground = foreground
         self.runner = None
+        self.capture_checkpoint = None
         self.current_key = ""
         self.stop_requested = False
         self.results: list[dict] = []
@@ -105,7 +106,8 @@ class Worker(QObject):
                 raise RuntimeError("未确认本周目标完成")
             row = task_result(key, outcome, evidence, started=started,
                               action=getattr(runner, "next_action", ""), seconds=elapsed())
-            if not getattr(runner, "test_mode", False):
+            steps = getattr(runner, "step_results", ())
+            if not getattr(runner, "test_mode", False) and resolve_completion("success", steps).outcome == "success":
                 confirm_weekly(row)
             self.results.extend(getattr(runner, "step_results", ()))
             self.results.append(row)
@@ -274,7 +276,12 @@ class Worker(QObject):
                         on_status=self.status.emit,
                         on_frame=self.preview.emit,
                     )
-                    if not self._run_one(key, runner):
+                    try:
+                        can_continue = self._run_one(key, runner)
+                    finally:
+                        if self.capture_checkpoint is not None and not self.stop_requested:
+                            self.capture_checkpoint(capture)
+                    if not can_continue:
                         self._skip(keys[index+1:], "blocked", "未确认可继续的界面")
                         break
         except StopRequested:

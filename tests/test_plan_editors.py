@@ -36,7 +36,16 @@ class EditorTests(TestCase):
         dialog.remove_button.click()
         self.assertFalse(dialog.game_buttons["nte_routine"].isChecked())
         self.assertEqual(dialog.values()["tasks"], ["daily", "dna_daily"])
-        plan = Plan("test", "清晨", "07:30", ["daily", "dna_daily"], timeout_hours=2, wait_previous=True)
+        self.assertFalse(dialog.values()["logoff_child_session"])
+        plan = Plan(
+            "test",
+            "清晨",
+            "07:30",
+            ["daily", "dna_daily"],
+            timeout_hours=2,
+            wait_previous=True,
+            logoff_child_session=True,
+        )
         edit = ScheduleDialog(plan=plan)
         self.addCleanup(edit.deleteLater)
         self.assertEqual(edit.values()["tasks"], plan.task_keys)
@@ -44,6 +53,7 @@ class EditorTests(TestCase):
         self.assertEqual(edit.values()["time"], "07:30")
         self.assertTrue(edit.values()["wait_previous"])
         self.assertFalse(edit.values()["exit_after"])
+        self.assertTrue(edit.values()["logoff_child_session"])
 
     def test_one_off_dates_wait_and_conflict(self):
         tomorrow = QDate.currentDate().addDays(1).toString("yyyy-MM-dd")
@@ -74,6 +84,41 @@ class EditorTests(TestCase):
         hud = RunHud()
         self.addCleanup(hud.deleteLater)
         self.addCleanup(hud.hide)
+        hud.present(running=True, caption="running", title="示例", rows=[HudRow("任务", state="done")])
+        self.assertTrue(hud.session_row.isHidden())
+        toggles = []
+        hud.session_toggled.connect(toggles.append)
+        hud.present(
+            running=True,
+            caption="running",
+            title="示例",
+            rows=[HudRow("任务", state="running", action="stop")],
+            session={
+                "status": "子会话 #12 · 运行中",
+                "tone": "running",
+                "checked": False,
+                "enabled": True,
+                "tooltip": "打开子会话监控窗口。",
+            },
+        )
+        self.assertTrue(hud.session_row.isVisibleTo(hud))
+        self.assertEqual(hud.session_status.text(), "子会话 #12 · 运行中")
+        self.assertFalse(hud.session_switch.isChecked())
+        self.assertTrue(hud.session_switch.isEnabled())
+        hud.session_switch.click()
+        self.assertEqual(toggles, [True])
+        hud.present(
+            running=True,
+            caption="running",
+            title="示例",
+            rows=[HudRow("任务", state="running", action="stop")],
+            passthrough=True,
+            session={"status": "子会话 #12 · 运行中", "tone": "running", "checked": True, "enabled": True},
+        )
+        self.assertTrue(hud.session_switch.isChecked())
+        self.assertFalse(hud.session_switch.isEnabled())
+        hud.present(running=False, caption="done", title="示例", rows=[HudRow("本次运行", "已完成", "done", "run")])
+        self.assertTrue(hud.session_row.isHidden())
         hud.present(running=True, caption="running", title="示例", rows=[HudRow("任务", state="done")])
         images = []
         for key, theme in THEMES.items():

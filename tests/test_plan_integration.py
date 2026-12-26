@@ -12,8 +12,14 @@ class TestPlanIntegration(unittest.TestCase):
         win = Mock()
         win._any_run_active.return_value = False
         win._plan_limits = None
-        win._auto_sequence_active = True
-        win.sequence.start_background_plan.return_value = True
+        win._auto_sequence_active = win._background_run_active = False
+        win._parallel_run = win._test_thread = win.worker = None
+        win.ww_engine_worker = win.nte_launch_worker = None
+        win._pending_closes = 0
+        win._auto_release_pending = False
+        win.sequence = AutoSequence(win)
+        win.sequence.start_background_plan = Mock(wraps=win.sequence.start_background_plan)
+        win._begin_auto_sequence.side_effect = win.sequence.begin_sequence
         return win
 
     def test_start_background_plan_arms_timer_and_passes_exit_options(self):
@@ -33,6 +39,44 @@ class TestPlanIntegration(unittest.TestCase):
         timer.start.assert_called_once()
         self.assertIsNotNone(win._plan_limits)
         self.assertTrue(win._plan_limits.exit_after)
+        self.assertFalse(win._plan_limits.logoff_child_session)
+
+    def test_start_background_plan_keeps_logoff_option(self):
+        plan = Plan("p", "A", "12:00", ["daily"], logoff_child_session=True)
+        win = self._make_start_win()
+        with patch("garden_pilot.orchestration.plan_limits.QTimer"):
+            GardenWindow._start_background_plan(win, ["daily"], "A", marker="p", plan=plan)
+
+        self.assertTrue(win._plan_limits.logoff_child_session)
+        self.assertFalse(win._plan_limits.exit_after)
+
+    def test_logoff_flush_waits_for_queue_and_runs_when_idle(self):
+        win = Mock()
+        win._child_session_logoff_pending = True
+        win._schedule_queue = []
+        win._any_run_active.return_value = False
+        win._logoff_child_session_after_plan = Mock()
+        with patch("garden_app.orch_plan.pending_group", return_value=[]):
+            GardenWindow._flush_child_session_logoff(win)
+        self.assertFalse(win._child_session_logoff_pending)
+        win._logoff_child_session_after_plan.assert_called_once_with()
+
+        win._child_session_logoff_pending = True
+        win._schedule_queue = [object()]
+        with patch("garden_app.orch_plan.pending_group", return_value=[]):
+            GardenWindow._flush_child_session_logoff(win)
+        self.assertTrue(win._child_session_logoff_pending)
+        win._logoff_child_session_after_plan.assert_called_once()
+
+    def test_logoff_child_session_after_plan_logs_message(self):
+        win = Mock()
+        win._append_schedule_log = Mock()
+        with patch(
+            "garden_pilot.child_session.logoff_after_plan",
+            return_value=(True, "已关闭并注销子会话。"),
+        ):
+            GardenWindow._logoff_child_session_after_plan(win)
+        win._append_schedule_log.assert_called_once_with("已关闭并注销子会话。")
 
     def test_start_background_plan_no_arm_when_sequence_refuses(self):
         plan = Plan("p", "A", "12:00", ["daily"], timeout_hours=2, exit_after=True)

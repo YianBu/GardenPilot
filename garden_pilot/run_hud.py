@@ -25,9 +25,10 @@ import sys
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -163,6 +164,7 @@ def _hud_colors():
     return dict(card=theme.card, border=theme.edge, text=theme.text,
                 secondary=theme.muted, muted=theme.muted, divider=theme.line,
                 run=theme.accent, pending_ring=theme.edge, glyph_mark=theme.card,
+                session_on=theme.accent,
                 done=theme.accent, running=seals["running"][2], failed=seals["failed"][2],
                 stop=seals["failed"][2], stopped=seals["stopped"][2],
                 radius=theme.radius, heading=theme.heading)
@@ -198,6 +200,11 @@ QPushButton#hudAction {{
 }}
 QPushButton#hudAction[tone="run"] {{ color: {run}; }}
 QPushButton#hudAction[tone="stop"] {{ color: {stop}; }}
+QFrame#hudSession {{
+    background: transparent; border: 0; border-top: 1px solid {divider};
+}}
+QLabel#hudSessionTitle {{ color: {text}; font-size: 12px; }}
+QLabel#hudSessionStatus {{ color: {secondary}; font-size: 11px; }}
 QFrame#hudFooter {{
     background: transparent; border: 0; border-top: 1px solid {divider};
 }}
@@ -316,6 +323,46 @@ class _Glyph(QWidget):
         painter.drawEllipse(ring)
 
 
+class _HudSwitch(QAbstractButton):
+    """Small pill switch for the child-session monitor row."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(30, 16)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._on = QColor("#2F7D5B")
+        self._off = QColor("#CFC5AE")
+        self._knob = QColor("#FFFDF8")
+
+    def set_colors(self, on, off, knob) -> None:
+        on, off, knob = QColor(on), QColor(off), QColor(knob)
+        if (on, off, knob) == (self._on, self._off, self._knob):
+            return
+        self._on, self._off, self._knob = on, off, knob
+        self.update()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        if not self.isEnabled():
+            painter.setOpacity(0.45)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._on if self.isChecked() else self._off)
+        painter.drawRoundedRect(QRectF(0.0, 0.0, w, h), h / 2.0, h / 2.0)
+        knob_x = w - h + 2.0 if self.isChecked() else 2.0
+        painter.setBrush(self._knob)
+        painter.drawEllipse(QRectF(knob_x, 2.0, h - 4.0, h - 4.0))
+
+
 class _HudRow(QFrame):
     action_clicked = Signal(str)
 
@@ -386,6 +433,7 @@ class RunHud(QWidget):
     run_requested = Signal()
     stop_requested = Signal()
     dismissed = Signal()
+    session_toggled = Signal(bool)
 
     CARD_WIDTH = 340
     SHADOW_PAD_X = 16
@@ -419,6 +467,10 @@ class RunHud(QWidget):
         self._caption_key = ""
         self._title_text = ""
         self._hint_text = ""
+        self._session: dict | None = None
+        self._session_interactive = True
+        self._session_status_text = ""
+        self._session_status_style = ""
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(
@@ -474,6 +526,24 @@ class RunHud(QWidget):
         self.rows_box.setSpacing(0)
         card_layout.addLayout(self.rows_box)
 
+        self.session_row = QFrame()
+        self.session_row.setObjectName("hudSession")
+        session_layout = QHBoxLayout(self.session_row)
+        session_layout.setContentsMargins(0, 8, 4, 0)
+        session_layout.setSpacing(8)
+        self.session_switch = _HudSwitch(self.session_row)
+        self.session_switch.toggled.connect(self._on_session_toggled)
+        session_layout.addWidget(self.session_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.session_title = QLabel("子会话监控")
+        self.session_title.setObjectName("hudSessionTitle")
+        session_layout.addWidget(self.session_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        session_layout.addStretch(1)
+        self.session_status = QLabel("")
+        self.session_status.setObjectName("hudSessionStatus")
+        session_layout.addWidget(self.session_status, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.session_row.hide()
+        card_layout.addWidget(self.session_row)
+
         self.footer = QFrame()
         self.footer.setObjectName("hudFooter")
         footer_layout = QHBoxLayout(self.footer)
@@ -505,6 +575,10 @@ class RunHud(QWidget):
             self._shadow.setColor(QColor(0, 0, 0, 110 if dark else 54))
             for row in self._rows:
                 row.glyph.set_state(row.glyph._state, palette)
+            self.session_switch.set_colors(
+                palette["session_on"], palette["pending_ring"], palette["card"]
+            )
+            self._render_session()
             self.update()
         return self._palette
 
@@ -517,8 +591,10 @@ class RunHud(QWidget):
         rows: list[HudRow],
         hint: str = "",
         passthrough: bool = False,
+        session: dict | None = None,
     ) -> None:
         palette = self._apply_palette()
+        self._session = dict(session) if session else None
         if running and not self._running:
             self._started_at = time.monotonic()
             self._frozen_elapsed = ""
@@ -560,6 +636,7 @@ class RunHud(QWidget):
         if self.close_button.isVisible() != interactive:
             self.close_button.setVisible(interactive)
         self.set_click_through(not interactive)
+        self._render_session(interactive)
 
         self._refresh_elapsed()
         if self._running:
@@ -592,6 +669,52 @@ class RunHud(QWidget):
             self.stop_requested.emit()
         elif kind == "run":
             self.run_requested.emit()
+
+    # ------------------------------------------------------ child session
+    @property
+    def session_state(self) -> dict | None:
+        return self._session
+
+    def _render_session(self, interactive: bool | None = None) -> None:
+        if interactive is not None:
+            self._session_interactive = bool(interactive)
+        session = self._session
+        visible = bool(session and session.get("visible", True))
+        if visible:
+            if self.session_row.isHidden():
+                self.session_row.show()
+        elif not self.session_row.isHidden():
+            self.session_row.hide()
+        if not session or not visible:
+            return
+        text = str(session.get("status") or "")
+        if text != self._session_status_text:
+            self._session_status_text = text
+            self.session_status.setText(text)
+        tone = str(session.get("tone") or "idle")
+        color_key = {"running": "running", "error": "failed", "idle": "secondary"}.get(
+            tone, "muted"
+        )
+        style = f"color: {self._palette.get(color_key, self._palette['secondary'])};"
+        if style != self._session_status_style:
+            self._session_status_style = style
+            self.session_status.setStyleSheet(style)
+        checked = bool(session.get("checked"))
+        if self.session_switch.isChecked() != checked:
+            self.session_switch.blockSignals(True)
+            self.session_switch.setChecked(checked)
+            self.session_switch.blockSignals(False)
+        enabled = bool(self._session_interactive and session.get("enabled", True))
+        if self.session_switch.isEnabled() != enabled:
+            self.session_switch.setEnabled(enabled)
+        tooltip = str(session.get("tooltip") or "")
+        if self.session_row.toolTip() != tooltip:
+            self.session_row.setToolTip(tooltip)
+
+    def _on_session_toggled(self, checked: bool) -> None:
+        if self._click_through or not self._session_interactive:
+            return
+        self.session_toggled.emit(bool(checked))
 
     def _on_close_clicked(self) -> None:
         self.dismissed.emit()

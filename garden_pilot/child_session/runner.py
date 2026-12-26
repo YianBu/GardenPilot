@@ -27,7 +27,7 @@ import traceback
 
 from . import host, protocol, win_api
 
-AGENT_VERSION = 2
+AGENT_VERSION = protocol.AGENT_VERSION
 STARTUP_CLEANUP_SECONDS = 180.0
 LOG_MAX_BYTES = 2 * 1024 * 1024
 _LONG_COMMANDS = ("run_worker", "run_engine", "launch", "close_session")
@@ -457,13 +457,20 @@ class RunnerServer:
                             "conn": conn,
                         }
                         self._active_conn = conn
-                    self._send_to(conn, {"id": rid, "ok": True})
-                    threading.Thread(
-                        target=self._execute,
-                        args=(cmd, dict(message), stop_event, conn),
-                        daemon=True,
-                        name=f"ChildRunnerJob-{cmd}",
-                    ).start()
+                    if not self._send_to(conn, {"id": rid, "ok": True}):
+                        self._end_job(stop_event)
+                        return
+                    try:
+                        threading.Thread(
+                            target=self._execute,
+                            args=(cmd, dict(message), stop_event, conn),
+                            daemon=True,
+                            name=f"ChildRunnerJob-{cmd}",
+                        ).start()
+                    except Exception as exc:
+                        self._end_job(stop_event)
+                        self._send_to(conn, {"event": "finished", "job_id": message["job_id"],
+                                             "ok": False, "error": f"子会话线程启动失败：{exc}"})
                 else:
                     self._send_to(conn, {"id": rid, "ok": False, "error": f"未知命令 {cmd}"})
         except Exception as exc:  # noqa: BLE001
@@ -485,10 +492,20 @@ class RunnerServer:
                 self._request_stop(lost_job)
 
     # ------------------------------------------------------------ execute
+    def _end_job(self, stop_event):
+        with self._lock:
+            active = self._active
+            if active is not None and active.get("stop_event") is stop_event:
+                self._active = None
+                self._active_conn = None
+                self._busy = False
+
     def _execute(self, cmd: str, req: dict, stop_event: threading.Event, conn) -> None:
         result = {"ok": False, "stopped": False, "error": "", "results": [], "failures": []}
         try:
-            if cmd == "run_worker":
+            if stop_event.is_set():
+                result["stopped"] = True
+            elif cmd == "run_worker":
                 result = self._run_worker(req, stop_event, conn)
             elif cmd == "run_engine":
                 result = self._run_engine(req, stop_event, conn)
@@ -513,13 +530,7 @@ class RunnerServer:
             message = dict(result)
             message["event"] = "finished"
             message["job_id"] = req["job_id"]
-            with self._lock:
-                active = self._active
-                if active is not None and active.get("stop_event") is stop_event:
-                    self._active = None
-                    self._active_conn = None
-                    self._busy = False
-
+            self._end_job(stop_event)
             self._send_to(conn, message)
 
     def _event_sender(self, conn, job_id):
@@ -547,6 +558,15 @@ class RunnerServer:
                 self._send_to(conn, {"event": "frame", "job_id": job_id}, data.tobytes())
         except Exception as exc:
             self.log(f"preview: {exc}")
+
+    def _checkpoint(self, capture, preview):
+        """复用当前任务的截图会话。部分引擎不会主动推送预览。"""
+        try:
+            frame = capture.grab()
+            if frame is not None and not getattr(capture, "last_black_frame", False):
+                preview(frame)
+        except Exception as exc:
+            self.log(f"任务结束帧不可用：{exc}")
 
     def _run_worker(self, req: dict, stop_event: threading.Event, conn) -> dict:
         from garden_pilot.modules import REGISTRY
@@ -591,15 +611,26 @@ class RunnerServer:
                 last_preview = now
                 self._send_preview(conn, req["job_id"], frame)
 
+        def checkpoint(capture):
+            if time.monotonic() - last_preview >= 2:
+                self._checkpoint(capture, preview)
+
+        worker.capture_checkpoint = checkpoint
         worker.preview.connect(preview)
         worker.failed.connect(on_failed)
         worker.finished.connect(finished.set)
         worker.run()
         finished.wait(1.0)
+        from garden_pilot.results import resolve_completion
+
+        final = resolve_completion(
+            "stopped" if worker.stop_requested else "success",
+            worker.results, required=keys, failures=worker.failures,
+        )
         return {
-            "ok": True,
-            "stopped": bool(worker.stop_requested),
-            "error": "",
+            "ok": final.outcome == "success",
+            "stopped": final.outcome == "stopped",
+            "error": final.error,
             "results": list(worker.results),
             "failures": list(worker.failures),
         }
@@ -616,7 +647,7 @@ class RunnerServer:
         def sample():
             from garden_pilot.evidence import WindowFrameSource
 
-            source = WindowFrameSource("wuthering")
+            source = WindowFrameSource("wuthering", prefer_wgc=False)
             try:
                 while not finished.is_set():
                     self._send_preview(conn, req["job_id"], source())

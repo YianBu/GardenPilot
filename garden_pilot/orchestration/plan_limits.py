@@ -1,11 +1,22 @@
 from PySide6.QtCore import QTimer, Qt
 
 
+def _deferred_work_pending() -> bool:
+    """计划主体结束后是否还有延后执行的工作（如异环清活力待办）。"""
+    try:
+        from . import plan as orch_plan
+
+        return bool(orch_plan.pending_group())
+    except Exception:  # noqa: BLE001 - 查询失败不阻止注销
+        return False
+
+
 class PlanLimits:
-    """计划级超时与退出控制：每次调度一个对象，外部挂在 win._plan_limits。"""
+    """计划级超时、退出与子会话注销控制：每次调度一个对象，外部挂在 win._plan_limits。"""
 
     def __init__(self, win, plan):
         self.win = win
+        self._run = None
         self.timer = None
         try:
             hours = int(getattr(plan, "timeout_hours", 0) or 0)
@@ -13,6 +24,9 @@ class PlanLimits:
             hours = 0
         self.timeout_hours = max(0, min(24, hours))
         self.exit_after = bool(getattr(plan, "exit_after", False))
+        self.logoff_child_session = bool(
+            getattr(plan, "logoff_child_session", False)
+        )
         self.timed_out = False
 
     def _is_current(self):
@@ -65,6 +79,7 @@ class PlanLimits:
         if prun is not None and prun.aborted:
             return
         self.timed_out = True
+        win._child_session_logoff_pending = False
         name = win._background_plan_name or ""
         message = "计划%s超过 %d 小时限制，已请求停止" % (name, self.timeout_hours)
         win._auto_run_failed = True
@@ -83,16 +98,42 @@ class PlanLimits:
         self._stop_timer()
         if not self._is_current():
             return False
-        if self.timed_out or not self.exit_after:
+        if self.timed_out:
+            win._child_session_logoff_pending = False
             self.cancel()
             return False
+        pending = bool(getattr(win, "_child_session_logoff_pending", False))
+        logoff = bool(self.logoff_child_session or pending)
         if win._schedule_queue:
-            win._append_schedule_log("仍有排队计划，本次不退出 GardenPilot。")
+            if logoff:
+                win._child_session_logoff_pending = True
+                win._append_schedule_log("仍有排队计划，全部完成后再注销子会话。")
+            if self.exit_after:
+                win._append_schedule_log("仍有排队计划，本次不退出 GardenPilot。")
             self.cancel()
             return False
-        win._append_schedule_log("计划已完成，准备退出 GardenPilot。")
-        QTimer.singleShot(500, self._try_quit)
-        return True
+        if logoff:
+            self._run = getattr(getattr(win, "sequence", None), "run", None)
+            win._child_session_logoff_pending = False
+            win._append_schedule_log("计划已完成，准备注销子会话。")
+            QTimer.singleShot(500, self._try_logoff)
+        if self.exit_after:
+            win._append_schedule_log("计划已完成，准备退出 GardenPilot。")
+            QTimer.singleShot(500, self._try_quit)
+            return True
+        self.cancel()
+        return False
+
+    def _try_logoff(self):
+        win = self.win
+        if self._run is not None and getattr(win.sequence, "run", None) is not self._run:
+            return
+        if win._any_run_active():
+            return
+        if win._schedule_queue or _deferred_work_pending():
+            win._child_session_logoff_pending = True
+            return
+        win._logoff_child_session_after_plan()
 
     def _try_quit(self):
         win = self.win

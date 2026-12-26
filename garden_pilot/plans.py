@@ -74,6 +74,7 @@ class Plan:
     enabled: bool = True
     timeout_hours: int = 0
     exit_after: bool = False
+    logoff_child_session: bool = False
     wait_previous: bool = False
     windows_trigger: bool = False
     windows_time: str = ""
@@ -162,6 +163,7 @@ class Plan:
             enabled=bool(raw.get("enabled", True)),
             timeout_hours=max(0, int(raw.get("timeout_hours", 0) or 0)),
             exit_after=bool(raw.get("exit_after", False)),
+            logoff_child_session=bool(raw.get("logoff_child_session", False)),
             wait_previous=bool(raw.get("wait_previous", False)),
             windows_trigger=bool(raw.get("windows_trigger", False)),
             windows_time=str(raw.get("windows_time") or "").strip(),
@@ -356,6 +358,25 @@ class OneOffPlan:
             created_at=str(raw.get("created_at") or ""),
             updated_at=str(raw.get("updated_at") or ""),
         )
+
+
+def occurrence_key(item, date_text: str) -> str:
+    """一次触发的自然日身份，与逻辑日的任务防重标记分开。"""
+    kind = "once" if isinstance(item, OneOffPlan) else "recurring"
+    return f"{date_text}|{kind}|{item.id}|{item.time_text}"
+
+
+def queue_expired(item, now: datetime, reset_hour: int) -> bool:
+    from .weekly import week_key
+
+    if isinstance(item, OneOffPlan) and not item.applies_on(now.date().isoformat()):
+        return True
+    scheduled = getattr(item, "_queued_for", None)
+    if scheduled is None:
+        return False
+    offset = timedelta(hours=max(0, min(23, int(reset_hour))))
+    return ((scheduled - offset).date() != (now - offset).date()
+            or week_key(scheduled) != week_key(now))
 
 
 def load_one_off_plans() -> list[OneOffPlan]:
