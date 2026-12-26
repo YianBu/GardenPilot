@@ -1,8 +1,7 @@
-"""运行编排 · 客户端轨 / 云游戏轨并行计划控制器。
+"""运行编排 · 仅用于历史兼容测试的并行计划控制器。
 
-当一份计划同时包含客户端游戏（鸣潮 / 异环）与云游戏（二重螺旋）任务时，
-两条轨道并行推进、各自行内串行：每轨独立管理当前步骤、报告记录器与游戏关闭；
-轨道切换游戏前等待上一款完全退出，全部轨道完成后聚合摘要并发送通知。
+每轨复用单队列的 SerialRun，独立管理报告记录器与游戏关闭。
+实际计划统一由 AutoSequence 调度。
 
 每个步骤都通过统一执行器（``orchestration.steps.StepExecutor``）运行：任务线程由
 ``WorkerStepExecutor`` 执行；完整引擎与游戏启动器由模块声明的执行器执行
@@ -28,6 +27,7 @@ from ..tasks import get_spec, report_task_label, schedule_plan_name, task_names
 from ..ui_common import TaskBoard
 from ..window import ensure_game_window_size, find_game_window
 from .plan import ENGINE_STEP, WORKER_STEP, build_plan_groups, continues_same_game, current_actions, has_following_client, pending_group, plan_target_game, report_keys
+from .serial import Advance, Phase
 from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision
 from .steps import LAUNCHER_KIND, StepExecutor, WorkerStepExecutor
 from .summary import aggregate_parallel_summary
@@ -38,6 +38,18 @@ class ParallelLanes:
 
     def __init__(self, win) -> None:
         self.win = win
+
+    def _later(self, lane: AutoLaneState, delay: int, callback) -> None:
+        """轨道名可复用，延时操作只对原轨道的原阶段生效。"""
+        token = lane.progress.token
+
+        def invoke():
+            run = self.win._parallel_run
+            if (run is not None and not run.aborted and not run.finished
+                    and run.lanes.get(lane.lane_id) is lane and lane.progress.accepts(token)):
+                callback()
+
+        QTimer.singleShot(delay, invoke)
 
     def start_background_plan(
         self,
@@ -107,9 +119,7 @@ class ParallelLanes:
         self.win._append_schedule_log("并行计划轨道：" + lane_text)
         self.win._refresh_run_indicators()
         for lane in lanes:
-            QTimer.singleShot(
-                0, lambda lane_id=lane.lane_id: self.win._advance_parallel_lane(lane_id)
-            )
+            self._later(lane, 0, lambda lid=lane.lane_id: self.win._advance_parallel_lane(lid))
         return True
 
     def format_status(self) -> str:
@@ -210,16 +220,13 @@ class ParallelLanes:
             return
         if lane.active_kind or lane.executor is not None:
             return
-        if not lane.groups and not lane.tail_checked and not self.win._schedule_queue:
-            lane.tail_checked = True
-            lane.groups.extend(pending_group(lane.task_keys))
-        if not lane.groups:
+        if lane.progress.phase != Phase.READY:
+            return
+        step = lane.progress.take()
+        if step is None:
             self.win._finish_parallel_lane(lane_id)
             return
-        kind, keys = lane.groups.pop(0)
-        keys = list(keys)
-        lane.current_kind = kind
-        lane.current_keys = list(keys)
+        kind, keys = step
         lane.step_failed = False
         lane.step_error = ""
         target_game = plan_target_game(kind, keys)
@@ -238,26 +245,18 @@ class ParallelLanes:
         lane = run.lanes.get(lane_id)
         if lane is None or lane.done:
             return
-        kind = lane.current_kind
-        keys = list(lane.current_keys)
         if not ok:
-            if kind and keys:
-                lane.groups.insert(0, (kind, keys))
-            lane.current_kind = ""
-            lane.current_keys = []
-
-            def retry() -> None:
-                if self.win._parallel_run is run and not lane.done:
-                    self.win._advance_parallel_lane(lane_id)
-
-            QTimer.singleShot(3000, retry)
+            if lane.progress.retry():
+                self._later(lane, 3000, lambda: self.win._advance_parallel_lane(lane_id))
             return
-        self.win._start_parallel_lane_step(lane_id, lane, kind, keys)
+        self.win._start_parallel_lane_step(lane_id, lane, lane.current_kind, lane.current_keys)
 
     # ------------------------------------------------------- step executors
     def start_lane_step(
         self, lane_id: str, lane: AutoLaneState, kind: str, keys: list[str]
     ) -> None:
+        if not lane.progress.launch():
+            return
         keys = list(keys)
         target_game = plan_target_game(kind, keys)
         if not target_game and keys:
@@ -286,12 +285,7 @@ class ParallelLanes:
             "自动模式启动：" + lane.active_label + f"（{lane.label}）", board
         )
         self.win._append_schedule_log(f"开始模块（{lane.label}）：{lane.active_label}")
-        QTimer.singleShot(
-            delay,
-            lambda lid=lane_id, ks=keys, k=kind: self.start_lane_executor(
-                lid, ks, k, True
-            ),
-        )
+        self._later(lane, delay, lambda: self.start_lane_executor(lane_id, keys, kind, True))
 
     def _fail_lane_step(self, lane_id: str, lane: AutoLaneState, message: str) -> None:
         self.win.append_log("自动模式：" + message, lane.target)
@@ -303,8 +297,6 @@ class ParallelLanes:
             lane.recorder = self.win._unstarted_report(lane.current_keys, message, scheduled=True)
             self.finish_lane_report(lane, "failed", message, blocking=True)
         lane.active_kind = ""
-        lane.current_kind = ""
-        lane.current_keys = []
         self.set_lane_status(lane, "运行失败", lane.target)
         self.win._append_schedule_log(f"{lane.label}失败：{message}")
         self.schedule_lane_advance(lane_id, 0)
@@ -597,20 +589,23 @@ class ParallelLanes:
             executor.show_results(target)
         exit_game = lane.run_exit_game
         lane.run_exit_game = False
+        token = lane.progress.token
 
         def advance() -> None:
+            if self.win._parallel_run is not run or not lane.progress.accepts(token):
+                return
             if run.aborted or stopped:
-                lane.done = True
+                lane.progress.finish()
                 self.win._maybe_finalize_aborted_parallel_run()
                 return
             self.schedule_lane_advance(lane_id, delay)
 
         def after_report() -> None:
+            if self.win._parallel_run is not run or not lane.progress.accepts(token):
+                return
             lane.step_failed = False
             lane.step_error = ""
             lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
             if exit_game and not stopped and outcome == "success":
                 self.win._close_lane_target_game(
                     lane, target, on_done=lambda _ok: advance()
@@ -648,9 +643,7 @@ class ParallelLanes:
             lane.target.set_running(False)
         if run.aborted or cancelled:
             lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
-            lane.done = True
+            lane.progress.finish()
             self.win._maybe_finalize_aborted_parallel_run()
             return
         if ok:
@@ -667,8 +660,6 @@ class ParallelLanes:
             lane.target.set_status("启动失败")
         self.win.append_log(f"自动模式：未能启动{game_name}，跳过本项。", lane.target)
         lane.active_kind = ""
-        lane.current_kind = ""
-        lane.current_keys = []
         self.schedule_lane_advance(lane.lane_id, 0)
 
     def _launch_exit_watchdog(self, lane_id: str, executor) -> None:
@@ -708,9 +699,12 @@ class ParallelLanes:
             self.start_lane_executor(lane_id, list(keys), kind, allow_launch)
 
     def schedule_lane_advance(self, lane_id: str, delay: int = 600) -> None:
-        QTimer.singleShot(
-            int(delay), lambda lid=lane_id: self.win._wait_and_advance_parallel_lane(lid, 0)
-        )
+        run = self.win._parallel_run
+        if run is None or run.aborted or run.finished:
+            return
+        lane = run.lanes.get(lane_id)
+        if lane is not None and lane.progress.drain(time.monotonic(), timeout=60):
+            self._later(lane, int(delay), lambda: self.win._wait_and_advance_parallel_lane(lane_id, 0))
 
     def wait_and_advance_lane(
         self, lane_id: str, attempts: int = 0
@@ -719,26 +713,24 @@ class ParallelLanes:
         if run is None or run.aborted or run.finished:
             return
         lane = run.lanes.get(lane_id)
-        if lane is None or lane.done:
+        if lane is None or lane.progress.phase != Phase.DRAINING:
             return
-        if lane.executor is not None or lane.active_kind:
-            if attempts > 300:
-                lane.failed = True
-                lane.error = "上一模块超过 60 秒仍未退出，已停止并行计划。"
-                self.win.append_log(
-                    f"{lane.label}：上一模块超过 60 秒仍未退出，停止后续模块。"
-                )
-                self.win._append_schedule_log(
-                    f"{lane.label}：上一模块未退出，停止后续模块。"
-                )
-                self.win._abort_parallel_run(mark_done=False)
-                return
-            QTimer.singleShot(
-                200,
-                lambda: self.win._wait_and_advance_parallel_lane(lane_id, attempts + 1),
-            )
-            return
-        self.win._advance_parallel_lane(lane_id)
+        decision = lane.progress.advance(
+            time.monotonic(), busy=lane.executor is not None or bool(lane.active_kind),
+            queued=bool(self.win._schedule_queue), pending_group=pending_group,
+        )
+        if decision == Advance.TIMEOUT:
+            lane.failed = True
+            lane.error = "上一模块超过 60 秒仍未退出，已停止并行计划。"
+            self.win.append_log(f"{lane.label}：上一模块超过 60 秒仍未退出，停止后续模块。")
+            self.win._append_schedule_log(f"{lane.label}：上一模块未退出，停止后续模块。")
+            self.win._abort_parallel_run(mark_done=False)
+        elif decision in (Advance.WAIT, Advance.LOG_WAIT):
+            self._later(lane, 200, lambda: self.win._wait_and_advance_parallel_lane(lane_id, attempts + 1))
+        elif decision == Advance.COMPLETE:
+            self.win._finish_parallel_lane(lane_id)
+        else:
+            self.win._advance_parallel_lane(lane_id)
 
     def release_lane_game(
         self, lane: AutoLaneState, next_game: str, on_result=None
@@ -859,10 +851,8 @@ class ParallelLanes:
         def complete() -> None:
             if lane.recorder is not None:
                 self.win._finish_lane_report(lane, "stopped", "任务未开始", blocking=True)
-            lane.done = True
+            lane.progress.finish()
             lane.active_kind = ""
-            lane.current_kind = ""
-            lane.current_keys = []
             state_text = "运行失败" if lane.failed else "已完成"
             self.win._set_lane_status(lane, state_text, lane.target)
             self.win._append_schedule_log(f"{lane.label}完成（{state_text}）。")
@@ -945,7 +935,7 @@ class ParallelLanes:
                         pass
                 else:
                     lane.active_kind = ""
-                    lane.done = True
+                    lane.progress.finish()
                 if lane.target is not None:
                     try:
                         stop_button = getattr(lane.target, "stop_button", None)
@@ -971,7 +961,7 @@ class ParallelLanes:
             if lane.recorder is not None:
                 self.win._finish_lane_report(lane, "stopped", "", blocking=True)
             lane.active_kind = ""
-            lane.done = True
+            lane.progress.finish()
         self.win._finalize_parallel_abort()
 
     def finalize_abort(self) -> None:

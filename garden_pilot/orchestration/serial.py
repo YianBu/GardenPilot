@@ -1,4 +1,4 @@
-"""单队列执行状态。时钟、待办查询、运行锁由调用者提供，无 Qt 依赖。"""
+"""单队列与历史并行轨道共用的串行执行状态。时钟、待办查询、运行锁由调用者提供。"""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ class SerialRun:
     current: Step | None = field(default=None, init=False)
     attempt: int = field(default=0, init=False)
     _deadline: float | None = field(default=None, init=False)
-    _notified: bool = field(default=False, init=False)
+    _notify_at: float | None = field(default=None, init=False)
 
     def __post_init__(self):
         self.pending = [(kind, list(keys)) for kind, keys in self.pending]
@@ -74,11 +74,11 @@ class SerialRun:
         self._enter(Phase.RUNNING)
         return True
 
-    def drain(self, now: float):
+    def drain(self, now: float, *, timeout: float = 120):
         if self.phase in (Phase.DRAINING, Phase.FINISHED):
             return False
-        self._deadline = now + 120
-        self._notified = False
+        self._deadline = now + timeout
+        self._notify_at = now + 2
         self._enter(Phase.DRAINING)
         return True
 
@@ -90,8 +90,8 @@ class SerialRun:
                 self.drain(now)
             if now >= self._deadline:
                 return Advance.TIMEOUT
-            if not self._notified and now >= self._deadline - 118:
-                self._notified = True
+            if self._notify_at is not None and now >= self._notify_at:
+                self._notify_at = None
                 return Advance.LOG_WAIT
             return Advance.WAIT
         self._deadline = None

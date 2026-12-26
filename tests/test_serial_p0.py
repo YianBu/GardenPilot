@@ -15,8 +15,11 @@ from garden_pilot import child_session, run_reports
 from garden_pilot.child_session import config
 from garden_pilot.child_session.client import RunnerClient
 from garden_pilot.child_session.runner import RunnerServer
+from garden_pilot.orchestration.lanes import ParallelLanes
 from garden_pilot.orchestration.plan import build_plan_groups, plan_target_game
 from garden_pilot.orchestration.sequence import AutoSequence
+from garden_pilot.orchestration.serial import Phase
+from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
 from garden_pilot.plans import Plan, normalize_plan_keys
 from garden_pilot.window_reports import ReportsWindowMixin
 
@@ -159,6 +162,93 @@ class RunnerFailureTests(unittest.TestCase):
         self.assertEqual([m["cmd"] for m in messages], ["run_worker", "stop"])
         self.assertEqual(messages[0]["job_id"], messages[1]["job_id"])
         self.assertFalse(client._pending)
+
+
+class LegacyLaneProgressTests(unittest.TestCase):
+    """兼容轨道只推进模拟时钟，不创建窗口或执行器。"""
+
+    def setUp(self):
+        self.timers = []
+        timer = self.enterContext(patch("garden_pilot.orchestration.lanes.QTimer"))
+        timer.singleShot.side_effect = lambda delay, callback: self.timers.append((delay, callback))
+        self.clock = self.enterContext(patch("garden_pilot.orchestration.lanes.time"))
+        self.clock.monotonic.return_value = 10
+        self.tail = self.enterContext(patch("garden_pilot.orchestration.lanes.pending_group", return_value=[]))
+        self.win = Mock(_lane_release_pending=set(), _schedule_queue=[], boards={})
+        self.lanes = ParallelLanes(self.win)
+        self.lanes.start_lane_executor = Mock()
+        self.win._advance_parallel_lane = self.lanes.advance_lane
+        self.win._start_parallel_lane_step = self.lanes.start_lane_step
+        self.win._wait_and_advance_parallel_lane = self.lanes.wait_and_advance_lane
+        self.win._finish_parallel_lane = self.lanes.finish_lane
+
+    def next_timer(self, expected_delay):
+        delay, callback = self.timers.pop(0)
+        self.assertEqual(delay, expected_delay)
+        return callback
+
+    def new_lane(self):
+        lane = AutoLaneState("client", "客户端", ["daily"], [("engine", ["daily"])])
+        self.win._parallel_run = ParallelAutoRun("测试", "", lane.task_keys, [lane])
+        self.lanes.advance_lane("client")
+        return lane
+
+    def test_retry_drain_and_tail_ignore_previous_phase(self):
+        self.win._release_lane_game_for_next.side_effect = [False, True, True]
+        self.tail.return_value = [("worker", ["garden"])]
+        lane = self.new_lane()
+        self.assertEqual(lane.progress.phase, Phase.SWITCHING)
+        self.lanes.resume_lane_release("client", False)
+        self.assertEqual(lane.groups, [("engine", ["daily"])])
+        self.next_timer(3000)()
+        self.assertEqual(lane.progress.attempt, 2)
+        launch = self.next_timer(300)
+        launch()
+        self.lanes.start_lane_executor.assert_called_once_with("client", ["daily"], "engine", True)
+        lane.active_kind = ""
+        lane.executor = object()
+        self.lanes.schedule_lane_advance("client")
+        self.next_timer(600)()
+        self.assertEqual(lane.progress.phase, Phase.DRAINING)
+        self.tail.assert_not_called()
+        lane.executor = None
+        self.next_timer(200)()
+        self.assertEqual(lane.current_keys, ["garden"])
+        launch()
+        self.assertEqual(self.lanes.start_lane_executor.call_count, 1)
+        self.next_timer(0)()
+        self.lanes.start_lane_executor.assert_called_with("client", ["garden"], "worker", True)
+        lane.active_kind = ""
+        self.lanes.schedule_lane_advance("client")
+        self.next_timer(600)()
+        self.tail.assert_called_once_with(["daily"])
+        self.assertTrue(lane.done)
+        self.win._maybe_finish_parallel_run.assert_called_once()
+
+    def test_old_start_and_wait_cannot_act_on_reused_lane_id(self):
+        self.new_lane()
+        launch = self.next_timer(300)
+        old = self.new_lane()
+        launch()
+        self.lanes.start_lane_executor.assert_not_called()
+        self.next_timer(300)()
+        old.active_kind = ""
+        self.lanes.schedule_lane_advance("client")
+        wait = self.next_timer(600)
+        new = self.new_lane()
+        self.next_timer(300)()
+        new.active_kind = ""
+        new.executor = object()
+        self.lanes.schedule_lane_advance("client")
+        self.clock.monotonic.return_value = 69.9
+        self.next_timer(600)()
+        self.clock.monotonic.return_value = 70
+        wait()
+        self.assertFalse(new.failed)
+        self.win._abort_parallel_run.assert_not_called()
+        self.next_timer(200)()
+        self.assertTrue(new.failed)
+        self.win._abort_parallel_run.assert_called_once_with(mark_done=False)
 
 
 class LocationTests(unittest.TestCase):

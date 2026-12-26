@@ -7,6 +7,8 @@ from datetime import datetime
 from enum import Enum, auto
 from typing import Callable
 
+from .serial import Phase, SerialRun
+
 
 class ReleaseDecision(Enum):
     RELEASED = auto()
@@ -62,9 +64,8 @@ class AutoLaneState:
         self.lane_id = lane_id
         self.label = label
         self.task_keys = list(task_keys)
-        self.groups = list(groups)
-        self.current_kind = ""
-        self.current_keys: list[str] = []
+        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.progress = SerialRun(tuple(task_keys), groups, self.started_at)
         self.active_label = ""
         self.active_game = ""
         self.release_wait: GameReleaseWait | None = None
@@ -80,13 +81,28 @@ class AutoLaneState:
         self.summaries: list[dict] = []
         self.error = ""
         self.failed = False
-        self.tail_checked = False
         self.step_failed = False
         self.step_error = ""
         self.last_status = ""
         self.stopping = False
-        self.done = False
-        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    @property
+    def done(self) -> bool:
+        return self.progress.phase == Phase.FINISHED
+
+    @property
+    def groups(self):
+        return self.progress.pending
+
+    @property
+    def current_kind(self) -> str:
+        step = self.progress.current
+        return step[0] if step and self.progress.phase != Phase.DRAINING else ""
+
+    @property
+    def current_keys(self) -> list[str]:
+        step = self.progress.current
+        return list(step[1]) if step and self.progress.phase != Phase.DRAINING else []
 
 
 class ParallelAutoRun:
