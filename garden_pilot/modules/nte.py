@@ -260,7 +260,7 @@ class NteModule(BaseGameModule):
         try:
             from ..nte.settings import load_settings
 
-            extras = list(load_settings().extra_tasks)
+            extras = list(load_settings(create_missing=False).extra_tasks)
         except Exception:
             extras = []
         from ..nte.settings import active_nte_extras
@@ -298,10 +298,20 @@ class NteModule(BaseGameModule):
     def capture_backend_warning(self, backend: str) -> str:
         if backend == "WGC":
             return ""
+        from ..child_session import in_runner
+
+        if in_runner():
+            # 子会话里异环游戏窗口主动使用 PrintWindow，避免 windows_capture 的 WGC 原生崩溃。
+            return ""
         return (
             "警告：异环客户端以管理员权限运行，当前抓图回退到桌面捕获；"
             "请以管理员身份重启 GardenPilot，否则自动登录和后台点击可能失效。"
         )
+
+    def prefer_wgc_capture(self, *, in_child_session: bool = False) -> bool:
+        # windows_capture 的 WGC 在子会话里捕获刚启动的异环窗口会出现原生访问冲突
+        # （windows_capture.pyd 0xc0000005），子会话改用已验证可用的 PrintWindow。
+        return not in_child_session
 
     def build_task(self, key: str, ctx: RunContext):
         from ..nte.settings import load_settings

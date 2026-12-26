@@ -618,7 +618,7 @@ class NteGiftPanel(QWidget):
         title = QLabel("羁遇赠礼")
         title.setObjectName("sectionTitle")
         header.addWidget(title)
-        hint = QLabel("新增/更新角色后，点击礼物卡片设置优先级；运行时会按截图匹配并核对赠送次数。")
+        hint = QLabel("新增/更新角色后，点击礼物卡片设置优先级；运行时会按角色头像定位目标、按截图匹配礼物并核对赠送次数。")
         hint.setObjectName("hint")
         header.addWidget(hint)
         header.addStretch(1)

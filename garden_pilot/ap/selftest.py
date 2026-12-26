@@ -338,13 +338,13 @@ def check_ap_module_specs() -> None:
     from garden_pilot.ap.settings import ApSettings
 
     original_loader = ap_settings_module.load_settings
-    ap_settings_module.load_settings = lambda: ApSettings(
+    ap_settings_module.load_settings = lambda **kwargs: ApSettings(
         extra_tasks=["ap_home_daily", "ap_home_order"]
     )
     try:
         assert module.daily_expansion("ap_daily") == ["ap_home_daily", "ap_home_order"]
         assert module.daily_expansion("ap_home_daily") == []
-        ap_settings_module.load_settings = lambda: ApSettings(extra_tasks=[])
+        ap_settings_module.load_settings = lambda **kwargs: ApSettings(extra_tasks=[])
         assert module.daily_expansion("ap_daily") == []
     finally:
         ap_settings_module.load_settings = original_loader

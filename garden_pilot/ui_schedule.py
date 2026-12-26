@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from PySide6.QtCore import QDate, QMimeData, Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QDrag
+from PySide6.QtCore import QDate, QDateTime, QRectF, QMimeData, Qt, QTime, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QAbstractItemView,
-    QAbstractSpinBox,
     QApplication,
     QCheckBox,
-    QComboBox,
     QDateEdit,
     QDialog,
     QFrame,
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStackedLayout,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -38,238 +38,285 @@ from .plans import (
     OneOffPlan,
     Plan,
     normalize_plan_keys,
-    split_plan_lanes,
-    task_lane,
+    runs_last,
 )
 from .ui_art import STATE_INK, set_symbol
-from .ui_theme import ACCENT_HOVER, TEXT_SECONDARY, set_themed_style
+from .ui_landscapes import landscape
+from .ui_theme import current_theme, ACCENT_HOVER, TEXT_SECONDARY, set_themed_style
 from .tasks import (
     SCHEDULE_MODULES,
     get_spec,
-    group_task_keys,
     schedule_plan_name,
 )
 from .ui_common import repolish as _repolish
 
 
+class _EditorBanner(QFrame):
+    """Short, themed title strip shared by both plan editors."""
+
+    def __init__(self, title, detail):
+        super().__init__()
+        self.setFixedHeight(84)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(19, 10, 12, 12)
+        layout.setSpacing(2)
+        layout.addWidget(_label(title, "editorTitle"))
+        layout.addWidget(_label(detail, "paperHint"))
+
+    def paintEvent(self, event):
+        theme = current_theme()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            bounds = QRectF(self.rect())
+            clip = QPainterPath()
+            clip.addRoundedRect(bounds, theme.radius, theme.radius)
+            painter.setClipPath(clip)
+            painter.fillRect(bounds, theme.soft)
+            art = QRectF(self.width() - 212, -5, 218, 92)
+            painter.setClipRect(art, Qt.IntersectClip)
+            landscape(theme, "preview").render(painter, art)
+            fade = QLinearGradient(art.left(), 0, art.left() + 92, 0)
+            color = QColor(theme.soft)
+            fade.setColorAt(0, color)
+            color.setAlpha(0)
+            fade.setColorAt(1, color)
+            painter.fillRect(art, fade)
+
+
+def _label(text, name="settingTitle"):
+    label = QLabel(text)
+    label.setObjectName(name)
+    return label
+
+
+def _editor(dialog, title, detail, width):
+    dialog.setWindowTitle(title)
+    dialog.setModal(True)
+    dialog.setMinimumWidth(width)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(20, 18, 20, 18)
+    layout.setSpacing(16)
+    layout.addWidget(_EditorBanner(title, detail))
+    return layout
+
+
+def _panel(layout):
+    frame = QFrame()
+    frame.setObjectName("paperPanel")
+    body = QVBoxLayout(frame)
+    body.setContentsMargins(16, 14, 16, 15)
+    body.setSpacing(10)
+    layout.addWidget(frame)
+    return body
+
+
+def _fields(layout, *items):
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(14)
+    grid.setVerticalSpacing(6)
+    for i, (caption, control, stretch) in enumerate(items):
+        label = _label(caption)
+        label.setBuddy(control)
+        control.setMinimumHeight(36)
+        grid.addWidget(label, 0, i)
+        grid.addWidget(control, 1, i)
+        grid.setColumnStretch(i, stretch)
+    layout.addLayout(grid)
+
+
+def _choices(layout, items, *, exclusive=False):
+    row = QHBoxLayout()
+    row.setSpacing(8)
+    buttons = {}
+    for key, title, description in items:
+        button = QPushButton(title)
+        button.setObjectName("gameChoice")
+        button.setAutoDefault(False)
+        button.setMinimumHeight(38)
+        button.setCheckable(True)
+        button.setAutoExclusive(exclusive)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip(description)
+        button.toggled.connect(
+            lambda active, b=button: set_symbol(b, "done" if active else ("pending" if exclusive else "plus"), 15)
+        )
+        set_symbol(button, "pending" if exclusive else "plus", 15)
+        row.addWidget(button, 1)
+        buttons[key] = button
+    layout.addLayout(row)
+    return buttons
+
+
+def _footer(dialog, layout, action):
+    row = QHBoxLayout()
+    summary = _label("", "paperHint")
+    row.addWidget(summary, 1)
+    cancel = QPushButton("取消")
+    cancel.setAutoDefault(False)
+    cancel.clicked.connect(dialog.reject)
+    save = QPushButton(action)
+    save.setObjectName("start")
+    save.setDefault(True)
+    save.clicked.connect(dialog.accept)
+    for button in (cancel, save):
+        button.setMinimumSize(86, 38)
+        row.addWidget(button)
+    layout.addLayout(row)
+    return summary, save
+
+
+class _SequenceList(QListWidget):
+    def __init__(self, caption):
+        super().__init__()
+        self.setObjectName("editorLane")
+        self.setAccessibleName(caption)
+        self.setFlow(QListWidget.LeftToRight)
+        self.setFixedHeight(48)
+        self.setSpacing(3)
+        self.setWrapping(False)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setDragDropOverwriteMode(False)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count():
+            with QPainter(self.viewport()) as painter:
+                painter.setPen(QColor(current_theme().muted))
+                painter.drawText(self.viewport().rect().adjusted(12, 0, 0, 0),
+                                 Qt.AlignVCenter | Qt.AlignLeft, "未选择任务")
+
+
 class ScheduleDialog(QDialog):
-    """Create or edit one local one-stop plan."""
+    """Choose games and arrange the queue without changing plan semantics."""
 
     def __init__(self, parent=None, plan=None) -> None:
         super().__init__(parent)
         self.plan = plan
-        window_title = "编辑启动时间" if plan is not None else "新建计划"
-        self.setWindowTitle(window_title)
-        self.setModal(True)
-        self.setMinimumWidth(560)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 20)
-        layout.setSpacing(14)
-
-        title = QLabel(window_title)
-        title.setObjectName("pageTitle")
-        layout.addWidget(title)
-        subtitle = QLabel(
-            "设置一个启动时间，再把任务卡片放进下面两行；客户端行与云游戏行同时开始，"
-            "各自按行内卡片顺序执行。"
-        )
-        subtitle.setObjectName("hint")
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
-
-        form = QGridLayout()
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(12)
-        form.setColumnStretch(1, 1)
-        row = 0
-
+        layout = _editor(self, "编辑每日计划" if plan else "新建每日计划",
+                         "每天定时启动，按顺序逐个执行，二重螺旋固定在最后。", 710)
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("留空自动生成，例如：鸣潮每日 → 异环每日 0700")
-        form.addWidget(QLabel("计划名称"), row, 0)
-        form.addWidget(self.name_edit, row, 1)
-        row += 1
-
-        sequence_box = QWidget()
-        sequence_layout = QVBoxLayout(sequence_box)
-        sequence_layout.setContentsMargins(0, 0, 0, 0)
-        sequence_layout.setSpacing(6)
-        add_row = QHBoxLayout()
-        self.module_combo = QComboBox()
-        self._module_labels: dict[str, str] = {
-            key: label for key, label, _description in SCHEDULE_MODULES
-        }
-        self._module_descriptions: dict[str, str] = {
-            key: description for key, _label, description in SCHEDULE_MODULES
-        }
-        for key, label, description in SCHEDULE_MODULES:
-            self.module_combo.addItem(label, key)
-            self.module_combo.setItemData(
-                self.module_combo.count() - 1, description, Qt.ToolTipRole
-            )
-        add_row.addWidget(self.module_combo, 1)
-        self.add_module_button = QPushButton("添加任务")
-        self.add_module_button.clicked.connect(self._add_module)
-        add_row.addWidget(self.add_module_button)
-        sequence_layout.addLayout(add_row)
-        self._normalizing_sequence = False
-        self.client_list = QListWidget()
-        self.cloud_list = QListWidget()
-        self.lane_lists: dict[str, QListWidget] = {
-            "client": self.client_list,
-            "cloud": self.cloud_list,
-        }
-        self._active_sequence_list = self.client_list
-        lane_grid = QGridLayout()
-        lane_grid.setContentsMargins(0, 0, 0, 0)
-        lane_grid.setHorizontalSpacing(10)
-        lane_grid.setVerticalSpacing(6)
-        lane_grid.setColumnStretch(1, 1)
-        lane_defs = (
-            (0, "客户端行", "鸣潮 / 异环", self.client_list),
-            (1, "云游戏行", "二重螺旋", self.cloud_list),
-        )
-        for grid_row, title_text, sub_text, widget in lane_defs:
-            tag_box = QWidget()
-            tag_layout = QVBoxLayout(tag_box)
-            tag_layout.setContentsMargins(0, 2, 0, 2)
-            tag_layout.setSpacing(1)
-            lane_title = QLabel(title_text)
-            lane_title.setObjectName("scheduleMeta")
-            lane_hint = QLabel(sub_text)
-            lane_hint.setObjectName("hint")
-            tag_layout.addWidget(lane_title)
-            tag_layout.addWidget(lane_hint)
-            tag_layout.addStretch(1)
-            widget.setMinimumHeight(62)
-            widget.setMaximumHeight(96)
-            widget.setSelectionMode(QAbstractItemView.SingleSelection)
-            widget.setDragDropMode(QAbstractItemView.InternalMove)
-            widget.currentItemChanged.connect(
-                lambda current, _previous, target=widget: self._set_active_sequence_list(
-                    target
-                )
-                if current is not None
-                else None
-            )
-            widget.itemClicked.connect(
-                lambda _item, target=widget: self._set_active_sequence_list(target)
-            )
-            for signal in (
-                widget.model().rowsMoved,
-                widget.model().rowsInserted,
-                widget.model().rowsRemoved,
-            ):
-                signal.connect(
-                    lambda *_args, target=widget: self._schedule_sequence_normalize(
-                        target
-                    )
-                )
-            lane_grid.addWidget(tag_box, grid_row, 0, Qt.AlignTop)
-            lane_grid.addWidget(widget, grid_row, 1)
-        sequence_layout.addLayout(lane_grid)
-        move_row = QHBoxLayout()
-        self.move_up_button = QPushButton("上移")
-        self.move_up_button.clicked.connect(lambda: self._move_module(-1))
-        self.move_down_button = QPushButton("下移")
-        self.move_down_button.clicked.connect(lambda: self._move_module(1))
-        self.remove_module_button = QPushButton("移除")
-        self.remove_module_button.setObjectName("danger")
-        self.remove_module_button.clicked.connect(self._remove_module)
-        move_row.addWidget(self.move_up_button)
-        move_row.addWidget(self.move_down_button)
-        move_row.addWidget(self.remove_module_button)
-        move_row.addStretch(1)
-        sequence_layout.addLayout(move_row)
-        form.addWidget(QLabel("任务卡片"), row, 0, Qt.AlignTop)
-        form.addWidget(sequence_box, row, 1)
-        row += 1
-
-        sequence_hint = QLabel(
-            "添加任务时会按游戏自动放入对应行；每行从上到下执行，同一游戏的卡片自动相邻。"
-            "客户端行与云游戏行同时开始，只有一行有任务时只运行该行。"
-        )
-        sequence_hint.setObjectName("hint")
-        sequence_hint.setWordWrap(True)
-        form.addWidget(sequence_hint, row, 0, 1, 2)
-        row += 1
-
+        self.name_edit.setPlaceholderText("留空时按游戏和时间命名")
         self.time_edit = QTimeEdit(QTime(9, 0))
         self.time_edit.setDisplayFormat("HH:mm")
-        form.addWidget(QLabel("执行时间（开始运行）"), row, 0)
-        form.addWidget(self.time_edit, row, 1)
-        row += 1
-
-        timeout_row = QHBoxLayout()
         self.timeout_spin = QSpinBox()
         self.timeout_spin.setRange(0, 24)
-        self.timeout_spin.setValue(0)
-        timeout_row.addWidget(self.timeout_spin)
-        timeout_row.addWidget(QLabel("小时（0 = 无限制）"))
-        timeout_row.addStretch(1)
-        form.addWidget(QLabel("超时时间"), row, 0)
-        form.addLayout(timeout_row, row, 1)
-        row += 1
+        self.timeout_spin.setSpecialValueText("不限时")
+        self.timeout_spin.setSuffix(" 小时")
+        _fields(layout, ("计划名称", self.name_edit, 5), ("每天执行", self.time_edit, 2),
+                ("超时限制", self.timeout_spin, 2))
 
-        self.exit_check = QCheckBox("任务完成后自动退出 (-e)")
+        body = _panel(layout)
+        heading = QHBoxLayout()
+        heading.addWidget(_label("选择游戏", "planTitle"))
+        heading.addStretch()
+        self.select_all = QPushButton("全部选择")
+        self.select_all.setObjectName("paperLink")
+        self.select_all.setAutoDefault(False)
+        self.select_all.clicked.connect(self._toggle_all)
+        heading.addWidget(self.select_all)
+        body.addLayout(heading)
+        self._module_labels = {key: title for key, title, _ in SCHEDULE_MODULES}
+        self.game_buttons = _choices(body, [
+            (key, title.removesuffix("每日"), tip) for key, title, tip in SCHEDULE_MODULES
+        ])
+        for key, button in self.game_buttons.items():
+            button.clicked.connect(lambda on, k=key: self._toggle_module(k, on))
+
+        order = QHBoxLayout()
+        order.addWidget(_label("执行顺序", "planTitle"))
+        order.addWidget(_label("同一行从左到右执行，可拖动排序", "scheduleMeta"))
+        order.addStretch()
+        self.move_buttons = []
+        for delta, text in ((-1, "左移"), (1, "右移")):
+            button = QPushButton(text)
+            button.setObjectName("paperLink")
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _, d=delta: self._move_module(d))
+            self.move_buttons.append(button)
+            order.addWidget(button)
+        self.remove_button = QPushButton("移除")
+        self.remove_button.setObjectName("paperLink")
+        self.remove_button.setAutoDefault(False)
+        self.remove_button.clicked.connect(self._remove_module)
+        order.addWidget(self.remove_button)
+        body.addLayout(order)
+        self._normalizing_sequence = False
+        self.sequence_list = _SequenceList("执行顺序")
+        self.sequence_list.currentRowChanged.connect(lambda *_: self._sync_editor())
+        self.sequence_list.model().rowsMoved.connect(lambda *_: self._schedule_sequence_normalize())
+        body.addWidget(self.sequence_list)
+
+        options = QHBoxLayout()
+        self.exit_check = QCheckBox("完成后自动退出")
         self.exit_check.setChecked(True)
-        form.addWidget(QLabel("启动选项"), row, 0)
-        form.addWidget(self.exit_check, row, 1)
-        row += 1
-
-        self.wait_check = QCheckBox("等待上一项 GardenPilot 任务完成后再启动")
-        self.wait_check.setToolTip(
-            "多个计划同时到点时排队执行；建议同时勾选任务完成后自动退出。"
-        )
-        form.addWidget(QLabel("排队执行"), row, 0)
-        form.addWidget(self.wait_check, row, 1)
-        row += 1
-
-        layout.addLayout(form)
-
-        wait_hint = QLabel(
-            "勾选排队后，如果另一个 GardenPilot 自动任务仍在运行，本次会等待它结束。"
-            "异环每日可勾选「完成后退出游戏并关闭启动器」，再启动下一个游戏。"
-        )
-        wait_hint.setObjectName("hint")
-        wait_hint.setWordWrap(True)
-        layout.addWidget(wait_hint)
-
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = QPushButton("取消")
-        cancel.setMinimumHeight(38)
-        cancel.clicked.connect(self.reject)
-        create = QPushButton("保存" if plan is not None else "创建")
-        create.setObjectName("start")
-        create.setMinimumHeight(38)
-        create.clicked.connect(self.accept)
-        buttons.addWidget(cancel)
-        buttons.addWidget(create)
-        layout.addLayout(buttons)
-
+        self.exit_check.setToolTip("计划结束后退出 GardenPilot。手动停止、超时或仍有排队计划时不退出。")
+        self.timeout_spin.setToolTip("从计划实际启动时计时，整个计划共用时限。超时后请求停止本计划，保留排队任务。")
+        self.wait_check = QCheckBox("有任务运行时排队等待")
+        self.wait_check.setToolTip("不勾选时，若到点仍有任务运行，本次计划将跳过。")
+        options.addWidget(self.exit_check)
+        options.addSpacing(20)
+        options.addWidget(self.wait_check)
+        options.addStretch()
+        layout.addLayout(options)
+        self.summary, self.save_button = _footer(self, layout, "保存修改" if plan else "创建计划")
+        self.time_edit.timeChanged.connect(self._sync_editor)
         if plan is not None:
             self.name_edit.setText(plan.name)
             self._set_time(self.time_edit, plan.time_text)
-            for key in plan.client_task_keys:
-                self._add_module(key)
-            for key in plan.cloud_task_keys:
+            for key in plan.task_keys:
                 self._add_module(key)
             self.timeout_spin.setValue(int(plan.timeout_hours))
             self.exit_check.setChecked(bool(plan.exit_after))
             self.wait_check.setChecked(bool(plan.wait_previous))
-        else:
-            self._add_module("daily")
+        elif self.game_buttons:
+            self._add_module(next(iter(self.game_buttons)))
+        self._sync_editor()
 
-    def _add_module(self, key: str | None = None) -> None:
-        module_key = key or self.module_combo.currentData()
+    def _toggle_all(self):
+        choose = not all(button.isChecked() for button in self.game_buttons.values())
+        for key, button in self.game_buttons.items():
+            if choose != button.isChecked():
+                self._toggle_module(key, choose)
+
+    def _toggle_module(self, key, checked):
+        if checked:
+            self._add_module(key)
+        else:
+            widget = self.sequence_list
+            keys = self._list_keys(widget)
+            if key in keys:
+                widget.takeItem(keys.index(key))
+        self._sync_editor()
+
+    def _sync_editor(self):
+        keys = self._all_sequence_keys()
+        for key, button in self.game_buttons.items():
+            button.setChecked(key in keys)
+        self.select_all.setText("清空选择" if all(k in keys for k in self.game_buttons) else "全部选择")
+        self.save_button.setEnabled(bool(keys))
+        self.summary.setText(f"每天 {self.time_edit.text()}  ·  已选 {len(keys)} 项任务" if keys else "请至少选择一项任务")
+        widget = self.sequence_list
+        row = widget.currentRow()
+        self.remove_button.setEnabled(row >= 0)
+        self.move_buttons[0].setEnabled(self._can_move(row, row - 1))
+        self.move_buttons[1].setEnabled(self._can_move(row, row + 1))
+
+    def _can_move(self, row: int, target: int) -> bool:
+        keys = self._list_keys(self.sequence_list)
+        return (0 <= row < len(keys) and 0 <= target < len(keys)
+                and runs_last(keys[row]) == runs_last(keys[target]))
+
+    def _add_module(self, module_key: str) -> None:
         if not module_key:
             return
-        widget = self._list_for_key(module_key)
+        widget = self.sequence_list
         for index in range(widget.count()):
             if str(widget.item(index).data(Qt.UserRole)) == module_key:
                 widget.setCurrentRow(index)
-                self._set_active_sequence_list(widget)
+                self._sync_editor()
                 return
         label = (
             self._module_labels.get(module_key)
@@ -279,19 +326,9 @@ class ScheduleDialog(QDialog):
         item = QListWidgetItem(label)
         item.setData(Qt.UserRole, module_key)
         widget.insertItem(self._insert_row_for_game(widget, module_key), item)
-        self._set_active_sequence_list(widget)
+        self._sync_editor()
         self._normalize_sequence(widget)
         self._select_key(module_key)
-
-    def _set_active_sequence_list(self, widget) -> None:
-        if widget in (self.client_list, self.cloud_list):
-            self._active_sequence_list = widget
-
-    def _list_for_lane(self, lane: str) -> QListWidget:
-        return self.cloud_list if lane == "cloud" else self.client_list
-
-    def _list_for_key(self, module_key: str) -> QListWidget:
-        return self._list_for_lane(task_lane(module_key))
 
     def _list_keys(self, widget: QListWidget) -> list[str]:
         return [
@@ -300,9 +337,7 @@ class ScheduleDialog(QDialog):
         ]
 
     def _all_sequence_keys(self) -> list[str]:
-        return normalize_plan_keys(
-            [*self._list_keys(self.client_list), *self._list_keys(self.cloud_list)]
-        )
+        return normalize_plan_keys(self._list_keys(self.sequence_list))
 
     def _module_game(self, module_key: str) -> str:
         try:
@@ -322,10 +357,11 @@ class ScheduleDialog(QDialog):
 
     def _normalize_sequence(self, widget: QListWidget | None = None) -> None:
         """Keep cards of one game adjacent, including after drag and drop."""
-        target = widget or self.client_list
+        target = widget or self.sequence_list
         keys = self._list_keys(target)
-        ordered = group_task_keys(keys)
+        ordered = normalize_plan_keys(keys)
         if ordered == keys:
+            self._sync_editor()
             return
         labels: dict[str, str] = {}
         for index in range(target.count()):
@@ -354,30 +390,29 @@ class ScheduleDialog(QDialog):
     def _schedule_sequence_normalize(self, widget: QListWidget | None = None) -> None:
         if self._normalizing_sequence:
             return
-        target = widget or self.client_list
+        target = widget or self.sequence_list
         QTimer.singleShot(0, lambda: self._normalize_sequence(target))
 
     def _select_key(self, key: str) -> None:
         if not key:
             return
-        for widget in (self.client_list, self.cloud_list):
-            for index in range(widget.count()):
-                if str(widget.item(index).data(Qt.UserRole)) == key:
-                    widget.setCurrentRow(index)
-                    self._set_active_sequence_list(widget)
-                    return
+        widget = self.sequence_list
+        keys = self._list_keys(widget)
+        if key in keys:
+            widget.setCurrentRow(keys.index(key))
+        self._sync_editor()
+
+    def _remove_module(self):
+        widget = self.sequence_list
+        if widget.currentRow() >= 0:
+            widget.takeItem(widget.currentRow())
+            self._sync_editor()
 
     def _move_module(self, delta: int) -> None:
-        widget = self._active_sequence_list
+        widget = self.sequence_list
         row = widget.currentRow()
         target = row + delta
-        if row < 0 or target < 0 or target >= widget.count():
-            return
-        item = widget.item(row)
-        other = widget.item(target)
-        if self._module_game(str(item.data(Qt.UserRole))) != self._module_game(
-            str(other.data(Qt.UserRole))
-        ):
+        if not self._can_move(row, target):
             return
         item = widget.takeItem(row)
         widget.insertItem(target, item)
@@ -385,15 +420,8 @@ class ScheduleDialog(QDialog):
         self._normalize_sequence(widget)
         self._select_key(moved)
 
-    def _remove_module(self) -> None:
-        widget = self._active_sequence_list
-        row = widget.currentRow()
-        if row >= 0:
-            widget.takeItem(row)
-
     def accept(self) -> None:  # noqa: N802 - Qt API
-        for widget in (self.client_list, self.cloud_list):
-            self._normalize_sequence(widget)
+        self._normalize_sequence()
         if not self._all_sequence_keys():
             QMessageBox.warning(self, "计划任务", "请至少添加一个模块。")
             return
@@ -408,26 +436,8 @@ class ScheduleDialog(QDialog):
     def values(self) -> dict:
         time_text = self.time_edit.time().toString("HH:mm")
 
-        def lane_values(widget: QListWidget) -> tuple[list[str], list[str]]:
-            keys: list[str] = []
-            labels: list[str] = []
-            for index in range(widget.count()):
-                item = widget.item(index)
-                key = str(item.data(Qt.UserRole) or "")
-                if key:
-                    keys.append(key)
-                    labels.append(item.text())
-            return keys, labels
-
-        client_keys, client_labels = lane_values(self.client_list)
-        cloud_keys, cloud_labels = lane_values(self.cloud_list)
-        tasks = normalize_plan_keys([*client_keys, *cloud_keys])
-        lane_texts: list[str] = []
-        if client_labels:
-            lane_texts.append("客户端：" + " → ".join(client_labels))
-        if cloud_labels:
-            lane_texts.append("云游戏：" + " → ".join(cloud_labels))
-        label = " ｜ ".join(lane_texts) if lane_texts else "未选择模块"
+        tasks = self._all_sequence_keys()
+        label = schedule_plan_name(tasks) or "未选择模块"
         name_time = time_text.replace(":", "")
         name = self.name_edit.text().strip() or f"{label} {name_time}"
         return {
@@ -435,8 +445,6 @@ class ScheduleDialog(QDialog):
             "name": name,
             "time": time_text,
             "tasks": tasks,
-            "client_tasks": client_keys,
-            "cloud_tasks": cloud_keys,
             "timeout_hours": self.timeout_spin.value(),
             "exit_after": self.exit_check.isChecked(),
             "wait_previous": self.wait_check.isChecked(),
@@ -444,12 +452,153 @@ class ScheduleDialog(QDialog):
 
 
 class ModuleLink(QLabel):
-    """Arrow indicating serial execution within a lane."""
+    """Arrow indicating serial execution in the queue."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         set_symbol(self, "arrow", 15, "#849281")
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+
+class _Grip(QWidget):
+    """Six-dot drag handle shown at the left of a large module card."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(14, 22)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event) -> None:
+        theme = current_theme()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.muted))
+            for column in (-2.5, 2.5):
+                for row in (-5.0, 0.0, 5.0):
+                    painter.drawEllipse(
+                        QRectF(7.0 + column - 1.3, 11.0 + row - 1.3, 2.6, 2.6)
+                    )
+
+
+class _ChipName(QLabel):
+    """Centered game name that may shrink without forcing the row wider."""
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        if hint.height() < 0:
+            hint = super().sizeHint()
+        hint.setWidth(0)
+        return hint
+
+
+def _paint_theme_switch(
+    painter: QPainter,
+    bounds: QRectF,
+    checked: bool,
+    theme,
+    *,
+    text_px: int,
+    focus: bool = False,
+) -> None:
+    """Draw the shared on/off switch: solid rail when on, empty dashed-free card when off."""
+    painter.setRenderHint(QPainter.Antialiasing)
+    rect = bounds.adjusted(1.0, 1.0, -1.0, -1.0)
+    radius = rect.height() / 2.0
+    if checked:
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.button))
+        knob_color = QColor("#FFFFFF")
+        text_color = QColor("#FFFFFF")
+    else:
+        painter.setPen(QPen(QColor(theme.muted), 1.0))
+        painter.setBrush(QColor(theme.card))
+        knob_color = QColor(theme.muted)
+        text_color = QColor(theme.text)
+    painter.drawRoundedRect(rect, radius, radius)
+
+    knob_radius = max(4.0, radius - 3.0)
+    knob_center_x = (
+        rect.right() - radius if checked else rect.left() + radius
+    )
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(knob_color)
+    painter.drawEllipse(
+        QRectF(
+            knob_center_x - knob_radius,
+            rect.center().y() - knob_radius,
+            knob_radius * 2.0,
+            knob_radius * 2.0,
+        )
+    )
+
+    font = painter.font()
+    font.setPixelSize(text_px)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.setPen(text_color)
+    half = rect.width() / 2.0
+    text_rect = QRectF(
+        rect.left() if checked else rect.left() + half,
+        rect.top(),
+        half,
+        rect.height(),
+    )
+    painter.drawText(text_rect, Qt.AlignCenter, "开" if checked else "关")
+
+    if focus:
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(theme.accent), 1.6))
+        ring = bounds.adjusted(0.8, 0.8, -0.8, -0.8)
+        painter.drawRoundedRect(ring, ring.height() / 2.0, ring.height() / 2.0)
+
+
+class _TaskSwitch(QWidget):
+    """Mouse-transparent indicator mirroring one task's enabled flag."""
+
+    def __init__(self, checked: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.checked = bool(checked)
+        self.setFixedSize(40, 21)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def paintEvent(self, event) -> None:
+        theme = current_theme()
+        with QPainter(self) as painter:
+            _paint_theme_switch(
+                painter,
+                QRectF(self.rect()),
+                self.checked,
+                theme,
+                text_px=11,
+            )
+
+
+class AutoSwitch(QAbstractButton):
+    """Small themed sliding switch for the plan auto-run flag."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(50, 26)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setObjectName("autoSwitch")
+        self.setAccessibleName("自动执行")
+        self.setToolTip("关闭后不再按时启动，仍可手动运行。")
+
+    def paintEvent(self, event) -> None:
+        theme = current_theme()
+        with QPainter(self) as painter:
+            _paint_theme_switch(
+                painter,
+                QRectF(self.rect()),
+                self.isChecked(),
+                theme,
+                text_px=12,
+                focus=self.hasFocus(),
+            )
 
 
 class ModuleChip(QFrame):
@@ -469,36 +618,178 @@ class ModuleChip(QFrame):
         plan_id: str = "",
         enabled: bool = True,
         parent=None,
+        *,
+        large: bool = False,
     ) -> None:
         super().__init__(parent)
         self.key = key
         self.plan_id = plan_id
         self.task_enabled = bool(enabled)
+        self.large = bool(large)
+        self._state = "pending"
+        self._state_detail = ""
+        self._progress_phase = 0.0
         self.setObjectName("moduleCard")
-        self.setFixedHeight(27)
+        self.setFixedHeight(44 if self.large else 27)
         self.setCursor(Qt.OpenHandCursor)
         self.setAcceptDrops(True)
         self.setProperty("dragOver", False)
         self.setProperty("taskEnabled", self.task_enabled)
+        self.setProperty("large", self.large)
+        self.setProperty("taskState", self._state)
         self._press_pos = None
         self._dragging = False
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 0, 4, 0)
-        name = QLabel(label)
+        self.state_label = None
+        self._left_stack = None
+        self._grip = None
+        self.task_switch = None
+        if self.large:
+            layout.setContentsMargins(4, 2, 4, 3)
+            layout.setSpacing(0)
+            left_slot = QWidget()
+            left_slot.setFixedSize(14, 22)
+            left_slot.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._left_stack = QStackedLayout()
+            self._left_stack.setContentsMargins(0, 0, 0, 0)
+            self._left_stack.setSpacing(0)
+            left_slot.setLayout(self._left_stack)
+            self._grip = _Grip()
+            self.state_label = QLabel()
+            self.state_label.setFixedWidth(14)
+            self.state_label.setAlignment(Qt.AlignCenter)
+            self.state_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._left_stack.addWidget(self._grip)
+            self._left_stack.addWidget(self.state_label)
+            self._left_stack.setCurrentWidget(self._grip)
+            layout.addWidget(left_slot, 0, Qt.AlignVCenter)
+        else:
+            layout.setContentsMargins(4, 0, 4, 0)
+            layout.setSpacing(0)
+        name = _ChipName(label) if self.large else QLabel(label)
         name.setObjectName("moduleName")
         name.setProperty("taskEnabled", self.task_enabled)
-        if not self.task_enabled:
+        if not self.large and not self.task_enabled:
             font = name.font()
             font.setStrikeOut(True)
             name.setFont(font)
+        if self.large:
+            name.setAlignment(Qt.AlignCenter)
+            name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            name.setMinimumWidth(0)
+        self.name_label = name
         layout.addWidget(name)
-        self.setAccessibleName(f"第 {index + 1} 项，{label}，" + ("启用" if enabled else "停用"))
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setToolTip(
+        if self.large:
+            self.task_switch = _TaskSwitch(self.task_enabled)
+            layout.addWidget(self.task_switch)
+        self._tooltip_base = (
             (description + "\n" if description else "")
             + ("当前已停用；点击启用；" if not self.task_enabled else "点击启用或停用；")
             + "拖动可调整执行顺序"
         )
+        self._refresh_tooltip()
+        self._progress_timer = None
+        if self.large:
+            self._progress_timer = QTimer(self)
+            self._progress_timer.setInterval(50)
+            self._progress_timer.timeout.connect(self._advance_progress)
+        self.setAccessibleName(f"第 {index + 1} 项，{label}，" + ("启用" if enabled else "停用"))
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def _refresh_tooltip(self) -> None:
+        lines = [self._tooltip_base]
+        detail = self._state_detail
+        if self._state == "done":
+            lines.append(detail or "今日已完成")
+        elif self._state == "failed":
+            lines.append(detail or "运行失败")
+        elif self._state == "running":
+            lines.append(detail or "正在执行")
+        elif self._state == "stopped":
+            lines.append(detail or "已停止")
+        self.setToolTip("\n".join(lines))
+
+    def set_task_state(self, state: str, detail: str = "") -> None:
+        state = str(state or "pending")
+        if state not in ("pending", "running", "done", "failed", "stopped"):
+            state = "pending"
+        detail = str(detail or "")
+        if self._state == state and self._state_detail == detail:
+            return
+        self._state = state
+        self._state_detail = detail
+        self.setProperty("taskState", state)
+        if self.large:
+            self._sync_state_indicator()
+            if self._progress_timer is not None:
+                if state == "running":
+                    if not self._progress_timer.isActive():
+                        self._progress_timer.start()
+                else:
+                    self._progress_timer.stop()
+                    self._progress_phase = 0.0
+        self._refresh_tooltip()
+        _repolish(self)
+        if self.large:
+            self.update()
+
+    def _sync_state_indicator(self) -> None:
+        label = self.state_label
+        if label is None:
+            return
+        symbol = {
+            "done": "harvest",
+            "failed": "failed",
+            "running": "running",
+            "stopped": "stopped",
+        }.get(self._state, "")
+        if not symbol:
+            label.clear()
+            if hasattr(label, "_gp_symbol"):
+                delattr(label, "_gp_symbol")
+            label.setToolTip("")
+            if self._left_stack is not None and self._grip is not None:
+                self._left_stack.setCurrentWidget(self._grip)
+            return
+        color = STATE_INK.get(self._state, "")
+        if not self.task_enabled:
+            color = TEXT_SECONDARY
+        size = 13
+        if symbol == "harvest":
+            size = 14
+            color = ""
+        set_symbol(label, symbol, size, color)
+        if self._left_stack is not None:
+            self._left_stack.setCurrentWidget(label)
+        label.setToolTip(self._state_detail or self._state)
+
+    def _advance_progress(self) -> None:
+        self._progress_phase = (self._progress_phase + 0.025) % 1.0
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.large or self._state != "running":
+            return
+        theme = current_theme()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            track = QRectF(9.0, self.height() - 5.0, self.width() - 18.0, 2.5)
+            if track.width() <= 4.0:
+                return
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.line))
+            painter.drawRoundedRect(track, 1.2, 1.2)
+            span = max(18.0, track.width() * 0.28)
+            travel = track.width() - span
+            segment = QRectF(
+                track.left() + travel * self._progress_phase,
+                track.top(),
+                span,
+                track.height(),
+            )
+            painter.setBrush(QColor(theme.highlight))
+            painter.drawRoundedRect(segment, 1.2, 1.2)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().mousePressEvent(event)
@@ -625,17 +916,68 @@ class ScheduleCard(QFrame):
         running: bool = False,
         done_today: bool = False,
         parent=None,
+        *,
+        large: bool = False,
     ) -> None:
         super().__init__(parent)
         self.row = row
+        self.large = bool(large)
+        self._today_entry = today_entry or {}
+        self._module_states: dict[str, tuple[str, str]] = {}
+        self._running_keys: set[str] = set()
+        self.module_chips: dict[str, ModuleChip] = {}
+        self._labels = {key: label for key, label, _ in SCHEDULE_MODULES}
+        self._descriptions = {key: desc for key, _, desc in SCHEDULE_MODULES}
         self.setObjectName("scheduleCard")
         self.setCursor(Qt.PointingHandCursor)
         self.setProperty("selected", False)
+        self.setProperty("large", self.large)
 
         self._outcome = (today_entry or {}).get("outcome") or ("success" if done_today else "")
         self._running = bool(running)
-        self.setMinimumHeight(128)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        if self.large:
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            self._build_large()
+        else:
+            self.setMinimumHeight(128)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            self._build_compact()
+        self._sync_state()
+
+    def _tooltip_details(self) -> list[str]:
+        row = self.row
+        details = [row.name, f"下次运行 {row.next_run_text()}" if row.enabled else "计划已停用"]
+        if row.wait_previous:
+            details.append("等待上一项完成。")
+        if row.timeout_hours:
+            details.append(f"超时限制为 {row.timeout_hours} 小时。")
+        if row.task_keys:
+            details.append("执行顺序：" + schedule_plan_name(row.task_keys))
+        return details
+
+    def _make_chip(self, index: int, key: str) -> ModuleChip:
+        chip = ModuleChip(
+            index,
+            key,
+            self._chip_label(key, self._labels),
+            self._descriptions.get(key, ""),
+            plan_id=self.row.id,
+            enabled=key not in self.row.disabled_task_keys,
+            large=self.large,
+        )
+        chip.reorder_requested.connect(
+            lambda dragged, target, before: self.module_reorder_requested.emit(
+                self.row, dragged, target, before
+            )
+        )
+        chip.toggle_requested.connect(
+            lambda key: self.module_toggle_requested.emit(self.row, key)
+        )
+        self.module_chips[key] = chip
+        return chip
+
+    def _build_compact(self) -> None:
+        row = self.row
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 12, 8, 12)
         layout.setSpacing(10)
@@ -657,12 +999,7 @@ class ScheduleCard(QFrame):
         clock.addStretch()
         layout.addLayout(clock)
 
-        cloud, client = split_plan_lanes(row.task_keys)
-        details = [row.name, f"下次运行 {row.next_run_text()}" if row.enabled else "计划已停用"]
-        if row.wait_previous:
-            details.append("等待上一项完成。")
-        if row.timeout_hours:
-            details.append(f"超时限制为 {row.timeout_hours} 小时。")
+        details = self._tooltip_details()
         tasks = QVBoxLayout()
         tasks.setSpacing(3)
         tasks.addStretch()
@@ -671,45 +1008,17 @@ class ScheduleCard(QFrame):
         self.title.setObjectName("planTitle")
         self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         tasks.addWidget(self.title)
-        labels = {key: label for key, label, _ in SCHEDULE_MODULES}
-        descriptions = {key: desc for key, _, desc in SCHEDULE_MODULES}
-        for lane, caption, keys in (("client", "客户端", client), ("cloud", "云游戏", cloud)):
-            if not keys:
-                continue
-            details.append(caption + "：" + schedule_plan_name(keys))
-            # Reserve space for the clock and actions even at the minimum window width.
-            per_line = 2 if len(keys) > 3 else 3
-            for start in range(0, len(keys), per_line):
-                line = QHBoxLayout()
-                line.setSpacing(3)
-                if start == 0:
-                    symbol = QLabel()
-                    set_symbol(symbol, lane, 16, TEXT_SECONDARY)
-                    line.addWidget(symbol)
-                    tag = QLabel(caption)
-                    tag.setObjectName("laneTag")
-                    tag.setFixedWidth(47)
-                    line.addWidget(tag)
-                else:
-                    line.addSpacing(48)
-                for index, key in enumerate(keys[start:start + per_line], start):
-                    if index:
-                        line.addWidget(ModuleLink())
-                    chip = ModuleChip(
-                        index, key, self._chip_label(key, labels), descriptions.get(key, ""),
-                        plan_id=row.id, enabled=key not in row.disabled_task_keys,
-                    )
-                    chip.reorder_requested.connect(
-                        lambda dragged, target, before: self.module_reorder_requested.emit(
-                            self.row, dragged, target, before
-                        )
-                    )
-                    chip.toggle_requested.connect(
-                        lambda key: self.module_toggle_requested.emit(self.row, key)
-                    )
-                    line.addWidget(chip)
-                line.addStretch()
-                tasks.addLayout(line)
+        keys = row.task_keys
+        per_line = 3
+        for start in range(0, len(keys), per_line):
+            line = QHBoxLayout()
+            line.setSpacing(3)
+            for index, key in enumerate(keys[start:start + per_line], start):
+                if index > start:
+                    line.addWidget(ModuleLink())
+                line.addWidget(self._make_chip(index, key))
+            line.addStretch()
+            tasks.addLayout(line)
         if not row.task_keys:
             tasks.addWidget(QLabel("暂无任务，可在更多菜单中添加。"))
         tasks.addStretch()
@@ -725,22 +1034,160 @@ class ScheduleCard(QFrame):
         more.setObjectName("planMore")
         more.setAccessibleName("更多计划操作")
         more.setToolTip("编辑、添加或移除任务、启停与删除计划")
-        menu = QMenu(more)
+        more.setMenu(self.create_menu(more))
+        self.more_button = more
+        layout.addWidget(more)
+
+    def _build_large(self) -> None:
+        row = self.row
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 20, 16, 12)
+        layout.setSpacing(16)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        self.time_button = QPushButton(row.time_text)
+        self.time_button.setObjectName("scheduleTimeButton")
+        self.time_button.setAutoDefault(False)
+        self.time_button.setCursor(Qt.PointingHandCursor)
+        self.time_button.setAccessibleName(f"编辑计划时间 {row.time_text}")
+        self.time_button.setToolTip("点击编辑计划")
+        self.time_button.clicked.connect(lambda: self.edit_requested.emit(self.row))
+        top.addWidget(self.time_button, 0, Qt.AlignVCenter)
+
+        rule = QFrame()
+        rule.setObjectName("scheduleTimeRule")
+        rule.setFixedSize(1, 38)
+        top.addWidget(rule, 0, Qt.AlignVCenter)
+
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        self.title = QLabel(row.name or "每日计划")
+        self.title.setTextFormat(Qt.PlainText)
+        self.title.setObjectName("planTitle")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        info.addWidget(self.title)
+        state = QHBoxLayout()
+        state.setSpacing(6)
+        self.mark = QLabel()
+        state.addWidget(self.mark)
+        self.status_badge = QLabel()
+        state.addWidget(self.status_badge)
+        state.addStretch(1)
+        info.addLayout(state)
+        top.addLayout(info, 1)
+
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(7)
+        self.auto_switch = AutoSwitch()
+        self.auto_switch.setChecked(bool(row.enabled))
+        self.auto_switch.clicked.connect(
+            lambda _checked=False: self.toggle_requested.emit(self.row)
+        )
+        auto_row.addWidget(self.auto_switch)
+        auto_label = QLabel("自动执行")
+        auto_label.setObjectName("scheduleAutoLabel")
+        auto_label.setToolTip("关闭后不再按时启动，仍可手动运行。")
+        auto_row.addWidget(auto_label)
+        top.addLayout(auto_row)
+
+        self.run_button = QPushButton()
+        self.run_button.setObjectName("planRunLarge")
+        self.run_button.setCursor(Qt.PointingHandCursor)
+        self.run_button.setToolTip("立即按当前启用的任务运行，不受自动执行开关影响。")
+        self.run_button.clicked.connect(lambda: self.run_requested.emit(self.row))
+        top.addWidget(self.run_button, 0, Qt.AlignVCenter)
+        layout.addLayout(top)
+
+        divider = QFrame()
+        divider.setObjectName("scheduleDivider")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        layout.addStretch(1)
+
+        body = QVBoxLayout()
+        body.setSpacing(12)
+        if row.task_keys:
+            self._add_large_sequence(body, row.task_keys)
+        else:
+            empty = QLabel("暂无任务，可在更多菜单中添加。")
+            empty.setObjectName("scheduleMeta")
+            body.addWidget(empty)
+        layout.addLayout(body)
+        layout.addStretch(2)
+
+        self.setToolTip("\n".join(self._tooltip_details()))
+        self.title.setToolTip(self.toolTip())
+
+    def _add_large_sequence(self, body: QVBoxLayout, keys: list[str]) -> None:
+        body.addWidget(_label("执行顺序", "scheduleGroupTitle"))
+        counter = 0
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(0)
+        grid.setVerticalSpacing(8)
+        for slot in range(4):
+            grid.setColumnStretch(slot * 2, 1)
+        for slot in range(3):
+            grid.setColumnMinimumWidth(slot * 2 + 1, 18)
+        for index, key in enumerate(keys):
+            row_index, slot = divmod(index, 4)
+            card_column = slot * 2
+            chip = self._make_chip(counter, key)
+            chip.setMinimumWidth(0)
+            grid.addWidget(chip, row_index, card_column)
+            counter += 1
+            if slot < 3 and index + 1 < len(keys):
+                arrow = ModuleLink()
+                arrow.setAlignment(Qt.AlignCenter)
+                grid.addWidget(arrow, row_index, card_column + 1)
+        body.addLayout(grid)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.large:
+            return
+        theme = current_theme()
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setOpacity(0.30)
+            width = min(136.0, max(84.0, self.width() * 0.26))
+            height = width * 118.0 / 128.0
+            target = QRectF(
+                self.width() - width - 10.0,
+                self.height() - height - 6.0,
+                width,
+                height,
+            )
+            landscape(theme, "right").render(painter, target)
+        finally:
+            painter.end()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.title.setText(self.title.fontMetrics().elidedText(
+            self.row.name or "每日计划", Qt.ElideRight, self.title.width()
+        ))
+
+    def create_menu(self, parent=None) -> QMenu:
+        row = self.row
+        menu = QMenu(parent if parent is not None else self)
         menu.addAction("编辑计划", lambda: self.edit_requested.emit(self.row))
-        if today_entry and today_entry.get("report_path"):
+        if self._today_entry.get("report_path"):
             menu.addAction("每日报告", lambda: self.report_requested.emit(self.row))
         menu.addSeparator()
         add = menu.addMenu("添加任务")
         remove = menu.addMenu("移除任务")
         for key, label, description in SCHEDULE_MODULES:
             if key not in row.task_keys:
-                action = add.addAction(self._chip_label(key, labels))
+                action = add.addAction(self._chip_label(key, self._labels))
                 action.setToolTip(description)
                 action.triggered.connect(
                     lambda checked=False, key=key: self.module_add_requested.emit(self.row, key)
                 )
         for key in row.task_keys:
-            action = remove.addAction(self._chip_label(key, labels))
+            action = remove.addAction(self._chip_label(key, self._labels))
             action.triggered.connect(
                 lambda checked=False, key=key: self.module_remove_requested.emit(self.row, key)
             )
@@ -749,15 +1196,32 @@ class ScheduleCard(QFrame):
         menu.addSeparator()
         menu.addAction("停用计划" if row.enabled else "启用计划", lambda: self.toggle_requested.emit(self.row))
         menu.addAction("删除计划", lambda: self.delete_requested.emit(self.row))
-        more.setMenu(menu)
-        layout.addWidget(more)
-        self._sync_state()
+        return menu
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.title.setText(self.title.fontMetrics().elidedText(
-            self.row.name or "每日计划", Qt.ElideRight, self.title.width()
-        ))
+    def set_module_states(self, states, running_keys=()) -> None:
+        """Refresh chip indicators by task key without rebuilding the card."""
+        self._module_states = dict(states or {})
+        self._running_keys = set(running_keys or ())
+        self._apply_module_states()
+
+    def _apply_module_states(self) -> None:
+        if not self.large:
+            return
+        disabled = set(self.row.disabled_task_keys or ())
+        for key, chip in self.module_chips.items():
+            if key in disabled:
+                chip.set_task_state("pending", "")
+                continue
+            state, detail = self._module_states.get(key, ("pending", ""))
+            state = str(state or "pending")
+            detail = str(detail or "")
+            if key in self._running_keys:
+                state = "running"
+                detail = "正在执行"
+            elif state == "running":
+                state = "pending"
+                detail = ""
+            chip.set_task_state(state, detail)
 
     def _sync_state(self) -> None:
         if self._running:
@@ -773,7 +1237,7 @@ class ScheduleCard(QFrame):
         set_symbol(self.mark, kind)
         self.status_badge.setText(text)
         set_themed_style(self.status_badge, f"color: {STATE_INK[kind]}; font-size: 13px;")
-        set_symbol(self.run_button, "play", color=ACCENT_HOVER)
+        set_symbol(self.run_button, "play", color="#FFFFFF" if self.large else ACCENT_HOVER)
         self.run_button.setText("重新运行" if kind == "failed" else "立即运行")
         policy = self.run_button.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
@@ -787,6 +1251,8 @@ class ScheduleCard(QFrame):
         if self._running != running:
             self._running = running
             self._sync_state()
+            if self.large:
+                self._apply_module_states()
 
     def set_selected(self, selected: bool) -> None:
         self.setProperty("selected", bool(selected))
@@ -820,105 +1286,92 @@ class OneOffDialog(QDialog):
         self._existing = list(existing or ())
         self._result = {"game": "", "date": "", "time": "", "wait_previous": False}
         editing = one_off is not None
-        self.setWindowTitle("编辑一次性计划" if editing else "新建一次性计划")
-        self.setModal(True)
-        self.setMinimumWidth(440)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 20)
-        layout.setSpacing(14)
-
-        title = QLabel("编辑一次性计划" if editing else "新建一次性计划")
-        title.setObjectName("pageTitle")
-        layout.addWidget(title)
-        subtitle = QLabel(
-            "为某个游戏单独指定执行日期和时间。当天该游戏以一次性计划为主，"
-            "主计划运行时会跳过它，直接执行下一个游戏。"
-        )
-        subtitle.setObjectName("hint")
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
-
-        form = QGridLayout()
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(12)
-        form.setColumnStretch(1, 1)
-
-        self.game_combo = QComboBox()
-        for module_key, _label, description in SCHEDULE_MODULES:
+        layout = _editor(self, "编辑一次性计划" if editing else "新建一次性计划",
+                         "仅执行一次，当天的每日计划会跳过这款游戏。", 620)
+        body = _panel(layout)
+        body.addWidget(_label("选择游戏", "planTitle"))
+        choices = {}
+        for key, _, tip in SCHEDULE_MODULES:
             try:
-                game = get_spec(module_key).game
+                game = get_spec(key).game
             except KeyError:
                 continue
-            if game not in GAME_DAILY_MODULES:
-                continue
-            self.game_combo.addItem(GAME_LABELS.get(game, game), game)
-            self.game_combo.setItemData(
-                self.game_combo.count() - 1,
-                description or f"执行{GAME_LABELS.get(game, game)}每日任务。",
-                Qt.ToolTipRole,
-            )
-        form.addWidget(QLabel("游戏"), 0, 0)
-        form.addWidget(self.game_combo, 0, 1)
+            if game in GAME_DAILY_MODULES:
+                choices[game] = (game, GAME_LABELS.get(game, game), tip)
+        self.game_buttons = _choices(body, choices.values(), exclusive=True)
 
         today = QDate.currentDate()
-        minimum = today
+        default = QDateTime.currentDateTime().addSecs(15 * 60)
         self.date_edit = QDateEdit()
         self.date_edit.setCalendarPopup(True)
-        self.date_edit.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.date_edit.setDisplayFormat("yyyy-MM-dd")
-        self.date_edit.setMinimumDate(minimum)
-        self.date_edit.setDate(today)
-        form.addWidget(QLabel("执行日期"), 1, 0)
-        form.addWidget(self.date_edit, 1, 1)
-
-        self.time_edit = QTimeEdit(QTime(12, 0))
+        self.date_edit.setMinimumDate(today)
+        self.date_edit.setDate(default.date())
+        self.time_edit = QTimeEdit(default.time())
         self.time_edit.setDisplayFormat("HH:mm")
-        form.addWidget(QLabel("执行时间"), 2, 0)
-        form.addWidget(self.time_edit, 2, 1)
-
-        self.wait_check = QCheckBox("等待上一项 GardenPilot 任务完成后再执行")
-        self.wait_check.setToolTip(
-            "到点时若另一个 GardenPilot 任务仍在运行，会等它结束后再执行本一次性计划；"
-            "不勾选则本次跳过。"
-        )
-        form.addWidget(QLabel("排队执行"), 3, 0)
-        form.addWidget(self.wait_check, 3, 1)
-        layout.addLayout(form)
+        date_row = QWidget()
+        controls = QHBoxLayout(date_row)
+        controls.setContentsMargins(0, 0, 0, 0)
+        self.date_edit.setMinimumHeight(36)
+        controls.addWidget(self.date_edit, 1)
+        self.date_buttons = {}
+        for offset, title in enumerate(("今天", "明天")):
+            button = QPushButton(title)
+            button.setObjectName("dateChoice")
+            button.setCheckable(True)
+            button.setAutoDefault(False)
+            button.setMinimumHeight(36)
+            button.clicked.connect(lambda _, n=offset: self._choose_date(n))
+            controls.addWidget(button)
+            self.date_buttons[offset] = button
+        body.addSpacing(5)
+        _fields(body, ("执行日期", date_row, 3), ("执行时间", self.time_edit, 1))
+        body.addSpacing(6)
+        self.wait_check = QCheckBox("有任务运行时排队等待")
+        body.addWidget(self.wait_check)
+        self.wait_hint = _label("", "paperHint")
+        body.addWidget(self.wait_hint)
+        self.summary, self.save_button = _footer(self, layout, "保存修改" if editing else "创建计划")
 
         if editing:
-            index = self.game_combo.findData(one_off.game)
-            if index >= 0:
-                self.game_combo.setCurrentIndex(index)
             old_date = QDate.fromString(one_off.date_text, "yyyy-MM-dd")
             if old_date.isValid():
-                self.date_edit.setMinimumDate(old_date if old_date < minimum else minimum)
+                self.date_edit.setMinimumDate(min(old_date, today))
                 self.date_edit.setDate(old_date)
             old_time = QTime.fromString(one_off.time_text, "HH:mm")
             if old_time.isValid():
                 self.time_edit.setTime(old_time)
             self.wait_check.setChecked(bool(one_off.wait_previous))
+        game = one_off.game if editing else next(iter(self.game_buttons), None)
+        if game in self.game_buttons:
+            self.game_buttons[game].setChecked(True)
+        for button in self.game_buttons.values():
+            button.clicked.connect(self._sync_editor)
+        self.wait_check.toggled.connect(self._sync_editor)
+        self.date_edit.dateChanged.connect(self._sync_editor)
+        self.time_edit.timeChanged.connect(self._sync_editor)
+        self._sync_editor()
 
-        hint = QLabel("到点后由 GardenPilot 在后台按当前每日配置执行该游戏，完成后写入今日收获。")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+    def _choose_date(self, offset):
+        self.date_edit.setDate(QDate.currentDate().addDays(offset))
+        self._sync_editor()
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        cancel = QPushButton("取消")
-        cancel.setMinimumHeight(38)
-        cancel.clicked.connect(self.reject)
-        save = QPushButton("保存" if editing else "创建")
-        save.setObjectName("start")
-        save.setMinimumHeight(38)
-        save.clicked.connect(self.accept)
-        buttons.addWidget(cancel)
-        buttons.addWidget(save)
-        layout.addLayout(buttons)
+    def _game(self):
+        return next((key for key, button in self.game_buttons.items() if button.isChecked()), "")
+
+    def _sync_editor(self):
+        date = self.date_edit.date()
+        for offset, button in self.date_buttons.items():
+            button.setChecked(date == QDate.currentDate().addDays(offset))
+        game = self._game()
+        self.save_button.setEnabled(bool(game))
+        self.wait_hint.setText("到点时若有任务运行，等它结束后再执行。" if self.wait_check.isChecked()
+                               else "到点时若有任务运行，将跳过本次计划。")
+        when = date.toString("M 月 d 日") + " " + self.time_edit.text()
+        self.summary.setText(f"{when}  ·  {GAME_LABELS.get(game, game)}每日" if game else "请选择游戏")
 
     def accept(self) -> None:  # noqa: N802 - Qt API
-        game = str(self.game_combo.currentData() or "")
+        game = self._game()
         date_text = self.date_edit.date().toString("yyyy-MM-dd")
         time_text = self.time_edit.time().toString("HH:mm")
         try:

@@ -26,7 +26,6 @@ LAUNCHER_EXES = (
     "NTEGlobalGame.exe",
     "NTETWGame.exe",
 )
-CLOSE_PROCESS_NAMES = ("HTGame.exe", *LAUNCHER_EXES)
 START_TEXTS = ("开始游戏", "进入游戏", "開始遊戲", "啟動遊戲", "Start Game")
 UPDATE_TEXTS = ("更新", "下载", "下載", "校验", "校驗", "更新中", "正在更新", "Update", "Download")
 # 更新弹窗里的确认/立即更新按钮（点 X 往往会取消更新）
@@ -453,78 +452,11 @@ def launch_nte(
     return False
 
 
-def _named_processes(names):
-    import psutil
-
-    wanted = {str(name).lower() for name in names if name}
-    for process in psutil.process_iter(["pid", "name"]):
-        try:
-            name = str(process.info.get("name") or "").lower()
-            if name in wanted:
-                yield process
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-
 def close_nte_session(
     on_log: Callable[[str], None],
     grace_seconds: float = 6.0,
 ) -> bool:
-    """Close the NTE game and every launcher process.
+    """异环保留各区服启动器的名称匹配，退出与子进程检查走共享流程。"""
+    from ..session import close_game_session
 
-    The game gets a normal WM_CLOSE first; if it is still running after the
-    grace period, the remaining game and launcher processes are terminated.
-    """
-    window = find_game_window("nte")
-    if window is not None:
-        try:
-            win32gui.PostMessage(window.hwnd, win32con.WM_CLOSE, 0, 0)
-            on_log("已请求关闭异环游戏窗口")
-        except Exception as error:
-            on_log(f"请求关闭异环游戏窗口失败：{error}")
-
-    deadline = time.monotonic() + max(0.0, grace_seconds)
-    while time.monotonic() < deadline:
-        try:
-            if not any(
-                str(proc.info.get("name") or "").lower() == "htgame.exe"
-                for proc in _named_processes(("HTGame.exe",))
-            ):
-                break
-        except Exception:
-            break
-        time.sleep(0.3)
-
-    closed = 0
-    for process in list(_named_processes(CLOSE_PROCESS_NAMES)):
-        try:
-            name = str(process.info.get("name") or "")
-            process.terminate()
-            closed += 1
-            on_log(f"已关闭异环进程：{name}（{process.pid}）")
-        except Exception as error:
-            on_log(f"关闭异环进程失败：{error}")
-
-    deadline = time.monotonic() + 4.0
-    while time.monotonic() < deadline:
-        survivors = list(_named_processes(CLOSE_PROCESS_NAMES))
-        if not survivors:
-            break
-        time.sleep(0.25)
-    for process in list(_named_processes(CLOSE_PROCESS_NAMES)):
-        try:
-            process.kill()
-            closed += 1
-            on_log(f"强制结束异环进程：{process.info.get('name')}（{process.pid}）")
-        except Exception:
-            pass
-
-    remaining = list(_named_processes(CLOSE_PROCESS_NAMES))
-    if remaining:
-        on_log("仍有异环进程未退出：" + "、".join(
-            f"{proc.info.get('name')}（{proc.pid}）" for proc in remaining
-        ))
-        return False
-    if closed == 0:
-        on_log("未发现需要关闭的异环进程")
-    return True
+    return close_game_session("nte", on_log, extra_names=LAUNCHER_EXES, grace_seconds=grace_seconds)

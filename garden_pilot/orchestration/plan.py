@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from ..modules import REGISTRY
-from ..tasks import get_spec, group_by_game, group_task_keys
+from ..plans import normalize_plan_keys
+from ..tasks import get_spec, group_by_game
 
 ENGINE_STEP = "engine"
 WORKER_STEP = "worker"
@@ -74,7 +75,7 @@ def continues_same_game(keys, groups) -> bool:
 def has_following_client(keys, groups) -> bool:
     current = get_spec(keys[0]).game
     return any(
-        game != current and REGISTRY.get(game).plan_lane == "client"
+        game != current and not REGISTRY.get(game).schedule_last
         for kind, group in groups if (game := plan_target_game(kind, group))
     )
 
@@ -88,7 +89,7 @@ def build_plan_groups(keys: list[str], *, nte_extras: list[str] | None = None) -
     - ``nte_extras`` 仅供测试显式指定异环每日附加任务，否则读取 config/nte.json。
     """
     plans: list[Step] = []
-    ordered = list(group_task_keys(keys))
+    ordered = normalize_plan_keys(keys)
     # 兼容旧计划同时含每日入口和同一主任务的独立卡片。
     pending = set(ordered)
     seen: set[str] = set()

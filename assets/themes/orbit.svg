@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 135">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#14192F"/><stop offset=".55" stop-color="#262957"/><stop offset=".85" stop-color="#65469C"/><stop offset="1" stop-color="#EA97BC"/>
+    </linearGradient>
+    <linearGradient id="gas" x2=".32" y2="1">
+      <stop stop-color="#FFD1EA"/><stop offset=".4" stop-color="#CE99F8"/><stop offset=".7" stop-color="#9076E8"/><stop offset="1" stop-color="#4E42AC"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".3" y2="1">
+      <stop stop-color="#FFF7D9"/><stop offset=".55" stop-color="#FFB4BF"/><stop offset="1" stop-color="#BD72C6"/>
+    </linearGradient>
+    <linearGradient id="dust" x2="1" y2=".05">
+      <stop stop-color="#ADA9FF" stop-opacity="0"/><stop offset="1" stop-color="#FFE0F4"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#C577FF" stop-opacity=".75"/><stop offset="1" stop-color="#AF6FFF" stop-opacity="0"/>
+    </radialGradient>
+    <g id="planet">
+      <circle r="68" fill="url(#halo)"/>
+      <ellipse rx="68" ry="11.5" fill="none" stroke="#B8A1F4" stroke-width="4"/>
+      <ellipse rx="76" ry="14.5" fill="none" stroke="#FFD1F1" stroke-width="1"/>
+      <circle r="36" fill="url(#gas)"/>
+      <path fill="#FFE2EB" opacity=".52" d="M-30-20Q-1-10 30-20L33-14Q0-5-33-14Z"/>
+      <path fill="#FFAEDC" opacity=".66" d="M-35-8Q-6 0 35-8L36-2Q11 6-36-1Z"/>
+      <path fill="#7362D1" d="M-33 14Q-5 26 33 14L28 22Q0 32-28 22Z"/>
+      <path fill="#5945B2" opacity=".56" d="M14-33A36 36 0 0 1-23 27Q36 38 14-33"/>
+      <path fill="#FFF9E2" opacity=".67" d="M-36-1A36 36 0 0 1 23-27Q-19-49-36-1Z"/>
+      <path fill="none" stroke="#3F3489" opacity=".5" stroke-width="4" d="M-33 12Q0 21 33 12"/>
+      <path fill="none" stroke="#FFF2E8" stroke-width="4.6" d="M-68 0A68 11.5 0 0 0 68 0"/>
+      <path fill="none" stroke="#FFC8EA" stroke-width="1.3" d="M-76 0A76 14.5 0 0 0 76 0"/>
+    </g>
+    <path id="star" fill="#FFF6C7" d="M0-7Q0 0 5 0Q0 0 0 7Q0 0-5 0Q0 0 0-7"/>
+    <g id="comet">
+      <path fill="url(#dust)" d="M-69 0L0-1.4V1.4Z"/>
+      <circle r="1.6" fill="#FFF9EC"/>
+    </g>
+    <g id="field">
+      <path fill="none" stroke="#FFFAF6" stroke-width="1.7" stroke-linecap="round" d="M5 31h.1M15 8h.1M25 54h.1M44 7h.1M63 23h.1M69 57h.1M86 31h.1M114 13h.1M132 36h.1M144 5h.1M149 66h.1"/>
+      <path fill="none" stroke="#C7CCFF" stroke-width="1" stroke-linecap="round" d="M11 17h.1M42 47h.1M57 29h.1M51 30h.1M61 8h.1M75 2h.1M80 22h.1M89 48h.1M96 41h.1M103 58h.1M109 27h.1M117 38h.1M138 42h.1"/>
+    </g>
+    <g id="scene">
+      <path fill="url(#sky)" d="M0-99H320V120H0Z"/>
+      <use xlink:href="#field"/>
+      <use xlink:href="#field" transform="translate(154 71) scale(1 -1)"/>
+      <use xlink:href="#field" transform="translate(62 -59)" opacity=".59"/>
+      <use xlink:href="#field" transform="translate(48 54) scale(.83)"/>
+      <use xlink:href="#field" transform="translate(169 95) scale(1 -.55)"/>
+      <use xlink:href="#comet" transform="translate(91 42) rotate(-28) scale(-1 1)"/>
+      <use xlink:href="#comet" transform="translate(228 62) rotate(-28) scale(-.69 .69)"/>
+      <use xlink:href="#planet" transform="translate(165 53) rotate(-22)"/>
+      <circle cx="87" cy="67" r="9" fill="url(#ice)"/>
+      <circle cx="241" cy="20" r="4" fill="#FFE7A7"/>
+      <use xlink:href="#star" transform="translate(61 14)"/>
+      <use xlink:href="#star" transform="translate(113 47) scale(.66)"/>
+      <use xlink:href="#star" transform="translate(204 81) scale(.54)"/>
+      <use xlink:href="#star" transform="translate(249 49)"/>
+      <use xlink:href="#star" transform="translate(285 68) scale(.73)"/>
+      <path fill="#8060B5" d="M0 75L36 60 87 88 113 81 145 98 189 94 206 88 219 90 280 65 320 72V138H0Z"/>
+      <path fill="#4E4594" d="M0 62L48 89 65 85 92 97 119 94 156 105 197 98 214 100 266 76 320 91V138H0Z"/>
+      <path fill="#353470" d="M0 83L53 90 92 111 136 104 173 115 197 109 231 104 263 89 320 80V138H0Z"/>
+      <path fill="#1B204B" d="M0 91L62 105 76 101 97 115 128 121 144 129 199 114 231 116 269 95 320 102V138H0Z"/>
+      <path fill="#9884F0" d="M199 98L183 105 192 108 150 122 165 125 128 136H99L151 125 143 122 188 108 180 105Z"/>
+    </g>
+    <g id="banner">
+      <path fill="#8777DD" opacity=".21" d="M0 112L89 134 171 120 244 131 362 111 504 139 670 121 808 134 974 99V145H0Z"/>
+      <path fill="#B0A5FE" opacity=".12" d="M0 128L144 124 235 142 333 129 455 138 601 128 769 139 974 116V145H0Z"/>
+    </g>
+    <g id="start">
+      <use xlink:href="#star" transform="translate(147 64) scale(.83)"/>
+      <use xlink:href="#comet" transform="translate(131 100) rotate(-28) scale(-.86 .86)" opacity=".66"/>
+    </g>
+    <g id="end">
+      <use xlink:href="#planet" transform="translate(936 90) rotate(-29) scale(.56)" opacity=".67"/>
+      <use xlink:href="#star" transform="translate(964 42) scale(.72)"/>
+      <use xlink:href="#star" transform="translate(929 51) scale(.48)"/>
+    </g>
+    <g id="card">
+      <use xlink:href="#planet" transform="translate(68 55) rotate(-24) scale(.8)"/>
+      <use xlink:href="#star" transform="translate(25 30)"/>
+      <circle cx="103" cy="73" r="6" fill="url(#ice)"/>
+    </g>
+  </defs>
+  <use xlink:href="#scene"/>
+</svg>

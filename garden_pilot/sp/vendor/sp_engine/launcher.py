@@ -219,7 +219,7 @@ def connect_task():
 
 
 def enter_game(interaction, task, *, already_running):
-    from sp_engine.child_session_runtime import (
+    from sp_engine.title_entry import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
         _task_start_page,
@@ -334,7 +334,7 @@ def enter_game(interaction, task, *, already_running):
 
 def install_task_entry(*, already_running):
     from gpcore.task.TaskExecutor import TaskExecutor
-    from sp_engine.child_session_runtime import _task_needs_title_entry
+    from sp_engine.title_entry import _task_needs_title_entry
     from sp_engine.windows import focus_game
 
     original = TaskExecutor._prepare_task_for_run

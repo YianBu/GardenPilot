@@ -125,11 +125,13 @@ def training_dungeon_valid(settings: SpSettings) -> bool:
     return dungeon in TRAINING_DUNGEONS[target]
 
 
-def load_settings(path: Path | None = None) -> SpSettings:
+def load_settings(path: Path | None = None, *, create_missing: bool = True) -> SpSettings:
     """Read config/sp.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
     defaults = SpSettings()
     if not target.exists():
+        if not create_missing:
+            return defaults
         try:
             save_settings(defaults, target)
         except OSError:

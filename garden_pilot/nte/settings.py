@@ -266,11 +266,13 @@ def _coerce(value, default):
         return default
 
 
-def load_settings(path: Path | None = None) -> NteSettings:
+def load_settings(path: Path | None = None, *, create_missing: bool = True) -> NteSettings:
     """Read config/nte.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
     defaults = NteSettings()
     if not target.exists():
+        if not create_missing:
+            return defaults
         try:
             save_settings(defaults, target)
         except OSError:

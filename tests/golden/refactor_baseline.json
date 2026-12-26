@@ -315,6 +315,7 @@
         "detachable": true,
         "fake_keyboard_lock": true,
         "fake_pointer_lock": false,
+        "lock_viewport": true,
         "navigation_timeout": 15,
         "navigation_wait_until": "domcontentloaded",
         "nick": "二重螺旋云游戏",
@@ -740,12 +741,12 @@
     "sp_training_ready_default": false
   },
   "frozen_trees": {
-    "ap/vendor": "898:e916474a95c852f397eabf4165a763be1b866df1727ce9aa8e5b1295344d743f",
-    "dna/engine": "24:154ac3c75fb409433cb2258cf2c28f26efdfd2ef1df8faa48bcf22c3aa85bcd8",
+    "ap/vendor": "898:2e2fe76fa123e939fd8a70d7d4d9545378a706877e2d62f3833c6c96bff4c56d",
+    "dna/engine": "24:6dbb04023e860ab2ea00dd3e775ddc6ae6a38fdc6e9b10f39e6aaffd65bc35da",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
-    "nte/combat_vendor": "204:62dc7b574c95f571034fb2e7b5e50b64f11a0e85ffa07d76d6f803789ca5316a",
-    "sp/vendor": "616:a3bf43b3c99f6d8321984be41a08934f0eb603b4059eefbcf953f3123320c4b6",
-    "ww/engine": "435:54e79c0405654905361bb57aa28ab2399e522a3e89319c5cd3b748953b2b73d8"
+    "nte/combat_vendor": "204:e44f5ded6563b2f81a295e8cf3c1832786abef54d09e5530dfd29b81e2cd9421",
+    "sp/vendor": "617:774304b39085c3ac910788ae9c2ccef2ff542d930455c8684a893801e0c9a3ff",
+    "ww/engine": "435:c674926ac11e21876195405c01e64ed895ae5b8099b47e1aaeca0e589db7d4fb"
   },
   "log_translation": {
     "dna_engine_runner": [
@@ -7991,20 +7992,20 @@
         [
           "worker",
           [
-            "dna_daily"
+            "sp_coffee"
           ]
         ],
         [
           "worker",
           [
-            "sp_coffee"
+            "dna_daily"
           ]
         ]
       ],
       "targets": [
         "wuthering",
-        "dna",
-        "sp"
+        "sp",
+        "dna"
       ],
       "worker_order": [
         "daily",

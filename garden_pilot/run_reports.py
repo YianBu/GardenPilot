@@ -103,7 +103,7 @@ def _entry_logical_day(started_at, reset_hour: int = 5) -> str:
     return logical_day(reset_hour, moment)
 
 
-def _format_seconds(seconds: int) -> str:
+def format_seconds(seconds: int) -> str:
     seconds = max(0, int(seconds or 0))
     if seconds >= 3600:
         return f"{seconds // 3600} 小时 {(seconds % 3600) // 60} 分 {seconds % 60} 秒"
@@ -356,6 +356,15 @@ def _is_daily_entry(entry: dict) -> bool:
     return bool(keys & daily_task_keys())
 
 
+def issue_summary(entry: dict) -> str:
+    """Show the latest recorded diagnostic without expanding the table."""
+    for issue in reversed(entry.get("issues") or []):
+        message = issue.get("message") if isinstance(issue, dict) else issue
+        if message:
+            return " ".join(str(message).split())
+    return "查看报告了解详情" if entry.get("outcome") == "failed" else ""
+
+
 def entry_display_label(entry: dict) -> str:
     """Return the report label, collapsing expanded daily sub-tasks."""
     label = str(entry.get("label") or "任务")
@@ -369,10 +378,10 @@ def entry_display_label(entry: dict) -> str:
     return report_task_label(keys) or label
 
 
-def _entry_seconds(entry: dict) -> int:
+def entry_seconds(entry: dict) -> int:
     begin = _parse_time(str(entry.get("started_at") or ""))
     end = _parse_time(str(entry.get("ended_at") or ""))
-    if begin is None or end is None:
+    if begin is None or end is None or (begin.tzinfo is None) != (end.tzinfo is None):
         return 0
     return max(0, int((end - begin).total_seconds()))
 
@@ -473,7 +482,7 @@ def build_daily_report(day: str | None = None, reset_hour: int = 5) -> Path:
             )
             continue
 
-        seconds = _entry_seconds(entry)
+        seconds = entry_seconds(entry)
         total_seconds += seconds
         try:
             total_issues += len(entry.get("issues") or [])
@@ -510,7 +519,7 @@ def build_daily_report(day: str | None = None, reset_hour: int = 5) -> Path:
             '<article class="game">'
             f'<h3>{html.escape(title_text)}</h3>'
             '<span class="stamp done">已领取完成</span>'
-            f'<p class="muted">{html.escape(label)} · 用时 {html.escape(_format_seconds(seconds))}</p>'
+            f'<p class="muted">{html.escape(label)} · 用时 {html.escape(format_seconds(seconds))}</p>'
             f"{image_html}{run_link}</article>"
         )
 
@@ -551,7 +560,7 @@ font-variant-numeric:tabular-nums}}
 <header><p class="eyebrow">GardenPilot 每日完成报告</p><h1>{html.escape(title)}</h1>
 <dl class="meta">
 <div><dt>完成游戏</dt><dd>{completed} / {len(game_order)}</dd></div>
-<div><dt>累计用时</dt><dd>{html.escape(_format_seconds(total_seconds))}</dd></div>
+<div><dt>累计用时</dt><dd>{html.escape(format_seconds(total_seconds))}</dd></div>
 <div><dt>记录问题</dt><dd>{total_issues} 个</dd></div>
 </dl></header>
 <section><h2>各游戏最后领取完成</h2>
@@ -631,6 +640,8 @@ class RunReportRecorder:
         self._evidence_summary: dict = {}
         self._timeline: list[dict] = []
         self._document: dict | None = None
+        self.location = None
+        self._local_capture = True
         self.outcome = "stopped"
         self.error = ""
 
@@ -701,7 +712,8 @@ class RunReportRecorder:
             self.log_path.write_text("", encoding="utf-8")
         except OSError:
             pass
-        if not capture:
+        self._local_capture = bool(capture)
+        if not capture and not (self.location and self.location.remote):
             return
         self._thread = threading.Thread(
             target=self._loop,
@@ -727,7 +739,7 @@ class RunReportRecorder:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=4.0)
-        if self.outcome == "success" and set(
+        if self.outcome == "success" and (self._local_capture or latest is not None) and set(
             str(key) for key in self.task_keys
         ) & daily_task_keys():
             self._capture_final()
@@ -810,7 +822,7 @@ class RunReportRecorder:
             if now - self._last_capture_at >= CAPTURE_INTERVAL:
                 previous_capture_at = self._last_capture_at
                 self._last_capture_at = now
-                frame = self._grab_capture()
+                frame = self._sample_frame()
                 if frame is None:
                     with self._lock:
                         if (
@@ -822,7 +834,34 @@ class RunReportRecorder:
                     self._evaluate_frame(frame, now)
             self._check_stagnation(now)
 
+    def _sample_frame(self):
+        if not self._local_capture:
+            return None
+        try:
+            evidence = getattr(self, "evidence", None)
+            source = getattr(evidence, "frame_source", None)
+            if (
+                source is not None
+                and len(self.game_keys) == 1
+                and getattr(source, "game_key", None) == self.game_keys[0]
+                and callable(getattr(source, "latest_frame", None))
+            ):
+                frame = source.latest_frame()
+                if (
+                    isinstance(frame, np.ndarray)
+                    and frame.dtype == np.uint8
+                    and frame.ndim == 3
+                    and frame.shape[2] == 3
+                    and frame.size > 0
+                ):
+                    return frame
+        except Exception:
+            pass
+        return self._grab_capture()
+
     def _grab_capture(self) -> np.ndarray | None:
+        if not self._local_capture:
+            return None
         if self._capture is not None and self._capture_window is not None:
             if not self._capture_window.valid:
                 self._close_capture()
@@ -914,7 +953,7 @@ class RunReportRecorder:
         with self._lock:
             if self._final is not None:
                 return self._final
-        frame = self._grab_capture()
+        frame = self._grab_capture() if self._local_capture else None
         fresh = frame is not None
         if frame is None:
             with self._lock:
@@ -1349,6 +1388,14 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
             "duration_seconds": duration,
             "task_keys": list(self.task_keys),
             "game_keys": list(self.game_keys),
+            "run_location": {
+                "desktop": "child" if self.location and self.location.remote else
+                           ("local" if self._local_capture else "none"),
+                "session_pid": self.location.identity if self.location else None,
+                "missing_frames": "子会话未返回有效预览帧" if (
+                    self.location and self.location.remote and not self._frames and not self._final
+                ) else "",
+            },
             "failure": failure,
             "results": results,
             "issues": [dict(item) for item in self._issues],

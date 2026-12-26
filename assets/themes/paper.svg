@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 135">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#FBF9F3"/><stop offset=".65" stop-color="#E7EDD3"/><stop offset="1" stop-color="#FFF1C6"/>
+    </linearGradient>
+    <linearGradient id="grass" x2=".28" y2="1">
+      <stop stop-color="#CADA91"/><stop offset="1" stop-color="#71A569"/>
+    </linearGradient>
+    <g id="leaf">
+      <path d="M0 0Q3-19 25-20Q24-2 0 0Z"/>
+      <path fill="none" stroke="#D3DE9C" stroke-width=".8" opacity=".65" d="M0 0Q6-8 19-15"/>
+    </g>
+    <g id="herb">
+      <path stroke="#376848" stroke-width="1.7" fill="none" d="M0 0Q-4-26 8-63"/>
+      <use xlink:href="#leaf" transform="translate(-1 -9) rotate(13)"/>
+      <use xlink:href="#leaf" transform="translate(0 -15) scale(-.92 .92)"/>
+      <use xlink:href="#leaf" transform="translate(1 -25) rotate(13) scale(.83)"/>
+      <use xlink:href="#leaf" transform="translate(2 -33) rotate(15) scale(-.81 .81)"/>
+      <use xlink:href="#leaf" transform="translate(5 -46) rotate(6) scale(.72)"/>
+      <use xlink:href="#leaf" transform="translate(6 -52) rotate(24) scale(-.57 .57)"/>
+      <use xlink:href="#leaf" transform="translate(8 -61) rotate(-32) scale(.72)"/>
+    </g>
+    <g id="daisy">
+      <g fill="#FFF8D9">
+        <ellipse rx="3.1" ry="10"/>
+        <ellipse rx="3.1" ry="10" transform="rotate(45)"/>
+        <ellipse rx="3.1" ry="10" transform="rotate(90)"/>
+        <ellipse rx="3.1" ry="10" transform="rotate(135)"/>
+      </g>
+      <circle r="3.8" fill="#F6AC39"/>
+    </g>
+    <g id="garden">
+      <use xlink:href="#herb" fill="#6D9A55" transform="rotate(-29) scale(.88)"/>
+      <use xlink:href="#herb" fill="#215C47" transform="rotate(13)"/>
+      <use xlink:href="#herb" fill="#418058" transform="translate(16 3) rotate(43) scale(.67)"/>
+      <use xlink:href="#daisy" transform="translate(-18 -51) rotate(15) scale(1.25)"/>
+      <use xlink:href="#daisy" transform="translate(19 -34) rotate(-9) scale(.86)"/>
+    </g>
+    <g id="cypress">
+      <path fill="#356649" d="M-1 0V-13H1V0ZM0-34C-5-30-11 1 0-5C10-3 5-28 0-34Z"/>
+      <path fill="#59834C" d="M0-34Q1-27-2-6Q-10-9 0-34"/>
+    </g>
+    <g id="cottage">
+      <path fill="#FFF7DB" d="M-17 0V-15L-7-24 6-17 17-15V0Z"/>
+      <path fill="#E9C586" d="M1-15H17V0H1Z"/>
+      <path fill="#AC5B3E" d="M-21-13L-8-26H8L12-21V-26H16V-17L21-12H1L-8-22-17-13Z"/>
+      <path fill="#5E513E" d="M-11 0V-7Q-8-10-5-7V0ZM5-10H9V-5H5ZM12-10H15V-5H12Z"/>
+      <circle cx="-8" cy="-14" r="2" fill="#90633F"/>
+    </g>
+    <g id="scene">
+      <path fill="url(#sky)" d="M0-99H320V83H0Z"/>
+      <circle cx="187" cy="40" r="33" fill="#FFEDB2"/>
+      <circle cx="187" cy="40" r="26" fill="#F9BF60"/>
+      <path fill="#FFFEF3" d="M12 35Q32 31 47 32Q59 20 72 31Q87 29 103 35ZM199 41Q216 36 223 37Q235 26 249 34Q270 32 285 41Z"/>
+      <path fill="none" stroke="#527957" stroke-width="1.55" stroke-linecap="round" d="M102 27Q108 25 113 31Q118 24 126 24M128 16Q133 14 137 19Q141 14 146 14"/>
+      <path fill="#B6CD94" d="M0 45Q53 37 115 65Q174 40 225 57Q262 39 320 43V105H0Z"/>
+      <path fill="#85AA71" d="M0 50Q83 48 158 83Q237 53 320 50V112H0Z"/>
+      <path fill="#60915E" d="M0 53Q71 73 157 77T320 50V106H0Z"/>
+      <use xlink:href="#cypress" transform="translate(118 89) scale(1.23)"/>
+      <use xlink:href="#cypress" transform="translate(107 88) scale(.8)"/>
+      <use xlink:href="#cottage" transform="translate(148 88)"/>
+      <use xlink:href="#cypress" transform="translate(174 89) scale(.63)"/>
+      <use xlink:href="#cypress" transform="translate(180 89) scale(.83)"/>
+      <path fill="url(#grass)" d="M0 99Q95 77 181 87T320 74V137H0Z"/>
+      <path fill="#F1D897" d="M138 86Q191 87 191 96C191 111 119 105 155 136H110C88 100 178 106 181 97Q183 90 138 86Z"/>
+      <path fill="#477E56" d="M0 63Q71 71 121 112L94 137H0ZM173 137Q209 90 320 80V137Z"/>
+      <path fill="#285F48" d="M0 96Q66 94 130 137H0ZM202 137Q247 96 320 107V137Z"/>
+      <use xlink:href="#garden" transform="translate(55 142) rotate(18) scale(1.3)"/>
+      <use xlink:href="#garden" transform="translate(245 145) rotate(-14) scale(-1.12 1.12)"/>
+      <use xlink:href="#daisy" transform="translate(113 123) scale(.59)"/>
+      <use xlink:href="#daisy" transform="translate(194 120) scale(.64)"/>
+      <use xlink:href="#daisy" transform="translate(214 128) scale(.4)"/>
+    </g>
+    <g id="banner">
+      <path fill="#98B579" opacity=".23" d="M0 109Q126 141 232 120T442 124T745 119T974 97V143H0Z"/>
+      <path fill="#78A569" opacity=".21" d="M0 119Q120 144 280 133T567 138T797 126T974 122V143H0Z"/>
+    </g>
+    <g id="start">
+      <use xlink:href="#garden" transform="translate(150 147) rotate(-19) scale(.67)" opacity=".46"/>
+    </g>
+    <g id="end">
+      <use xlink:href="#garden" transform="translate(956 152) rotate(-17) scale(1.17)" opacity=".49"/>
+    </g>
+    <g id="card">
+      <use xlink:href="#garden" transform="translate(68 105) rotate(-13) scale(1.23)"/>
+    </g>
+  </defs>
+  <use xlink:href="#scene"/>
+</svg>

@@ -37,6 +37,8 @@ TOP_DAILY = "今日行程"
 MEMO = "备忘手记"
 CLAIM_ALL = "全部领取"
 EXIT_COMMISSION = "退出委托"
+# 200 档今天已领过时，再点奖励圈打开的是「奖励一览」详情而不是领奖弹窗（子会话实机）。
+REWARD_LIST = "奖励一览"
 AGAIN = "再次进行"
 MODE_HEDGE_TEXT = "避险"
 MODE_DEFENCE_TEXT = "扼守"
@@ -57,6 +59,8 @@ COORD_CONFIRM_SELECT = (1253, 806)
 COORD_RESULT_EXIT = (1400, 790)
 COORD_CLAIM_ALL = (922, 736)
 COORD_REWARD_200 = (295, 552)
+# 「奖励一览」面板右上角红 X（1600x900 实拍，子会话 20:54 错误帧）
+COORD_REWARD_LIST_CLOSE = (0.739, 0.289)
 # 活动/公告弹窗右上角 ×（1600x900 实拍：糖果梦工厂横幅）
 COORD_POPUP_CLOSE_X = (0.844, 0.24)
 
@@ -628,6 +632,13 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
                     self.log_info("每日领奖：已看到领奖弹窗，日常完成")
                     return
                 continue
+            if (phase == "click200" and clicked_200
+                    and any(REWARD_LIST in name for name in names)):
+                # 200 档今日已领过：点奖励圈打开「奖励一览」而没有领奖弹窗，按已领取收尾。
+                self.log_info("每日领奖：打开奖励一览（200 档今日已领取），关闭并完成")
+                self.click_relative(*COORD_REWARD_LIST_CLOSE, after_sleep=0.6)
+                self.info_set("daily_claimed", True)
+                return
             if any("获得物品" in name for name in names):
                 self.log_info("每日领奖：关闭获得物品弹窗")
                 # 点屏幕下方空白处关闭，避免点到中间的奖励图标

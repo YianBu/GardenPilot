@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.vision_fixtures import load_frame
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "garden_pilot" / name) for name in ("ww/engine", "runtime")]
 
@@ -189,17 +191,12 @@ class CultivationTests(unittest.TestCase):
             task.restart_challenge.assert_not_called()
 
     def test_boss_still_alive_in_report(self):
-        folder = ROOT / "logs/reports/20261225-074602-fc9fec-run/frames"
-        if not (folder / "frame_014_075007.jpg").exists():
-            self.skipTest("现场报告已清理")
-        import cv2
         from garden_pilot.ocr import TextRecognizer
         reader = TextRecognizer()
         task = Replay()
         task.in_team = lambda: (True, 0, 3)
-        for path, phase in (("frame_011_074921.jpg", "reward"), ("frame_014_075007.jpg", "combat"),
-                            ("frame_016_075038.jpg", "combat")):
-            frame = cv2.imread(str(folder / path))
+        for sample, phase in [("ww_reward", "reward"), ("ww_combat_a", "combat"), ("ww_combat_b", "combat")]:
+            frame = load_frame(sample)
             task.ocr = lambda x, y, r, b: [
                 Box(0, 0, 10, 10, name=text) for text in reader.texts(
                     frame[round(y*1080):round(b*1080), round(x*1920):round(r*1920)])]
@@ -250,16 +247,11 @@ class CultivationTests(unittest.TestCase):
             task.claim_reward.assert_called_once()
             task.restart_challenge.assert_not_called()
 
-    def test_original_screenshot_if_available(self):
-        file = ROOT / "logs/screenshots/2026-12-25_07-06-35-019_cultivation_failed_original.png"
-        if not file.is_file():
-            self.skipTest("本地未保留结算截图")
-        import cv2
-        import numpy as np
+    def test_result_screen_ocr(self):
         from garden_pilot.ocr import TextRecognizer
 
         reader = TextRecognizer()
-        frame = cv2.imdecode(np.fromfile(file, dtype=np.uint8), cv2.IMREAD_COLOR)
+        frame = load_frame("ww_result")
         task = Replay()
 
         def recognize(x1, y1, x2, y2):

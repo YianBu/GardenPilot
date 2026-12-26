@@ -1,0 +1,800 @@
+"""Windows 子会话（GardenPilot）· 子会话运行器（在子会话里执行自动化）。
+
+启动方式（由宿主机子会话管理器通过一次性 SYSTEM 任务/令牌启动）::
+
+    pythonw.exe -m garden_pilot.child_session.runner --project <项目目录> [--elevated]
+
+它只接受当前用户在本地回环上的连接（随机端口 + 令牌写在共享状态目录），
+执行宿主机派发的步骤：``run_worker``（GardenPilot 任务队列）、``run_engine``
+（鸣潮每日引擎）、``launch``（游戏官方启动器）与 ``close_session``（关闭会话）。
+所有截图、点击、窗口调整和引擎都发生在这个子会话里，因此宿主机桌面的鼠标
+和键盘不会被占用（参考脚本管理器的子会话运行方式）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import importlib
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+import traceback
+
+from . import host, protocol, win_api
+
+AGENT_VERSION = 2
+STARTUP_CLEANUP_SECONDS = 180.0
+LOG_MAX_BYTES = 2 * 1024 * 1024
+_LONG_COMMANDS = ("run_worker", "run_engine", "launch", "close_session")
+
+
+def _boot_log(message: str) -> None:
+    try:
+        folder = protocol.state_dir()
+        with open(os.path.join(folder, "runner_boot.log"), "a", encoding="utf-8") as handle:
+            handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + f"pid={os.getpid()} " + message + "\n")
+    except OSError:
+        pass
+
+
+def _tcp_connect(port: int, timeout: float = 2.0) -> socket.socket:
+    sock = socket.create_connection((protocol.HOST, int(port)), timeout=timeout)
+    sock.settimeout(5.0)
+    return sock
+
+
+class _RunnerLog:
+    def __init__(self, project_dir: str):
+        self.folder = os.path.join(project_dir, "logs")
+        os.makedirs(self.folder, exist_ok=True)
+        self.path = os.path.join(self.folder, "child_session_runner.log")
+        self._lock = threading.Lock()
+        try:
+            if os.path.getsize(self.path) > LOG_MAX_BYTES:
+                os.replace(self.path, self.path + ".1")
+        except OSError:
+            pass
+
+    def __call__(self, *parts) -> None:
+        line = time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(part) for part in parts)
+        with self._lock:
+            try:
+                with open(self.path, "a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+            except OSError:
+                pass
+
+
+def _bootstrap(project_dir: str) -> None:
+    if sys.stdout is None or sys.stderr is None:
+        devnull = open(os.devnull, "w", encoding="utf-8")
+        sys.stdout = sys.stdout or devnull
+        sys.stderr = sys.stderr or devnull
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.curdir) != here]
+    if project_dir not in sys.path:
+        sys.path.insert(0, project_dir)
+    os.chdir(project_dir)
+
+
+def _single_instance(project_dir: str):
+    key = hashlib.sha1(os.path.normcase(os.path.abspath(project_dir)).encode("utf-8")).hexdigest()[:12]
+    name = f"Local\\GardenPilot-child-session-runner-{key}"
+    kernel = ctypes.windll.kernel32
+    handle = kernel.CreateMutexW(None, False, name)
+    if kernel.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        return None
+    return handle
+
+
+def _relaunch_elevated(project_dir: str, log) -> bool:
+    params = host.runner_launch_arguments(project_dir, elevate=True)
+    result = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", host.runner_executable(), params, project_dir, 0
+    )
+    if result > 32:
+        log("relaunched elevated (UAC prompt in the child session)")
+        return True
+    log(f"elevated relaunch declined or failed ({result}); continuing without admin")
+    return False
+
+
+class RunnerServer:
+    """子会话内的运行器服务端。"""
+
+    def __init__(self, project_dir: str, log: _RunnerLog):
+        self.project_dir = project_dir
+        self.log = log
+        self.token = secrets.token_hex(16)
+        self.session = win_api.current_session_id()
+        self.elevated = win_api.is_elevated()
+        self.exit_event = threading.Event()
+        self._lock = threading.RLock()
+        self._send_lock = threading.Lock()
+        self._active: dict | None = None
+        self._active_conn = None
+        self._busy = False
+        self._state_file = protocol.runner_file()
+        self.pipe_name = protocol.pipe_name(project_dir)
+        self._port = 0
+
+    # ------------------------------------------------------------ helpers
+    def _send_to(self, conn, message: dict, payload=None) -> bool:
+        if conn is None:
+            return False
+        with self._send_lock:
+            try:
+                protocol.send_message(conn, message, payload)
+                return True
+            except OSError:
+                return False
+
+    def _request_stop(self, job_id=None) -> bool:
+        with self._lock:
+            active = self._active
+        if not active or (job_id is not None and active.get("job_id") != job_id):
+            return False
+        stop_event = active.get("stop_event")
+        if stop_event is not None:
+            stop_event.set()
+        worker = active.get("worker")
+        if worker is not None:
+            try:
+                worker.stop()
+            except Exception:
+                pass
+        return True
+
+    def _windows(self) -> list[dict]:
+        from garden_pilot.games import get_game
+        from garden_pilot.window import find_game_window
+
+        from . import config as child_config
+
+        result = []
+        for game_key in child_config.CLIENT_GAMES:
+            try:
+                window = find_game_window(get_game(game_key))
+                if window is None:
+                    result.append({"game": game_key, "exists": False})
+                    continue
+                width, height = window.client_rect()
+                result.append(
+                    {
+                        "game": game_key,
+                        "exists": True,
+                        "title": window.title,
+                        "hwnd": int(window.hwnd),
+                        "width": int(width),
+                        "height": int(height),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - window probing is best effort
+                result.append({"game": game_key, "exists": False, "error": str(exc)})
+        return result
+
+    # ------------------------------------------------------------ background cleanup
+    def start_helpers(self) -> None:
+        threading.Thread(target=self._close_startup_apps, daemon=True, name="ChildRunnerStartupCleanup").start()
+        threading.Thread(target=self._dismiss_system_app_errors, daemon=True, name="ChildRunnerDialogCleanup").start()
+
+    def _close_startup_apps(self) -> None:
+        config = host.read_runner_config()
+        close_apps = {str(name).lower() for name in (config.get("close_apps") or []) if str(name).strip()}
+        if not close_apps:
+            return
+        import psutil
+
+        deadline = time.time() + STARTUP_CLEANUP_SECONDS
+        closed = 0
+        while time.time() < deadline and not self.exit_event.is_set():
+            for proc in psutil.process_iter(["pid", "name"]):
+                name = str(proc.info.get("name") or "").lower()
+                if name in close_apps and win_api.process_session_id(proc.info["pid"]) == self.session:
+                    try:
+                        proc.kill()
+                        closed += 1
+                        self.log(f"closed startup app {proc.info['name']} pid={proc.info['pid']}")
+                    except Exception as exc:  # noqa: BLE001
+                        self.log(f"could not close {proc.info['name']}: {exc}")
+            time.sleep(2.0)
+        self.log(f"startup app cleanup finished, closed {closed}")
+
+    def _dismiss_system_app_errors(self) -> None:
+        """关闭子会话里无法运行的系统应用错误框（SystemApps 路径标题的 #32770 对话框）。"""
+        try:
+            import win32con
+            import win32gui
+        except Exception:
+            return
+        marker = "\\systemapps\\"
+        while not self.exit_event.is_set():
+            found = []
+
+            def collect(hwnd, _param):
+                try:
+                    if (
+                        win32gui.IsWindowVisible(hwnd)
+                        and win32gui.GetClassName(hwnd) == "#32770"
+                        and marker in win32gui.GetWindowText(hwnd).lower()
+                    ):
+                        found.append(hwnd)
+                except Exception:
+                    pass
+
+            try:
+                win32gui.EnumWindows(collect, None)
+                for hwnd in found:
+                    title = win32gui.GetWindowText(hwnd)
+                    win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                    self.log("dismissed system app error box:", title.rsplit("\\", 1)[-1])
+            except Exception as exc:  # noqa: BLE001
+                self.log("dismiss error:", repr(exc))
+            self.exit_event.wait(2.0)
+
+    # ------------------------------------------------------------ server loop
+    def _start_pipe_listener(self) -> None:
+        """命名管道监听线程（宿主机与子会话之间的主通道）。"""
+        threading.Thread(
+            target=self._pipe_accept_loop, daemon=True, name="ChildRunnerPipeAccept"
+        ).start()
+
+    def _pipe_accept_loop(self) -> None:
+        if protocol._winapi is None:  # noqa: SLF001 - Windows only feature
+            self.log("named pipe unavailable on this platform")
+            return
+        first = True
+        while not self.exit_event.is_set():
+            try:
+                handle = protocol.create_pipe_instance(self.pipe_name, first=first)
+            except OSError as exc:
+                self.log(f"pipe create failed: {exc!r}")
+                self.exit_event.wait(1.0)
+                continue
+            first = False
+            try:
+                connected = protocol.accept_pipe(handle, self.exit_event)
+            except OSError as exc:
+                self.log(f"pipe accept failed: {exc!r}")
+                connected = False
+            if not connected or self.exit_event.is_set():
+                try:
+                    protocol._winapi.CloseHandle(handle)  # noqa: SLF001
+                except Exception:
+                    pass
+                if connected is False and not self.exit_event.is_set():
+                    self.exit_event.wait(0.1)
+                continue
+            conn = protocol.PipeChannel(handle, self.pipe_name)
+            threading.Thread(
+                target=self._serve_conn, args=(conn,), daemon=True, name="ChildRunnerConn"
+            ).start()
+
+    def _start_self_check(self) -> None:
+        threading.Thread(target=self._self_check, daemon=True, name="ChildRunnerSelfCheck").start()
+
+    def _probe(self, opener, label: str) -> str:
+        """启动自检：像宿主机一样连接并完成 hello + ping。"""
+        started = time.monotonic()
+        try:
+            conn = opener()
+        except Exception as exc:  # noqa: BLE001 - diagnostics only
+            return f"{label}=failed({type(exc).__name__}: {exc})"
+        try:
+            conn.settimeout(5.0)
+            reader = conn.makefile("rb")
+            protocol.send_message(
+                conn, {"cmd": "hello", "token": self.token, "version": protocol.PROTOCOL_VERSION}
+            )
+            reply, _ = protocol.read_message(reader)
+            if not reply.get("ok"):
+                return f"{label}=denied"
+            protocol.send_message(conn, {"cmd": "ping", "id": "self-check"})
+            pong, _ = protocol.read_message(reader)
+            if not pong.get("ok"):
+                return f"{label}=bad-reply"
+            elapsed = int((time.monotonic() - started) * 1000)
+            return f"{label}=ok({elapsed}ms)"
+        except Exception as exc:  # noqa: BLE001 - diagnostics only
+            return f"{label}=failed({type(exc).__name__}: {exc})"
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _self_check(self) -> None:
+        time.sleep(0.15)
+        parts = [self._probe(lambda: protocol.connect_pipe(self.pipe_name, timeout=5.0), "pipe")]
+        if self._port and not self.exit_event.is_set():
+            parts.append(
+                self._probe(
+                    lambda: _tcp_connect(self._port, timeout=2.0),
+                    "tcp",
+                )
+            )
+        self.log("self-check " + " ".join(parts))
+
+    def serve(self) -> None:
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        server.bind((protocol.HOST, 0))
+        server.listen(8)
+        server.settimeout(1.0)
+        port = server.getsockname()[1]
+        self._port = port
+        self._start_pipe_listener()
+        protocol.write_json(
+            self._state_file,
+            {
+                "port": port,
+                "pipe": self.pipe_name,
+                "token": self.token,
+                "pid": os.getpid(),
+                "session": self.session,
+                "elevated": self.elevated,
+                "version": AGENT_VERSION,
+                "started": time.time(),
+                "project": self.project_dir,
+            },
+        )
+        self.log(
+            f"runner listening on {port} pipe={self.pipe_name}, session={self.session} "
+            f"elevated={self.elevated}"
+        )
+        self._start_self_check()
+        try:
+            while not self.exit_event.is_set():
+                try:
+                    conn, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                conn.settimeout(None)
+                threading.Thread(
+                    target=self._serve_conn, args=(conn,), daemon=True, name="ChildRunnerConn"
+                ).start()
+        finally:
+            try:
+                server.close()
+            except OSError:
+                pass
+            info = protocol.read_json(self._state_file) or {}
+            if info.get("pid") == os.getpid():
+                try:
+                    os.remove(self._state_file)
+                except OSError:
+                    pass
+            self.log("runner stopped")
+
+    def _serve_conn(self, conn) -> None:
+        reader = conn.makefile("rb")
+        authed = False
+        try:
+            while not self.exit_event.is_set():
+                try:
+                    message, _payload = protocol.read_message(reader)
+                except (OSError, ValueError, ConnectionError):
+                    return
+                cmd = message.get("cmd")
+                rid = message.get("id")
+                if not authed:
+                    if cmd != "hello" or message.get("token") != self.token:
+                        self._send_to(conn, {"id": rid, "ok": False, "error": "unauthorized"})
+                        return
+                    authed = True
+                    self._send_to(
+                        conn,
+                        {
+                            "id": rid,
+                            "ok": True,
+                            "version": AGENT_VERSION,
+                            "pid": os.getpid(),
+                            "session": self.session,
+                            "elevated": self.elevated,
+                        },
+                    )
+                    continue
+                if cmd == "ping":
+                    with self._lock:
+                        busy = self._busy
+                    self._send_to(
+                        conn,
+                        {
+                            "id": rid,
+                            "ok": True,
+                            "version": AGENT_VERSION,
+                            "pid": os.getpid(),
+                            "session": self.session,
+                            "elevated": self.elevated,
+                            "busy": busy,
+                        },
+                    )
+                elif cmd == "status":
+                    with self._lock:
+                        active = dict(self._active or {})
+                        busy = self._busy
+                    self._send_to(
+                        conn,
+                        {"id": rid, "ok": True, "busy": busy, "command": active.get("command", "")},
+                    )
+                elif cmd == "windows":
+                    self._send_to(conn, {"id": rid, "ok": True, "windows": self._windows()})
+                elif cmd == "stop":
+                    self._request_stop(message.get("job_id"))
+                    self._send_to(conn, {"id": rid, "ok": True})
+                elif cmd == "quit":
+                    self._request_stop()
+                    self._send_to(conn, {"id": rid, "ok": True})
+                    self.exit_event.set()
+                    return
+                elif cmd in _LONG_COMMANDS:
+                    if (not message.get("job_id") or message.get("expected_session") != self.session
+                            or message.get("expected_pid") != os.getpid()):
+                        self._send_to(conn, {"id": rid, "ok": False, "error": "运行器身份或版本已变化，拒绝派发"})
+                        continue
+                    with self._lock:
+                        if self._busy:
+                            self._send_to(conn, {"id": rid, "ok": False, "error": "子会话运行器正在执行其他步骤"})
+                            continue
+                        self._busy = True
+                        stop_event = threading.Event()
+                        job = "、".join(str(k) for k in (message.get("keys") or ())) or str(
+                            message.get("game_key") or ""
+                        )
+                        self._active = {
+                            "command": cmd,
+                            "job_id": message["job_id"],
+                            "job": job,
+                            "stop_event": stop_event,
+                            "worker": None,
+                            "conn": conn,
+                        }
+                        self._active_conn = conn
+                    self._send_to(conn, {"id": rid, "ok": True})
+                    threading.Thread(
+                        target=self._execute,
+                        args=(cmd, dict(message), stop_event, conn),
+                        daemon=True,
+                        name=f"ChildRunnerJob-{cmd}",
+                    ).start()
+                else:
+                    self._send_to(conn, {"id": rid, "ok": False, "error": f"未知命令 {cmd}"})
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"connection error: {exc!r}")
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            lost_job = False
+            with self._lock:
+                if self._active_conn is conn:
+                    if self._active is not None:
+                        lost_job = self._active["job_id"]
+                    else:
+                        self._active_conn = None
+            if lost_job:
+                # 宿主机断开时停止正在执行的步骤，避免继续在子会话里占用游戏。
+                self._request_stop(lost_job)
+
+    # ------------------------------------------------------------ execute
+    def _execute(self, cmd: str, req: dict, stop_event: threading.Event, conn) -> None:
+        result = {"ok": False, "stopped": False, "error": "", "results": [], "failures": []}
+        try:
+            if cmd == "run_worker":
+                result = self._run_worker(req, stop_event, conn)
+            elif cmd == "run_engine":
+                result = self._run_engine(req, stop_event, conn)
+            elif cmd == "launch":
+                result = self._run_launch(req, stop_event, conn)
+            elif cmd == "close_session":
+                result = self._run_close(req, conn)
+        except BaseException as exc:  # noqa: BLE001 - report to host instead of crashing
+            self.log(f"{cmd} failed:\n{traceback.format_exc()}")
+            result = {
+                "ok": False,
+                "stopped": bool(stop_event.is_set()),
+                "error": f"子会话执行 {cmd} 失败：{exc}",
+                "results": [],
+                "failures": [],
+            }
+        finally:
+            result.setdefault("stopped", False)
+            result.setdefault("results", [])
+            result.setdefault("failures", [])
+            result.setdefault("error", "")
+            message = dict(result)
+            message["event"] = "finished"
+            message["job_id"] = req["job_id"]
+            with self._lock:
+                active = self._active
+                if active is not None and active.get("stop_event") is stop_event:
+                    self._active = None
+                    self._active_conn = None
+                    self._busy = False
+
+            self._send_to(conn, message)
+
+    def _event_sender(self, conn, job_id):
+        def send_log(message: str) -> None:
+            self.log(message)
+            self._send_to(conn, {"event": "log", "job_id": job_id, "message": str(message)})
+
+        def send_status(message: str) -> None:
+            self._send_to(conn, {"event": "status", "job_id": job_id, "message": str(message)})
+
+        return send_log, send_status
+
+    # ------------------------------------------------------------ commands
+    def _send_preview(self, conn, job_id, frame):
+        if frame is None:
+            return
+        try:
+            import cv2
+
+            h, w = frame.shape[:2]
+            if w > 960:
+                frame = cv2.resize(frame, (960, max(1, h * 960 // w)), interpolation=cv2.INTER_AREA)
+            ok, data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            if ok:
+                self._send_to(conn, {"event": "frame", "job_id": job_id}, data.tobytes())
+        except Exception as exc:
+            self.log(f"preview: {exc}")
+
+    def _run_worker(self, req: dict, stop_event: threading.Event, conn) -> dict:
+        from garden_pilot.modules import REGISTRY
+        from garden_pilot.orchestration.executor import Worker
+        from garden_pilot.tasks import get_spec
+
+        keys = [str(key) for key in (req.get("keys") or [])]
+        auto_run = bool(req.get("scheduled"))
+        try:
+            game_keys = list(dict.fromkeys(get_spec(key).game for key in keys))
+        except Exception:  # noqa: BLE001 - 未知 key 交给 Worker 走原有的失败事件
+            game_keys = []
+        for game_key in game_keys:
+            try:
+                REGISTRY.get(game_key).prepare_run(keys, auto=auto_run)
+            except Exception as exc:  # noqa: BLE001 - 与宿主机启动前钩子保持一致
+                self.log(f"prepare_run({game_key}) failed: {exc!r}")
+        worker = Worker(keys, bool(req.get("use_ocr")), bool(req.get("foreground")))
+        worker.scheduled = bool(req.get("scheduled"))
+        worker.following_client = bool(req.get("following_client"))
+        if worker.scheduled and req.get("week"):
+            worker.week = str(req["week"])
+        with self._lock:
+            if self._active is not None:
+                self._active["worker"] = worker
+        if stop_event.is_set():
+            worker.stop_requested = True
+        on_log, on_status = self._event_sender(conn, req["job_id"])
+        finished = threading.Event()
+
+        def on_failed(message: str) -> None:
+            self._send_to(conn, {"event": "failed", "job_id": req["job_id"], "message": str(message)})
+
+        worker.log.connect(on_log)
+        worker.status.connect(on_status)
+        last_preview = 0.0
+
+        def preview(frame):
+            nonlocal last_preview
+            now = time.monotonic()
+            if now - last_preview >= 2:
+                last_preview = now
+                self._send_preview(conn, req["job_id"], frame)
+
+        worker.preview.connect(preview)
+        worker.failed.connect(on_failed)
+        worker.finished.connect(finished.set)
+        worker.run()
+        finished.wait(1.0)
+        return {
+            "ok": True,
+            "stopped": bool(worker.stop_requested),
+            "error": "",
+            "results": list(worker.results),
+            "failures": list(worker.failures),
+        }
+
+    def _run_engine(self, req: dict, stop_event: threading.Event, conn) -> dict:
+        from garden_pilot.ww.bridge import run_engine
+
+        mode = str(req.get("mode") or "daily")
+        settings = dict(req.get("settings") or {})
+        on_log, _on_status = self._event_sender(conn, req["job_id"])
+        results: list = []
+        finished = threading.Event()
+
+        def sample():
+            from garden_pilot.evidence import WindowFrameSource
+
+            source = WindowFrameSource("wuthering")
+            try:
+                while not finished.is_set():
+                    self._send_preview(conn, req["job_id"], source())
+                    finished.wait(3)
+            except Exception as exc:
+                self.log(f"engine preview: {exc}")
+            finally:
+                source.close()
+
+        sampler = threading.Thread(target=sample, daemon=True, name="EnginePreview")
+        sampler.start()
+        try:
+            ok = bool(run_engine(mode, settings, on_log, stop_event, results=results))
+        finally:
+            finished.set()
+            sampler.join(timeout=2)
+        return {
+            "ok": ok,
+            "stopped": bool(stop_event.is_set()),
+            "error": "",
+            "results": list(results),
+            "failures": [],
+        }
+
+    def _run_launch(self, req: dict, stop_event: threading.Event, conn) -> dict:
+        game_key = str(req.get("game_key") or "")
+        mapping = {
+            "wuthering": ("garden_pilot.ww.launcher_start", "launch_ww_via_launcher"),
+            "nte": ("garden_pilot.nte.launcher", "launch_nte"),
+            "ap": ("garden_pilot.ap.launcher", "launch_ap"),
+            "sp": ("garden_pilot.sp.launcher", "launch_sp"),
+        }
+        if game_key not in mapping:
+            return {
+                "ok": False,
+                "stopped": False,
+                "error": f"不支持在子会话中启动 {game_key}",
+                "cancelled": False,
+                "results": [],
+                "failures": [],
+            }
+        module = importlib.import_module(mapping[game_key][0])
+        launcher_fn = getattr(module, mapping[game_key][1])
+        on_log, _on_status = self._event_sender(conn, req["job_id"])
+        ok = bool(launcher_fn(on_log, stop_event))
+        return {
+            "ok": ok,
+            "stopped": bool(stop_event.is_set()),
+            "cancelled": bool(stop_event.is_set()),
+            "error": "",
+            "results": [],
+            "failures": [],
+        }
+
+    def _run_close(self, req: dict, conn) -> dict:
+        from garden_pilot.modules import REGISTRY
+
+        game_key = str(req.get("game_key") or "")
+        after_run = bool(req.get("after_run"))
+        module = REGISTRY.get(game_key)
+        on_log, _on_status = self._event_sender(conn, req["job_id"])
+        ok = bool(module.close_after_run(on_log) if after_run else module.close_session(on_log))
+        return {"ok": ok, "stopped": False, "error": "", "results": [], "failures": []}
+
+
+def run_server(project_dir: str, any_session: bool = False, elevated: bool = False, no_elevate: bool = False) -> int:
+    log = _RunnerLog(project_dir)
+    is_child, reason = win_api.in_child_session()
+    log(
+        f"runner start pid={os.getpid()} session={win_api.current_session_id()} "
+        f"child={is_child} ({reason}) elevated={win_api.is_elevated()}"
+    )
+    if not is_child and not any_session:
+        log("not in a child session, exiting")
+        return 0
+    config = host.read_runner_config()
+    if config.get("elevate", True) and not win_api.is_elevated() and not elevated and not no_elevate:
+        if _relaunch_elevated(project_dir, log):
+            return 0
+    mutex = _single_instance(project_dir)
+    if mutex is None:
+        time.sleep(3)
+        mutex = _single_instance(project_dir)
+        if mutex is None:
+            log("another runner of this project is running in this session, exiting")
+            return 0
+    try:
+        try:
+            from garden_pilot.window import enable_dpi_awareness
+
+            enable_dpi_awareness()
+        except Exception:  # noqa: BLE001 - DPI awareness is best effort
+            pass
+        from PySide6.QtCore import QCoreApplication
+
+        QCoreApplication.instance() or QCoreApplication(["GardenPilot-ChildRunner"])
+        try:
+            from garden_pilot.nte.combat_runner import prime_combat_runtime
+
+            # 异环原版战斗/排球引擎的 RuntimeServices 只能在其创建线程使用；
+            # 与宿主机 GardenPilot 一样在运行器主线程预先创建，工作线程只复用。
+            prime_combat_runtime()
+            log("nte combat runtime primed on runner main thread")
+        except Exception as exc:  # noqa: BLE001 - NTE 未参与时不影响其他游戏
+            log(f"prime nte combat runtime failed: {exc!r}")
+        server = RunnerServer(project_dir, log)
+        server.start_helpers()
+        server.serve()
+    except Exception:
+        log("runner failed:\n" + traceback.format_exc())
+        return 1
+    finally:
+        try:
+            from garden_pilot.nte.combat_runner import shutdown_combat_runtime
+
+            shutdown_combat_runtime()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            ctypes.windll.kernel32.CloseHandle(mutex)
+        except Exception:
+            pass
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="GardenPilot 子会话运行器")
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--elevated", action="store_true", help="内部：已是提权启动")
+    parser.add_argument("--no-elevate", action="store_true", help="内部：不请求管理员权限")
+    parser.add_argument("--any-session", action="store_true", help="测试：允许在当前会话运行")
+    parser.add_argument("--launch-in-session", type=int, default=None, help="内部：SYSTEM 助手启动进子会话")
+    parser.add_argument("--launch-helper", type=int, default=None, help="内部：提权助手创建一次性 SYSTEM 任务")
+    args = parser.parse_args(argv)
+    project_dir = os.path.abspath(args.project)
+    os.environ["GARDENPILOT_CHILD_RUNNER"] = "1"
+    _boot_log(
+        f"start {sys.executable} project={project_dir} elevated={args.elevated} "
+        f"launch_in_session={args.launch_in_session} launch_helper={args.launch_helper}"
+    )
+    try:
+        _bootstrap(project_dir)
+        if args.launch_in_session is not None:
+            from . import launcher
+
+            deadline = time.monotonic() + 12.0
+            ok, msg = False, "未尝试"
+            while time.monotonic() < deadline:
+                ok, _pid, msg = launcher.launch_in_session(
+                    args.launch_in_session,
+                    host.runner_executable(),
+                    host.runner_launch_arguments(project_dir, elevate=not args.no_elevate),
+                    working_dir=project_dir,
+                    elevate=not args.no_elevate,
+                )
+                if ok:
+                    break
+                time.sleep(0.4)
+            _boot_log(f"launch-in-session result ok={ok} msg={msg}")
+            return 0 if ok else 1
+        if args.launch_helper is not None:
+            from . import launcher
+
+            ok, msg = launcher.launch_via_system_task(
+                args.launch_helper, project_dir, elevate=not args.no_elevate
+            )
+            _boot_log(f"launch-helper result ok={ok} msg={msg}")
+            return 0 if ok else 1
+        return run_server(
+            project_dir,
+            any_session=args.any_session,
+            elevated=args.elevated,
+            no_elevate=args.no_elevate,
+        )
+    except BaseException:
+        _boot_log("crashed:\n" + traceback.format_exc())
+        raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

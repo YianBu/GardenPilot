@@ -79,11 +79,14 @@ class FailurePolicyTests(unittest.TestCase):
             "精力不足 30，未进入历练": "resource",
             "未找到白银之城窗口，请先启动游戏": "environment",
             "InputFocusError: 游戏窗口未处于前台": "environment",
+            "白银之城-咖啡工坊未完成：检测到手动按键，停止活动输入（Space）": "manual",
             "启动器显示需要更新": "launch",
             "网络连接超时": "network",
             "等待操作超时": "timeout",
             "PageNotFoundError: Unknown page.": "recognition",
             "KeyError: 'x'": "code",
+            "name 'REWARD_POPUP' is not defined": "code",
+            "cannot import name 'hotel_turn_delta' from 'x'": "code",
             "完全看不懂的新错误": "unknown",
         }
         for message, expected in cases.items():
@@ -97,6 +100,7 @@ class FailurePolicyTests(unittest.TestCase):
         self.assertTrue(failure_policy.classify_failure("KeyError: 'x'").needs_agent)
         self.assertFalse(failure_policy.classify_failure("已停止", stopped=True).needs_agent)
         self.assertFalse(failure_policy.classify_failure("体力不足").needs_agent)
+        self.assertFalse(failure_policy.classify_failure("检测到手动按键，停止活动输入（Space）").needs_agent)
 
     def test_engine_step_rows(self):
         sp = failure_policy.engine_step_rows(

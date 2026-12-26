@@ -471,7 +471,11 @@ class BrowserCaptureMethod(BaseCaptureMethod):
             await self.page.evaluate(PEER_CONNECTION_REGISTRY_JS)
 
         await self.page.bring_to_front()
-        await self.page.set_viewport_size({'width': width, 'height': height})
+        # With a locked window, size the native renderer before applying emulation.
+        # Otherwise it can report the requested size even when partially clipped.
+        lock_viewport = self.config.get('lock_viewport', False)
+        if not lock_viewport:
+            await self.page.set_viewport_size({'width': width, 'height': height})
         await self._enable_page_focus()
 
         for p in self.browser.pages:
@@ -494,7 +498,7 @@ class BrowserCaptureMethod(BaseCaptureMethod):
                 res = find_hwnd(title_pattern, ['chrome.exe', 'msedge.exe', 'chromium.exe'], width, height)
             else:
                 res = (None, 0, None, 0, 0, 0, 0, [])
-            if res[1] <= 0:
+            if res[1] <= 0 and not lock_viewport:
                 # Titles from cloud pages may be blank while loading. Fall back
                 # to the largest Chromium window so WGC capture can still attach.
                 res = find_hwnd(
@@ -510,6 +514,8 @@ class BrowserCaptureMethod(BaseCaptureMethod):
                     await asyncio.sleep(0.1)
                     continue
 
+                if lock_viewport:
+                    await self.page.set_viewport_size({'width': width, 'height': height})
                 logger.info(
                     f"Browser window '{target_title}' found: {self.hwnd} offsets: {self.x_offset},{self.y_offset} size: {self._size}")
                 if self.capture_mode != 'webrtc':
@@ -568,22 +574,35 @@ class BrowserCaptureMethod(BaseCaptureMethod):
         return max(rects, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), default=None)
 
     def update_window_geometry(self):
+        lock_viewport = self.config.get('lock_viewport', False)
+        if lock_viewport:
+            if win32gui.IsIconic(self.hwnd):
+                return False
+            if win32gui.GetWindowLong(self.hwnd, win32con.GWL_STYLE) & win32con.WS_MAXIMIZE:
+                win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+                return False
         viewport = self.get_viewport_rect()
         if viewport is None:
             return False
         client_x, client_y = win32gui.ClientToScreen(self.hwnd, (0, 0))
-        _, _, client_w, client_h = win32gui.GetClientRect(self.hwnd)
         self.x_offset = viewport[0] - client_x
         self.y_offset = viewport[1] - client_y
         width, height = self._size
-        # Playwright's fixed viewport can extend below the native window when
-        # Chromium displays an infobar. Grow the window instead of losing pixels.
-        missing_w = max(0, self.x_offset + width - client_w)
-        missing_h = max(0, self.y_offset + height - client_h)
-        if missing_w or missing_h:
+        _, _, client_w, client_h = win32gui.GetClientRect(self.hwnd)
+        delta_w = self.x_offset + width - client_w
+        delta_h = self.y_offset + height - client_h
+        if lock_viewport:
+            # The renderer excludes all four browser borders, toolbars and infobars.
+            # Playwright's emulated viewport alone does not resize this native area.
+            delta_w = max(delta_w, width - (viewport[2] - viewport[0]))
+            delta_h = max(delta_h, height - (viewport[3] - viewport[1]))
+        else:
+            delta_w = max(0, delta_w)
+            delta_h = max(0, delta_h)
+        if delta_w or delta_h:
             left, top, right, bottom = win32gui.GetWindowRect(self.hwnd)
             win32gui.SetWindowPos(self.hwnd, 0, 0, 0,
-                                 right - left + missing_w, bottom - top + missing_h,
+                                 right - left + delta_w, bottom - top + delta_h,
                                  win32con.SWP_NOMOVE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
             return False
         return True
@@ -673,7 +692,7 @@ class BrowserCaptureMethod(BaseCaptureMethod):
                     width,
                     height,
                 )
-            if res[1] <= 0:
+            if res[1] <= 0 and not self.config.get('lock_viewport', False):
                 res = find_hwnd(
                     None, ['chrome.exe', 'msedge.exe', 'chromium.exe'], width, height
                 )

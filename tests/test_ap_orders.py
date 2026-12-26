@@ -1,14 +1,13 @@
 """蓝原看板回放，不发送真实输入。"""
 
-from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-import cv2
 import numpy as np
 
 from garden_pilot.ap import engine_config
+from tests.vision_fixtures import load_frame
 
 engine_config.prepare_paths()
 from ap_engine.home.orders import board
@@ -27,14 +26,11 @@ class OrderFlow(unittest.TestCase):
         self.frame = np.zeros((1080, 1920, 3), np.uint8)
 
     def test_report_shortage_and_submit_text(self):
-        path = Path(__file__).resolve().parents[1] / "logs/reports/20261225-071835-ad8a86-run/frames/frame_021_072342.jpg"
-        if not path.is_file():
-            self.skipTest("本机未保留订单报告帧")
         from garden_pilot.ocr import TextRecognizer
         ocr = TextRecognizer()
         self.task.executor.ocr_lib.return_value = ocr._ocr
         ui = board.OrderBoard(self.task)
-        frame = cv2.imread(str(path))
+        frame = load_frame("ap_orders")
         self.assertEqual(ui._refresh_left(frame), 6)
         self.assertTrue(ui._ordinary_shortage(frame, Card(1095, 100, 1, False)))
         self.assertTrue(ui._read_button(frame, Card(1095, 594, 1, False)).ready)

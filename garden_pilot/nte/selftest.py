@@ -622,7 +622,7 @@ def check_nte() -> None:
             "selected": False,
         }
     ]
-    gift_task._visit_avatar = lambda avatar, remaining: None
+    gift_task._visit_avatar = lambda avatar, remaining, crop=None: None
     gift_task._scroll_roster = lambda notches: False
     original_load_profiles = nte_gifts.load_profiles
     nte_gifts.load_profiles = lambda: {
@@ -637,6 +637,84 @@ def check_nte() -> None:
     finally:
         nte_gifts.load_profiles = original_load_profiles
     assert any("羁遇赠礼未完成" in line for line in gift_logs), gift_logs
+
+    # 羁遇赠礼：头像视觉匹配能把目标角色与其它角色区分开（含轻微偏移/缩放/聊天角标）。
+    import cv2
+
+    from garden_pilot.nte.tasks.gift import AVATAR_MATCH_SCORE
+
+    def _portrait_pattern(seed: int) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        coarse = rng.integers(16, 240, size=(8, 8, 3), dtype=np.uint8)
+        return cv2.resize(coarse, (80, 80), interpolation=cv2.INTER_CUBIC)
+
+    def _portrait_frame(pattern, center, radius, badge=False) -> np.ndarray:
+        canvas = np.zeros((1080, 1920, 3), np.uint8)
+        half = int(round(radius * 0.80))
+        pattern_img = cv2.resize(
+            pattern, (2 * half, 2 * half), interpolation=cv2.INTER_LINEAR
+        )
+        cx, cy = int(round(center[0])), int(round(center[1]))
+        canvas[cy - half : cy + half, cx - half : cx + half] = pattern_img
+        if badge:
+            yy, xx = np.ogrid[:1080, :1920]
+            dx, dy = xx - center[0], yy - center[1]
+            dist = np.sqrt(dx * dx + dy * dy)
+            angle = np.arctan2(dy, dx)
+            blob = (
+                (dist >= radius * 0.55)
+                & (dist <= radius * 0.98)
+                & (angle > 0.5)
+                & (angle < 1.4)
+            )
+            canvas[blob] = (160, 60, 240)
+        return canvas
+
+    pattern_a = _portrait_pattern(11)
+    pattern_b = _portrait_pattern(29)
+    frame_a = _portrait_frame(pattern_a, (1834, 500), 50)
+    frame_a_moved = _portrait_frame(pattern_a, (1836.5, 497.5), 51.5, badge=True)
+    frame_b = _portrait_frame(pattern_b, (1834, 500), 50)
+    crop_a = NteGiftTask._avatar_crop(frame_a, 1834, 500, 50)
+    crop_a_moved = NteGiftTask._avatar_crop(frame_a_moved, 1836.5, 497.5, 51.5)
+    crop_b = NteGiftTask._avatar_crop(frame_b, 1834, 500, 50)
+    assert crop_a is not None and crop_a.shape[:2] == (112, 112)
+    reference_a = NteGiftTask._avatar_reference(crop_a)
+    moved_sig = NteGiftTask._avatar_sample(NteGiftTask._avatar_lab(crop_a_moved))
+    other_sig = NteGiftTask._avatar_sample(NteGiftTask._avatar_lab(crop_b))
+    same_score = NteGiftTask._avatar_score(*moved_sig, reference_a)
+    other_score = NteGiftTask._avatar_score(*other_sig, reference_a)
+    assert same_score >= AVATAR_MATCH_SCORE, same_score
+    assert other_score < AVATAR_MATCH_SCORE, other_score
+    assert NteGiftTask._avatar_crop(np.zeros((16, 16, 3), np.uint8), 10, 10, 2) is None
+
+    # 头像参考图独立保存：UID 清洗不改写头像文件，重新抓取/删除档案时一并清理。
+    with tempfile.TemporaryDirectory() as tmpdir:
+        original_frames_dir = nte_gifts.FRAMES_DIR
+        original_sanitized = nte_gifts._frames_sanitized
+        original_profiles_path = nte_gifts.PROFILES_PATH
+        try:
+            nte_gifts.FRAMES_DIR = Path(tmpdir)
+            nte_gifts.PROFILES_PATH = Path(tmpdir) / "gift_profiles.json"
+            nte_gifts._frames_sanitized = False
+            profile_id = nte_gifts.add_profile(
+                "测试角色", 2, frame=frame_a, selected_slots=[0]
+            )
+            nte_gifts.save_avatar_frame(profile_id, crop_a)
+            nte_gifts.sanitize_frames()
+            loaded_avatar = nte_gifts.load_avatar_frame({"frame_id": profile_id})
+            assert loaded_avatar is not None and np.array_equal(loaded_avatar, crop_a)
+            assert nte_gifts.load_frame(profile_id) is not None
+            nte_gifts.recapture_profile(profile_id, frame_a)
+            assert nte_gifts.load_avatar_frame(profile_id) is None, "recapture must drop avatar"
+            nte_gifts.save_avatar_frame(profile_id, crop_a)
+            nte_gifts.delete_profile(profile_id)
+            assert nte_gifts.load_avatar_frame(profile_id) is None
+            assert nte_gifts.load_frame(profile_id) is None
+        finally:
+            nte_gifts.FRAMES_DIR = original_frames_dir
+            nte_gifts.PROFILES_PATH = original_profiles_path
+            nte_gifts._frames_sanitized = original_sanitized
 
     settings = NteSettings(
         fishing_casts=1,
@@ -715,6 +793,15 @@ def check_nte() -> None:
     assert active_nte_extras(
         ["nte_gift", "nte_volleyball", "nte_volleyball_energy"], weekday=0
     ) == ["nte_gift", "nte_volleyball"]
+    # 本周完成标记写入后，后续几天的每日任务不再派发已完成的周常。
+    from datetime import datetime as _datetime
+
+    with patch("garden_pilot.weekly.weekly_done", return_value=True):
+        assert not nte_extra_runs_on("nte_volleyball")
+        assert active_nte_extras(
+            ["nte_gift", "nte_volleyball", "nte_volleyball_energy"],
+            now=_datetime(2026, 12, 26, 12, 0),
+        ) == ["nte_gift"]
     with patch("garden_pilot.nte.energy.cap_day", return_value=None):
         for weekday in (3, 6):
             assert active_nte_extras(

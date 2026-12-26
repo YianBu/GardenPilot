@@ -134,11 +134,13 @@ def _as_bool(value: object, default: bool) -> bool:
     return default
 
 
-def load_settings(path: Path | None = None) -> ApSettings:
+def load_settings(path: Path | None = None, *, create_missing: bool = True) -> ApSettings:
     """Read config/ap.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
     defaults = ApSettings()
     if not target.exists():
+        if not create_missing:
+            return defaults
         try:
             save_settings(defaults, target)
         except OSError:

@@ -15,7 +15,7 @@ from typing import Callable
 from ..games import get_game
 from ..window import ensure_game_window_size, find_game_window
 
-COLD_START_SETTLE_SECONDS = 8.0
+COLD_START_SETTLE_SECONDS = 16.0
 WAIT_NOTICE_INTERVAL = 20.0
 LAUNCH_FRESH_SECONDS = 240.0
 
@@ -93,8 +93,12 @@ def launch_sp(
             if appeared_at is None:
                 appeared_at = time.monotonic()
                 on_log(f"白银之城窗口已出现：{window.title or 'SilverPalace'}")
+            adjusted = False
             try:
-                ensure_game_window_size(game, on_log)
+                if window.client_rect() != (game.screen[0], game.screen[1]):
+                    ensure_game_window_size(game, on_log)
+                    window = find_game_window("sp") or window
+                    adjusted = True
             except Exception:
                 pass
             try:
@@ -102,8 +106,9 @@ def launch_sp(
             except Exception:
                 key = None
             now = time.monotonic()
-            # 上游冷启动也要等窗口尺寸稳定数秒后再接手，避免在启动画面误点。
-            if key != stable_key:
+            # 冷启动后游戏会自己把窗口切回 1600x1000 一次（实机约 7–13 秒后）；
+            # 尺寸稳定满 16 秒（期间被切回就重新计时）才交给引擎，避免进游戏瞬间变窗。
+            if key != stable_key or adjusted:
                 stable_key = key
                 appeared_at = now
             elif now - appeared_at >= COLD_START_SETTLE_SECONDS:

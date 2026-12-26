@@ -101,6 +101,7 @@ def build_config() -> dict:
         "browser": {
             "url": CLOUD_URL,
             "resolution": RESOLUTION,
+            "lock_viewport": True,
             "channels": ["msedge", "chrome", "chromium"],
             "capture": "wgc",
             # 独立进程启动 Edge 并经 CDP 接管：手动停止时只断开连接，云游戏窗口保留。

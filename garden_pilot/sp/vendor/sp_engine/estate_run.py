@@ -53,6 +53,31 @@ def _accrual_ok(extra, rates, elapsed: float) -> bool:
     return fractional <= 1
 
 
+def _reaccrued_ok(amount, rates, elapsed) -> bool:
+    """清零后的核验帧：普通收益仍为 0 / 0，或只按每分钟速率自然回升。
+    实机（子会话较慢的读帧节奏下）清零后约 1.5 秒就会重新累计并显示 3 / 0；
+    回升上限与 _accrual_ok 同一取整容差，超过即视为未核验。"""
+    if amount == (0, 0):
+        return True
+    if (None in amount or None in rates or elapsed < 0 or elapsed > 10 + 1e-9
+            or not any(value > 0 for value in amount)):
+        return False
+    fractional = 0
+    for value, rate in zip(amount, rates):
+        if value < 0:
+            return False
+        if rate <= 0:
+            if value != 0:
+                return False
+            continue
+        whole = int((rate * elapsed + 1e-9) // 60)
+        if value > whole + 1:
+            return False
+        if value > whole:
+            fractional += 1
+    return fractional <= 1
+
+
 def _grown(old, view, elapsed: float) -> bool:
     """普通收益未被领走，且增量不超过速率允许的自然增长。"""
     if None in view.amount or None in old.amount or None in old.rate:
@@ -254,11 +279,17 @@ class EstateRun:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
             old = self.before
+            # 清零后游戏会很快重新累计普通收益（子会话实机 1.5 秒后已显示 3 / 0）：
+            # 前一帧须确认为 0 / 0，当前帧只允许按每分钟速率自然回升的小额读数。
             if (old is not None and old.ready and old.stage is not None and previous is not None
                     and previous_time is not None and self.expected == ESTATE
-                    and all(v.page == ESTATE and v.stage == old.stage and not v.available
-                            and v.amount == (0, 0) and v.cooldown is not None and v.cooldown > 0
-                            for v in (previous, view))
+                    and previous.page == ESTATE and view.page == ESTATE
+                    and previous.stage == old.stage and view.stage == old.stage
+                    and not previous.available and not view.available
+                    and previous.amount == (0, 0)
+                    and _reaccrued_ok(view.amount, old.rate, now - previous_time)
+                    and previous.cooldown is not None and previous.cooldown > 0
+                    and view.cooldown is not None and view.cooldown > 0
                     and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
                 self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
                 self.pending = self.pending_since = self.settled_at = None

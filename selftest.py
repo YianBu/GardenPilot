@@ -951,6 +951,7 @@ def check_gui_pages() -> None:
         assert [button.text() for button in settings_page.tab_buttons] == [
             "快捷键",
             "后台与启动",
+            "子会话",
             "通知",
             "运行维护",
             "主题",
@@ -963,6 +964,9 @@ def check_gui_pages() -> None:
         )
         settings_page.show_tab(0)
         assert settings_page.values()["toggle"] == HotkeySettings().toggle
+        assert not hasattr(settings_page.child_session_panel, "game_checks")
+        child_values = settings_page.values()["child_session"]
+        assert set(child_values) == {"elevate", "close_on_exit"}
         apply_sources = []
         settings_page.apply_requested.connect(
             lambda _values: apply_sources.append(settings_page.apply_source)
@@ -971,6 +975,8 @@ def check_gui_pages() -> None:
         settings_page.serverchan_save_button.click()
         settings_page.apply_button.click()
         assert apply_sources == ["background", "notifications", "hotkeys"]
+        settings_page.child_session_panel.save_button.click()
+        assert apply_sources[-1] == "child_session"
         settings_page.hotkey_panel.set_status("快捷键已保存")
         settings_page.set_status("通知已保存", source="notifications")
         settings_page.set_status("后台已保存", source="background")
@@ -1086,12 +1092,54 @@ def check_gui_pages() -> None:
             [
                 ("wuthering", "鸣潮", "每日任务与周常任务。", "daily"),
                 ("ap", "蓝色星原", "家园与委托。", "ap_daily"),
-            ]
+                ("plain", "测试游戏", "不支持子会话。", ""),
+            ],
+            child_session_games={"ap": True},
+            session_specs={
+                "wuthering": True,
+                "ap": True,
+                "plain": False,
+            },
         )
         picked = []
         library.game_selected.connect(picked.append)
         library.cards["ap"].clicked.emit("ap")
         assert picked == ["ap"]
+        ap_combo = library.cards["ap"].session_combo
+        ww_combo = library.cards["wuthering"].session_combo
+        assert [ap_combo.itemText(i) for i in range(ap_combo.count())] == [
+            "主桌面",
+            "子会话",
+        ]
+        assert [ww_combo.itemText(i) for i in range(ww_combo.count())] == [
+            "主桌面",
+            "子会话",
+        ]
+        assert library.cards["plain"].session_combo.count() == 1
+        assert library.cards["plain"].session_combo.itemText(0) == "主桌面"
+        assert library.cards["plain"].session_mode() == "desktop"
+        assert library.cards["ap"].session_mode() == "child_session"
+        assert ap_combo.currentText() == "子会话"
+        assert library.cards["wuthering"].session_mode() == "desktop"
+        assert ww_combo.currentText() == "主桌面"
+        session_changes = []
+        library.session_mode_changed.connect(
+            lambda key, mode: session_changes.append((key, mode))
+        )
+        ww_combo.setCurrentIndex(ww_combo.findData("child_session"))
+        assert session_changes == [("wuthering", "child_session")]
+        assert library.cards["wuthering"].child_session_enabled() is True
+        library.set_child_session_states({"wuthering": False, "ap": False})
+        assert session_changes == [("wuthering", "child_session")]
+        assert library.cards["wuthering"].session_mode() == "desktop"
+        assert library.cards["ap"].session_mode() == "desktop"
+        assert ap_combo.currentText() == "主桌面"
+        library.set_child_session("ap", True, emit=True)
+        assert session_changes[-1] == ("ap", "child_session")
+        assert ap_combo.currentText() == "子会话"
+        library.set_child_session("plain", True, emit=True)
+        assert library.cards["plain"].session_mode() == "desktop"
+        assert session_changes[-1] == ("plain", "desktop")
         assert library.cards["ap"].state_label.text() == "待执行"
         library.set_states({"ap_daily": ("done", "09:12 完成")})
         assert library.cards["ap"].state_label.text() == "今日已领"
@@ -1545,8 +1593,12 @@ def check_module_protocol() -> None:
     assert "nte_fishing" not in nte_module.daily_group_keys()
     assert nte_module.collapses_daily_labels()
     assert nte_module.keeps_window_size and nte_module.launchable_without_window
-    assert "管理员" in nte_module.capture_backend_warning("PrintWindow")
+    assert nte_module.capture_backend_warning("PrintWindow") != ""
     assert nte_module.capture_backend_warning("WGC") == ""
+    # 子会话里异环改用 PrintWindow，避免 windows_capture 的 WGC 原生崩溃；其他模块保持 WGC。
+    assert nte_module.prefer_wgc_capture(in_child_session=False) is True
+    assert nte_module.prefer_wgc_capture(in_child_session=True) is False
+    assert ww_module.prefer_wgc_capture(in_child_session=True) is True
     assert dna_module.plan_lane == "cloud" and dna_module.owns_game_session
     assert dna_module.daily_entry() == "dna_daily"
     assert dna_module.daily_label() == "二重螺旋每日"
@@ -2361,16 +2413,22 @@ def check_shared_layer_guard() -> None:
             for match in pattern.finditer(line):
                 problems.append(f"{name}:{number}: {match.group(0)}")
     assert not problems, "共享层出现游戏专属字面量，请改为查询模块声明: " + "; ".join(problems)
-    window_src = (root.parent / "garden_app.py").read_text(encoding="utf-8")
-    for forbidden in (
-        "运行鸣潮每日",
-        "运行异环每日",
-        "close_nte_session",
-        "_start_nte_launch",
-        "save_daily_settings",
-        "routine_page._save",
+    for window_file in (
+        root.parent / "garden_app.py",
+        root / "window_schedule.py",
+        root / "window_reports.py",
+        root / "window_hud.py",
     ):
-        assert forbidden not in window_src, f"garden_app.py 仍含游戏专属耦合：{forbidden}"
+        window_src = window_file.read_text(encoding="utf-8")
+        for forbidden in (
+            "运行鸣潮每日",
+            "运行异环每日",
+            "close_nte_session",
+            "_start_nte_launch",
+            "save_daily_settings",
+            "routine_page._save",
+        ):
+            assert forbidden not in window_src, f"{window_file.name} 仍含游戏专属耦合：{forbidden}"
     print("共享层守门检查通过")
 
 
@@ -2864,6 +2922,11 @@ def check_lane_executor_flow() -> None:
     nte_module = lanes_mod.REGISTRY.get("nte")
     old_engine = ww_module.engine_executor
     old_launcher = nte_module.launch_executor
+    # 假轨道不走真实子会话（用户的配置可能已把游戏设为「子会话」运行）。
+    from garden_pilot import child_session as child_session_mod
+
+    old_child_enabled = child_session_mod.enabled_for
+    child_session_mod.enabled_for = lambda _game_key: False
     lanes_mod.QTimer = clock
     lanes_mod.find_game_window = (
         lambda game: object()
@@ -2918,6 +2981,7 @@ def check_lane_executor_flow() -> None:
         lanes_mod.append_runtime_log = old[5]
         ww_module.engine_executor = old_engine
         nte_module.launch_executor = old_launcher
+        child_session_mod.enabled_for = old_child_enabled
     print("并行轨道执行器流程检查通过")
 
 
@@ -2949,17 +3013,25 @@ def check_close_session_launchers() -> None:
         _Proc(13, 1, "launcher.exe", r"C:\OtherApp\launcher.exe"),
         _Proc(14, 1, "Update.exe", r"G:\SilverPalaceLauncherCN\1.2.8.2416\Update.exe"),
         _Proc(15, 1, "SilverPalaceLauncherCN.exe", r"G:\SilverPalaceLauncherCN\1.2.8.2416\SilverPalaceLauncherCN.exe"),
+        _Proc(16, 10, "helper.exe", r"C:\OtherApp\helper.exe"),
     ]
     old_iter = psutil.process_iter
     old_root = session_mod._configured_root
+    old_own = session_mod._in_own_session
     psutil.process_iter = lambda attrs=None: iter(fake)
     session_mod._configured_root = lambda profile: None
+    session_mod._in_own_session = lambda pid: pid != 16
     try:
         ww = {p.info["pid"] for p in session_mod._session_processes(WW, ())}
         assert ww == {10, 11, 12}, ww
         sp = {p.info["pid"] for p in session_mod._session_processes(SP, ())}
         assert sp == {14, 15}, sp
+        # 子会话运行器只结束自己会话里的进程：会话不一致时不应匹配任何主桌面进程。
+        session_mod._in_own_session = lambda _pid: False
+        assert list(session_mod._session_processes(WW, ())) == []
+        assert list(session_mod._named_processes(("launcher.exe",))) == []
     finally:
+        session_mod._in_own_session = old_own
         psutil.process_iter = old_iter
         session_mod._configured_root = old_root
     print("关闭会话启动器匹配检查通过")
@@ -3044,6 +3116,9 @@ def main() -> int:
     check_logic(templates)
     check_daily_tasks()
     run_module_selftests()
+    from garden_pilot.child_session import selftest as child_session_selftest
+
+    child_session_selftest.run()
     check_hotkeys()
     check_run_report_helpers()
     check_orchestration()

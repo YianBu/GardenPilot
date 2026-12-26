@@ -249,8 +249,12 @@ def run_sp_task(
 
             previous_prepare = TaskExecutor._prepare_task_for_run
             install_task_entry(already_running=already_running)
-        except Exception as exc:  # noqa: BLE001 - title entry is best-effort
-            on_log(f"白银之城：标题界面自动进入初始化失败：{exc}")
+        except Exception as exc:  # noqa: BLE001
+            message = f"白银之城：标题界面自动进入初始化失败：{exc}"
+            on_log(message)
+            if launched_cold:
+                # 冷启动停在标题画面：初始化失败必须明确失败，不能继续执行任务操作。
+                raise RuntimeError(message) from exc
 
     try:
         result = vendor_engine.run_headless_task(

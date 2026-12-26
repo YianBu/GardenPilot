@@ -16,7 +16,7 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 | `garden_pilot/dna/settings.py` | `DnaDailySettings` 持久化与任务配置（`AutoHedge`/`Auto65ArtifactTask_Fast`/`AutoMijinTask`）统一读写入口 |
 | `garden_pilot/dna/tasks.py` | 任务包装；通过 `engine_runner.py` 调用内置引擎 |
 | `garden_pilot/dna/engine/` | 二重螺旋云游戏引擎、任务流程与角色循环 |
-| `garden_pilot/dna/runtime.py` | 云游戏浏览器运行时与窗口分辨率锁定 |
+| `garden_pilot/dna/runtime.py` | 无界面运行时与线程池 |
 
 `DnaPage` 集中承载每日/周常两个分段，`garden_app.py` 只保留页面构建和任务信号接线。`DnaTaskPage` 沿用 `WeeklyTasksPage` 的共享设置行；`DnaDailyOptions` 与 `DnaWeeklyPage` 统一经 `dna/settings.py` 读写任务配置；页面截图/帧转换统一使用 `ui_common.frame_to_pixmap`。
 
@@ -38,8 +38,8 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 角色循环：迷津只保留止流；每日判定模式后执行的避险/扼守统一使用测试页
 「角色循环」里的黎瑟手法（起手一次终结技）。驱离逻辑保留在引擎内，但不再显示为任务卡。
 
-云游戏窗口策略：手动停止、任务报错都保留 Edge 云游戏；只有计划任务成功跑完
-（每日领完 200、每周迷津领完本周行迹）才关闭云游戏。
+计划运行或手动运行每日并勾选「完成后退出游戏」时，任务成功、报错都会关闭本次云游戏窗口。
+手动停止始终保留窗口。关闭窗口不改变任务结果，未核验的迷津周常仍可补跑。
 
 每日任务（启动页 -> 夜航手册 -> 3 轮 -> 领奖 -> 吟游诗集领奖 -> 协会领奖）的需求和实现约定见
 docs/dna-daily-requirements.md。
@@ -71,7 +71,7 @@ GardenPilot 的主进程用自己的 Python；二重螺旋引擎使用带 Playwr
 - Edge 由引擎以独立进程启动（`detachable` + CDP 端口 19333），不由 Playwright 驱动托管：
   手动停止只断开 CDP 连接并结束引擎进程，云游戏窗口保留；下次运行会复用仍然开着的窗口，
   用户关掉窗口后则重新启动。
-- 窗口内容区固定 1600x900，模块内有定时锁定，手动缩放会被拉回。
+- 启动和采集时按 Edge 网页实际显示区域锁定 1600×900（`lock_viewport`），不含工具栏和边框。最小化时暂停校正。
 - 关闭假 pointer lock，保留真实 pointer lock；同时关闭 navigator.keyboard.lock，
   避免 Alt+Tab / Win 被页面吞掉。
 - ESC 前会先退出 pointer lock、松开修饰键；第一次没反应时点一下画面取焦点再按。

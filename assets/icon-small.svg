@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>GardenPilot · Yggdrasil</title>
+  <rect width="32" height="32" rx="8" fill="#103949"/>
+  <path fill="#FFDA79" d="M16 1L19 6 16 10 13 6Z"/>
+  <path fill="#B7F7C8" d="M13 11Q6 11 6 4Q13 4 13 11ZM19 11Q19 4 26 4Q26 11 19 11Z"/>
+  <path fill="#6EE3BC" d="M9 17Q4 21 1 13Q6 12 9 17ZM23 17Q26 12 31 13Q28 21 23 17Z"/>
+  <path fill="#FFF4C3" d="M14 22V19Q8 16 7 10Q12 15 16 11Q20 15 25 10Q24 16 18 19V22Z"/>
+  <path fill="#FFCF7E" d="M14 21H18Q20 23 27 23Q24 26 20 25L24 29Q19 29 16 25Q13 29 8 29L12 25Q8 26 5 23Q12 23 14 21Z"/>
+</svg>

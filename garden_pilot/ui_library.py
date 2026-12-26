@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -17,7 +18,11 @@ from PySide6.QtWidgets import (
 
 from .ui_art import illustration, set_symbol
 from .ui_common import repolish
-from .ui_theme import game_signal
+from .ui_theme import current_theme, game_signal
+
+# 卡片右下角「运行位置」下拉框的取值（与 config/child_session.json 的 games 开关对应）。
+SESSION_MODE_DESKTOP = "desktop"
+SESSION_MODE_CHILD = "child_session"
 
 
 def signal_dot_pixmap(color: str, diameter: int = 10) -> QPixmap:
@@ -39,6 +44,7 @@ class GameLibraryCard(QFrame):
     """One game entry in the library grid; click or Enter opens its page."""
 
     clicked = Signal(str)
+    session_mode_changed = Signal(str, str)
 
     STATE_LABELS = {
         "done": "今日已领",
@@ -58,6 +64,8 @@ class GameLibraryCard(QFrame):
         *,
         summary: tuple[str, str] = ("", ""),
         flower: str = "left",
+        child_session: bool = False,
+        child_session_supported: bool = True,
     ) -> None:
         super().__init__(parent)
         self.game_key = str(game_key)
@@ -116,21 +124,97 @@ class GameLibraryCard(QFrame):
             body.setObjectName("librarySub")
             layout.addWidget(body)
         layout.addStretch()
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
         enter = QLabel("进入  →")
         enter.setObjectName("libraryEnter")
-        layout.addWidget(enter)
+        foot.addWidget(enter)
+        foot.addStretch(1)
+        self.child_session_supported = bool(child_session_supported)
+        self.session_combo = QComboBox()
+        self.session_combo.setObjectName("librarySession")
+        self.session_combo.setAccessibleName(f"{self.title_text}运行位置")
+        tips = [
+            "主桌面：在当前桌面运行，会占用鼠标键盘。",
+            (
+                "子会话：在 Windows 子会话中运行，不占用当前鼠标键盘。"
+                if self.child_session_supported
+                else "该游戏暂不支持 Windows 子会话运行。"
+            ),
+        ]
+        self.session_combo.setToolTip("选择该游戏的运行位置：\n· " + "\n· ".join(tips))
+        self.session_combo.addItem("主桌面", SESSION_MODE_DESKTOP)
+        if self.child_session_supported:
+            self.session_combo.addItem("子会话", SESSION_MODE_CHILD)
+        desired = (
+            SESSION_MODE_CHILD
+            if child_session and self.child_session_supported
+            else SESSION_MODE_DESKTOP
+        )
+        self.session_combo.setCurrentIndex(
+            max(0, self.session_combo.findData(desired))
+        )
+        self.session_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.session_combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.session_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.session_combo.currentIndexChanged.connect(self._on_session_mode_changed)
+        foot.addWidget(
+            self.session_combo,
+            0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        layout.addLayout(foot)
         for label in self.findChildren(QLabel):
             label.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.set_state("pending")
+
+    def _on_session_mode_changed(self, _index: int) -> None:
+        self.session_mode_changed.emit(self.game_key, self.session_mode())
+
+    def session_mode(self) -> str:
+        data = self.session_combo.currentData()
+        return str(data or SESSION_MODE_DESKTOP)
+
+    def set_session_mode(self, mode: str, *, emit: bool = False) -> None:
+        """同步卡片右下角运行位置下拉框（默认不发信号）。"""
+        wanted = (
+            SESSION_MODE_CHILD
+            if str(mode) == SESSION_MODE_CHILD and self.child_session_supported
+            else SESSION_MODE_DESKTOP
+        )
+        index = self.session_combo.findData(wanted)
+        if index < 0:
+            index = 0
+        self.session_combo.blockSignals(True)
+        self.session_combo.setCurrentIndex(index)
+        self.session_combo.blockSignals(False)
+        if emit:
+            self.session_mode_changed.emit(self.game_key, self.session_mode())
+
+    def set_child_session(self, enabled: bool, *, emit: bool = False) -> None:
+        """兼容入口：按是否使用子会话设置运行位置下拉框。"""
+        self.set_session_mode(
+            SESSION_MODE_CHILD if enabled else SESSION_MODE_DESKTOP, emit=emit
+        )
+
+    def child_session_enabled(self) -> bool:
+        return self.session_mode() == SESSION_MODE_CHILD
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         with QPainter(self) as painter:
             painter.setClipRect(self.rect().adjusted(2, 2, -2, -2))
-            painter.setOpacity(.23)
-            illustration(self._flower).render(
-                painter, QRectF(self.width() - 138, self.height() - 96, 128, 118)
-            )
+            # Leave the footer controls clear, including at larger font sizes.
+            right = self.session_combo.geometry().left() - 8
+            width = min(94, right - 96)
+            if width > 0:
+                height = width * 118 / 128
+                painter.setOpacity(.38 if current_theme().dark else .32)
+                illustration(self._flower).render(
+                    painter, QRectF(right - width, self.height() - height, width, height)
+                )
 
     def set_state(self, state: str, detail: str = "") -> None:
         """Update today's daily-task state pill (matches HarvestStamp states)."""
@@ -152,11 +236,17 @@ class GameLibraryCard(QFrame):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().mouseReleaseEvent(event)
         if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self.rect().contains(event.position().toPoint())
+            event.button() != Qt.MouseButton.LeftButton
+            or not self.rect().contains(event.position().toPoint())
         ):
-            self.clicked.emit(self.game_key)
-            event.accept()
+            return
+        hit = self.childAt(event.position().toPoint())
+        if hit is self.session_combo or (
+            hit is not None and self.session_combo.isAncestorOf(hit)
+        ):
+            return
+        self.clicked.emit(self.game_key)
+        event.accept()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
         if event.key() in (
@@ -174,12 +264,22 @@ class GameLibraryPage(QWidget):
     """游戏库页：卡片网格，点击卡片进入对应游戏页面。"""
 
     game_selected = Signal(str)
+    session_mode_changed = Signal(str, str)
 
     COLUMNS = 2
 
-    def __init__(self, games, parent=None) -> None:
+    def __init__(
+        self,
+        games,
+        parent=None,
+        *,
+        child_session_games=None,
+        session_specs=None,
+    ) -> None:
         super().__init__(parent)
         self.cards: dict[str, GameLibraryCard] = {}
+        session_states = dict(child_session_games or {})
+        specs = dict(session_specs or {})
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -194,12 +294,16 @@ class GameLibraryPage(QWidget):
         entries = [tuple(item) for item in games]
         for index, (key, title, subtitle, *rest) in enumerate(entries):
             daily_key = rest[0] if rest else ""
+            child_session_supported = bool(specs.get(key, True))
             card = GameLibraryCard(
                 key, title, subtitle, daily_key,
                 summary=rest[1] if len(rest) > 1 else ("", ""),
                 flower="right" if index % 2 else "left",
+                child_session=bool(session_states.get(key, False)),
+                child_session_supported=child_session_supported,
             )
             card.clicked.connect(self.game_selected)
+            card.session_mode_changed.connect(self.session_mode_changed)
             grid.addWidget(card, index // self.COLUMNS, index % self.COLUMNS)
             self.cards[card.game_key] = card
         for column in range(self.COLUMNS):
@@ -217,3 +321,22 @@ class GameLibraryPage(QWidget):
         for card in self.cards.values():
             state, detail = (states or {}).get(card.daily_key, ("pending", ""))
             card.set_state(state, detail)
+
+    def set_session_mode(self, game_key: str, mode: str, *, emit: bool = False) -> None:
+        card = self.cards.get(str(game_key))
+        if card is not None:
+            card.set_session_mode(str(mode), emit=emit)
+
+    def session_mode(self, game_key: str) -> str:
+        card = self.cards.get(str(game_key))
+        return card.session_mode() if card is not None else SESSION_MODE_DESKTOP
+
+    def set_child_session(self, game_key: str, enabled: bool, *, emit: bool = False) -> None:
+        card = self.cards.get(str(game_key))
+        if card is not None:
+            card.set_child_session(bool(enabled), emit=emit)
+
+    def set_child_session_states(self, states: dict) -> None:
+        """Sync the bottom-right run-location dropdowns without emitting changes."""
+        for game_key, enabled in (states or {}).items():
+            self.set_child_session(game_key, bool(enabled))

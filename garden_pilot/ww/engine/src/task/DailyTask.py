@@ -1,4 +1,5 @@
 import re
+import time
 from datetime import datetime
 
 from garden_pilot.results import confirm_weekly, result, UNRESOLVED
@@ -30,7 +31,26 @@ ADDITIONAL_TASKS = 'Additional Tasks to Run After Daily Task'
 USE_ECHO_BOX_FOR_DAILY = 'Use Echo Box for Daily Echo'
 CULTIVATION_TARGET = 'Cultivation Target'
 
+REWARD_POPUP = re.compile(
+    r'^\s*(?:'
+    r'获得|獲得|获得奖励|獲得獎勵|获得物品|獲得物品|获得道具|獲得道具|'
+    r'(?:Rewards?|Items?)\s+(?:Obtained|Received)|'
+    r'(?:Obtained|Received)\s+(?:Rewards?|Items?)'
+    r')\s*$',
+    re.I,
+)
 GIFT_RESTRICTIONS = re.compile(r'购买|購買|消耗|充值|自选|自選|兑换|兌換|purchase|spend|select one|exchange', re.I)
+# 「获得 … 点击空白处继续」式奖励展示弹窗（无按钮）的底部提示文字，按游戏语言匹配。
+BATTLE_PASS_CONTINUE = re.compile(
+    r'^(?:'
+    r'点击空白处继续|點擊空白處繼續|'
+    r'(?:Click|Tap)\s+(?:anywhere|(?:the\s+)?blank\s+(?:area|space))\s+to\s+(?:continue|close)|'
+    r'Click\s+to\s+Continue'
+    r')$',
+    re.I,
+)
+# 同一个奖励弹窗在关闭动画期间不重复点击；同类弹窗连续出现时按这个间隔补点。
+BATTLE_PASS_POPUP_CLICK_INTERVAL = 1.2
 
 
 class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
@@ -305,19 +325,43 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
         if self.find_boxes(confirm, boundary=self.box_of_screen(0.54, 0.85, 0.79, 0.96)):
             return confirm[0]
 
-    def _wait_for_battle_pass_rewards(self):
-        confirmed = False
+    def _battle_pass_reward_notice(self):
+        """「获得 … 点击空白处继续」式奖励展示弹窗：返回提示文字框，没有则 None。"""
+        texts = self.ocr(0.22, 0.85, 0.78, 0.93, threshold=0.8)
+        hits = self.find_boxes(texts, BATTLE_PASS_CONTINUE)
+        return hits[0] if len(hits) == 1 else None
+
+    def _wait_for_battle_pass_rewards(self, time_out=30.0, max_clicks=20):
+        """等待先约电台的奖励弹窗全部关闭并回到先约电台页面。
+
+        4.0 领取奖励会出现两种弹窗：带「立即解锁 / 确定」按钮的奖励确认（点确定），
+        以及「获得 … 点击空白处继续」的单个物品展示（点提示文字 / 空白处关闭）。
+        一次领取可能连续弹出多个，逐个点掉后再回到页面；同一弹窗在关闭动画期间
+        不重复点击，弹窗持续存在超过间隔阈值时补点一次（连续同类弹窗也靠它点）。
+        """
+        state = {"clicks": 0, "kind": "", "at": 0.0}
 
         def page_ready():
-            nonlocal confirmed
-            if button := self._battle_pass_reward_confirm():
-                if not confirmed:
-                    self.click(button, after_sleep=0.5)
-                    confirmed = True
-                return False
-            return self.battle_pass_open()
+            target, kind = self._battle_pass_reward_confirm(), "confirm"
+            if target is None:
+                target, kind = self._battle_pass_reward_notice(), "notice"
+            if target is not None:
+                now = time.monotonic()
+                if kind != state["kind"] or now - state["at"] >= BATTLE_PASS_POPUP_CLICK_INTERVAL:
+                    state["kind"], state["at"] = kind, now
+                    if state["clicks"] < max_clicks:
+                        state["clicks"] += 1
+                        self.log_info(
+                            "先约电台：点击「确定」关闭奖励弹窗" if kind == "confirm"
+                            else "先约电台：点击「点击空白处继续」关闭奖励展示"
+                        )
+                        self.click(target, after_sleep=0.5)
+                return None
+            if self.battle_pass_open():
+                return True
+            return None
 
-        return self.wait_until(page_ready, time_out=10, settle_time=1)
+        return self.wait_until(page_ready, time_out=time_out, settle_time=1)
 
     def claim_battle_pass(self):
         self.log_info(self.tr('battle pass'))
