@@ -5,12 +5,15 @@ from garden_app import GardenWindow
 from garden_pilot.plans import Plan
 from garden_pilot.orchestration.sequence import AutoSequence
 from garden_pilot.orchestration.lanes import ParallelLanes
+from garden_pilot.orchestration.serial import Phase, SerialRun
 
 
 class TestPlanIntegration(unittest.TestCase):
     def _make_start_win(self):
         win = Mock()
-        win._any_run_active.return_value = False
+        win._any_run_active.side_effect = lambda: GardenWindow._any_run_active(win)
+        win._step = None
+        win._auto_waiting = False
         win._plan_limits = None
         win._auto_sequence_active = win._background_run_active = False
         win._parallel_run = win._test_thread = win.worker = None
@@ -21,6 +24,77 @@ class TestPlanIntegration(unittest.TestCase):
         win.sequence.start_background_plan = Mock(wraps=win.sequence.start_background_plan)
         win._begin_auto_sequence.side_effect = win.sequence.begin_sequence
         return win
+
+    def test_busy_host_blocks_both_background_entries_before_lock(self):
+        for name, value in (
+            ("_step", Mock(worker=None)), ("_pending_closes", 1),
+            ("_auto_release_pending", True), ("_auto_waiting", True),
+            ("_test_thread", object()), ("_parallel_run", object()),
+            ("_auto_sequence_active", True), ("_background_run_active", True),
+        ):
+            with self.subTest(name=name):
+                win = self._make_start_win()
+                self.assertFalse(win._any_run_active())
+                setattr(win, name, value)
+                self.assertTrue(win._any_run_active())
+                self.assertFalse(win.sequence.start_background_plan(["daily"], "A"))
+                self.assertFalse(ParallelLanes(win).start_background_plan(["daily"], "A", [], ["daily"]))
+                win._try_auto_lock.assert_not_called()
+                win._begin_auto_sequence.assert_not_called()
+
+    def test_no_dispatch_until_executor_and_close_are_both_released(self):
+        win = self._make_start_win()
+        seq = win.sequence
+        win._auto_sequence_active = True
+        win._schedule_queue = []
+        win._step = Mock(worker=None)
+        win._active_auto_game = ""
+        win._schedule_auto_advance.side_effect = seq.schedule_advance
+        win._auto_advance_when_idle.side_effect = seq.advance_when_idle
+        win._run_next_auto_plan.side_effect = seq.run_next_inner
+        run = seq.run = SerialRun(("daily",), [("engine", ["daily"])], "2026-12-27 06:00:00")
+        with patch("garden_pilot.orchestration.sequence.QTimer.singleShot") as later:
+            seq.run_next_inner()
+            self.assertEqual(run.phase, Phase.DRAINING)
+            win._launch_auto_plan.assert_not_called()
+            win._pending_closes = 1
+            GardenWindow._on_step_closed(win, win._step)
+            later.call_args.args[1]()
+            self.assertEqual(run.attempt, 0)
+            win._launch_auto_plan.assert_not_called()
+            win._pending_closes = 0
+            resume = later.call_args.args[1]
+            resume()
+            resume()
+            win._launch_auto_plan.assert_called_once()
+            self.assertEqual(run.attempt, 1)
+
+    def test_duplicate_dispatch_does_not_drain_running_step(self):
+        win = self._make_start_win()
+        win._auto_sequence_active = True
+        run = win.sequence.run = SerialRun(("daily",), [("engine", ["daily"])], "2026-12-27 06:00:00")
+        run.take()
+        self.assertTrue(run.launch())
+        token = run.token
+        win._step = win.ww_engine_worker = Mock()
+        win.sequence.run_next_inner()
+        win._schedule_auto_advance.assert_not_called()
+        win._launch_auto_plan.assert_not_called()
+        self.assertTrue(run.accepts(token))
+
+    def test_stop_holds_lock_through_last_close(self):
+        win = self._make_start_win()
+        self.assertTrue(win.sequence.try_auto_lock())
+        win._step = Mock(worker=None)
+        win._pending_closes = 1
+        win._after_close_callbacks = []
+        win.sequence.release_auto_lock()
+        GardenWindow._on_step_closed(win, win._step)
+        win._auto_lock.release.assert_not_called()
+        win._pending_closes = 0
+        GardenWindow._flush_after_close(win)
+        win.sequence.resources_changed()
+        win._auto_lock.release.assert_called_once()
 
     def test_start_background_plan_arms_timer_and_passes_exit_options(self):
         plan = Plan("p", "A", "12:00", ["daily"], timeout_hours=2, exit_after=True)

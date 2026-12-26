@@ -168,7 +168,7 @@ from garden_pilot.orchestration.markers import PlanMarkers
 from garden_pilot.orchestration.schedule import ScheduleQueue
 from garden_pilot.orchestration.serial import bind_location
 from garden_pilot.orchestration.sequence import AutoSequence
-from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
+from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun, any_run_active
 from garden_pilot.orchestration.steps import StepExecutor, WorkerStepExecutor
 from garden_pilot.runtime_log import append_runtime_log as _append_runtime_log
 from garden_pilot.scheduler import (
@@ -2530,16 +2530,7 @@ class GardenWindow(QMainWindow, ScheduleWindowMixin, ReportsWindowMixin, HudWind
             step.stop()
 
     def _any_run_active(self) -> bool:
-        return bool(
-            self._step is not None
-            or getattr(self, "_auto_waiting", False)
-            or getattr(self, "_pending_closes", 0)
-            or getattr(self, "_auto_release_pending", False)
-            or self._parallel_run is not None
-            or self._auto_sequence_active
-            or self._background_run_active
-            or getattr(self, "_test_thread", None) is not None
-        )
+        return any_run_active(self)
 
     def _refresh_run_indicators(self) -> None:
         """Keep the stop-all button and running plan cards in sync."""

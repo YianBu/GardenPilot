@@ -25,7 +25,7 @@ from ..tasks import (
 )
 from .plan import ENGINE_STEP, build_plan_groups, current_actions, pending_group, plan_target_game
 from .serial import Advance, Phase, RunLease, SerialRun
-from .state import GameReleaseWait, ReleaseDecision
+from .state import GameReleaseWait, ReleaseDecision, any_run_active, execution_busy
 from .summary import aggregate_auto_summary
 
 
@@ -117,17 +117,14 @@ class AutoSequence:
         self.win._refresh_run_indicators()
         return True
 
-    def _resources_busy(self):
-        return bool(getattr(self.win, "_pending_closes", 0) or getattr(self.win, "_step", None) is not None)
-
     def release_auto_lock(self) -> None:
         # 兼容已由旧入口取得锁的运行。
         if self.lease.lock is None and getattr(self.win._auto_lock, "owned", False):
             self.lease.lock = self.win._auto_lock
-        self.lease.release(busy=self._resources_busy())
+        self.lease.release(busy=execution_busy(self.win))
 
     def resources_changed(self):
-        self.lease.settle(busy=self._resources_busy())
+        self.lease.settle(busy=execution_busy(self.win))
 
     def run_next(self) -> None:
         try:
@@ -140,15 +137,11 @@ class AutoSequence:
             return
         if self.win._auto_release_pending:
             return
-        if (
-            self.win.worker is not None
-            or self.win.ww_engine_worker is not None
-            or self.win.nte_launch_worker is not None
-        ):
-            self.win._schedule_auto_advance()
-            return
         run = self.run
         if run is None or run.phase != Phase.READY:
+            return
+        if execution_busy(self.win):
+            self.win._schedule_auto_advance()
             return
         step = run.take()
         if step is None:
@@ -321,8 +314,7 @@ class AutoSequence:
     def advance_when_idle(self) -> None:
         if not self.win._auto_sequence_active or self.run is None:
             return
-        busy = (self.win.worker is not None or self.win.ww_engine_worker is not None
-                or self.win.nte_launch_worker is not None or self.win._auto_release_pending)
+        busy = execution_busy(self.win) or self.win._auto_release_pending
         decision = self.run.advance(time.monotonic(), busy=busy,
                                     queued=bool(self.win._schedule_queue), pending_group=pending_group)
         if decision == Advance.TIMEOUT:
@@ -617,20 +609,9 @@ class AutoSequence:
         name: str,
         marker: str | None = None,
     ) -> bool:
-        if getattr(self.win, "_test_thread", None) is not None:
-            return False
-        if getattr(self.win, "_pending_closes", 0) or getattr(self.win, "_auto_release_pending", False):
+        if any_run_active(self.win):
             return False
         keys = normalize_plan_keys(keys)
-        if (
-            self.win._background_run_active
-            or self.win._auto_sequence_active
-            or self.win._parallel_run is not None
-            or self.win.worker is not None
-            or self.win.ww_engine_worker is not None
-            or self.win.nte_launch_worker is not None
-        ):
-            return False
         if not self.win._try_auto_lock(quiet=True):
             now = time.time()
             if now - self.win._schedule_skip_logged_at >= 60.0:

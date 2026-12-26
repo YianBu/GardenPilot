@@ -1,4 +1,4 @@
-"""运行编排 · 跨游戏退出确认与历史并行计划状态。"""
+"""运行编排 · 宿主资源占用、跨游戏退出确认与历史并行计划状态。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,28 @@ from enum import Enum, auto
 from typing import Callable
 
 from .serial import Phase, SerialRun
+
+
+def execution_busy(host) -> bool:
+    """未收到执行器 closed 或仍有异步关闭时，不能推进单队列或交还运行锁。
+
+    执行器可以没有 worker。宿主在 closed 时才清除 _step，业务结果 finished
+    和工作线程引用都不能代替这个信号。
+    """
+    return getattr(host, "_step", None) is not None or bool(getattr(host, "_pending_closes", 0))
+
+
+def any_run_active(host) -> bool:
+    """窗口与两种后台入口共用的启动检查。计划自身的等待状态也占用入口。"""
+    return bool(
+        execution_busy(host)
+        or getattr(host, "_auto_waiting", False)
+        or getattr(host, "_auto_release_pending", False)
+        or host._parallel_run is not None
+        or host._auto_sequence_active
+        or host._background_run_active
+        or getattr(host, "_test_thread", None) is not None
+    )
 
 
 class ReleaseDecision(Enum):

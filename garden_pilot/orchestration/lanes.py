@@ -28,7 +28,7 @@ from ..ui_common import TaskBoard
 from ..window import ensure_game_window_size, find_game_window
 from .plan import ENGINE_STEP, WORKER_STEP, build_plan_groups, continues_same_game, current_actions, has_following_client, pending_group, plan_target_game, report_keys
 from .serial import Advance, Phase
-from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision
+from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision, any_run_active
 from .steps import LAUNCHER_KIND, StepExecutor, WorkerStepExecutor
 from .summary import aggregate_parallel_summary
 
@@ -59,14 +59,7 @@ class ParallelLanes:
         client_keys: list[str],
         marker: str | None = None,
     ) -> bool:
-        if getattr(self.win, "_test_thread", None) is not None:
-            return False
-        if (
-            self.win._background_run_active
-            or self.win._auto_sequence_active
-            or self.win._parallel_run is not None
-            or getattr(self.win, "_step", None) is not None
-        ):
+        if any_run_active(self.win):
             return False
         if not self.win._try_auto_lock(quiet=True):
             now = time.time()
