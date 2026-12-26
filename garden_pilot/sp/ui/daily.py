@@ -75,33 +75,9 @@ class SpDailyOptions(QWidget):
         training_layout = QVBoxLayout(training_group)
         training_layout.setContentsMargins(16, 18, 16, 12)
         training_layout.setSpacing(8)
-        target_grid = QGridLayout()
-        target_grid.setHorizontalSpacing(12)
-        target_grid.setVerticalSpacing(8)
-        self.training_checks: dict[str, QCheckBox] = {}
-        for index, category in enumerate(self.CATEGORIES):
-            check = QCheckBox(category)
-            self.training_checks[category] = check
-            target_grid.addWidget(check, index // 3, index % 3)
-        training_layout.addLayout(target_grid)
-        training_hint = QLabel(
-            "一次只刷一种历练类型；都不勾选时不执行历练。"
-            "选好副本后自动按实时精力消耗领奖：余额 ≥60 用双倍，≥30 用单倍，直到不足 30；不会使用稳定剂。"
-            "勾选「按培养目标选副本」后优先读游戏内「培养目标」列表选第一个可打的副本，"
-            "没有可用目标时回退到上方所选分类与副本。"
-        )
-        training_hint.setObjectName("hint")
-        training_hint.setWordWrap(True)
-        training_layout.addWidget(training_hint)
-        self.training_detail = QWidget()
-        detail_layout = QVBoxLayout(self.training_detail)
-        detail_layout.setContentsMargins(0, 0, 0, 0)
-        detail_layout.setSpacing(8)
-        self.training_dungeon = QComboBox()
-        detail_layout.addWidget(option_row("副本", self.training_dungeon))
-        training_layout.addWidget(self.training_detail)
+        # 按运行优先级排列：先「按培养目标选副本」（主路径），其下才是回退用的分类与副本。
         self.training_by_goal = QCheckBox(
-            "按培养目标选副本（优先；没有可用目标时回退到所选分类与副本）"
+            "按培养目标选副本（优先执行；没有可用目标时回退到下方所选分类与副本）"
         )
         self.training_by_goal.setChecked(bool(self.settings.training_by_goal))
         training_layout.addWidget(self.training_by_goal)
@@ -111,6 +87,33 @@ class SpDailyOptions(QWidget):
         )
         self.training_goal_only.setEnabled(self.training_by_goal.isChecked())
         training_layout.addWidget(self.training_goal_only)
+        training_hint = QLabel(
+            "勾选「按培养目标选副本」后优先读游戏内「培养目标」列表，选第一个可打的副本；"
+            "未勾选或列表没有可用目标时，按下方所选分类与副本运行。"
+            "选好副本后自动按实时精力消耗领奖：余额 ≥60 用双倍，≥30 用单倍，直到不足 30；不会使用稳定剂。"
+        )
+        training_hint.setObjectName("hint")
+        training_hint.setWordWrap(True)
+        training_layout.addWidget(training_hint)
+        self.fallback_title = QLabel("回退目标：所选分类与副本（都不勾选时不执行历练）")
+        self.fallback_title.setObjectName("hint")
+        training_layout.addWidget(self.fallback_title)
+        target_grid = QGridLayout()
+        target_grid.setHorizontalSpacing(12)
+        target_grid.setVerticalSpacing(8)
+        self.training_checks: dict[str, QCheckBox] = {}
+        for index, category in enumerate(self.CATEGORIES):
+            check = QCheckBox(category)
+            self.training_checks[category] = check
+            target_grid.addWidget(check, index // 3, index % 3)
+        training_layout.addLayout(target_grid)
+        self.training_detail = QWidget()
+        detail_layout = QVBoxLayout(self.training_detail)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        detail_layout.setSpacing(8)
+        self.training_dungeon = QComboBox()
+        detail_layout.addWidget(option_row("副本", self.training_dungeon))
+        training_layout.addWidget(self.training_detail)
         layout.addWidget(training_group)
 
         extras_group = QGroupBox("每日任务后运行的附加任务")
@@ -313,16 +316,16 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self._current_step: str | None = None
         self._live_detail: str | None = None
         self._tone = ""
-        self._step_widgets: dict[str, tuple[QFrame, StepRow]] = {}
+        self._step_widgets: dict[str, StepRow] = {}
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setContentsMargins(0, 4, 0, 0)
         outer.setSpacing(12)
 
         action_bar = QFrame()
         action_bar.setObjectName("daActionBar")
         action_layout = QHBoxLayout(action_bar)
-        action_layout.setContentsMargins(12, 10, 16, 10)
+        action_layout.setContentsMargins(0, 0, 0, 6)
         action_layout.setSpacing(8)
         self.start_button = QPushButton("运行任务")
         self.start_button.setObjectName("start")
@@ -339,7 +342,6 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         shortcut_hint = QLabel("每日任务 · 白银之城")
         shortcut_hint.setObjectName("daMuted")
         action_layout.addWidget(shortcut_hint)
-        outer.addWidget(action_bar, 0)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -377,18 +379,14 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_titles.addWidget(flow_hint)
         flow_head.addLayout(flow_titles, 1)
         self.flow_count = QLabel("")
-        self.flow_count.setObjectName("daCaption")
+        self.flow_count.setObjectName("flowCount")
         flow_head.addWidget(self.flow_count, 0, Qt.AlignmentFlag.AlignTop)
         flow_layout.addLayout(flow_head)
-        flow_layout.addSpacing(8)
+        flow_layout.addSpacing(12)
         for key in (*DAILY_TASK_KEYS, "sp_coffee"):
-            sep = QFrame()
-            sep.setObjectName("daSep")
-            sep.setFixedHeight(1)
             row = StepRow()
-            flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
-            self._step_widgets[key] = (sep, row)
+            self._step_widgets[key] = row
         flow_layout.addStretch(1)
         left_col.addWidget(flow_card, 1)
 
@@ -445,7 +443,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         editor_layout.addStretch(1)
         self.editor.setVisible(False)
         config_layout.addWidget(self.editor)
-        left_col.addWidget(config_card, 0)
+        left_col.insertWidget(0, config_card, 0)
 
         log_card = QFrame()
         log_card.setObjectName("daCard")
@@ -458,8 +456,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         status_row.addWidget(self.status_dot)
         self.status_label = QLabel("空闲")
         self.status_label.setObjectName("status")
-        status_row.addWidget(self.status_label)
-        status_row.addStretch(1)
+        status_row.addWidget(self.status_label, 1)
         self.elapsed_label = QLabel("")
         self.elapsed_label.setObjectName("daElapsed")
         self.elapsed_label.setVisible(False)
@@ -470,10 +467,12 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         log_layout.addWidget(log_title)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
+        self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(4000)
         log_layout.addWidget(self.log_view, 1)
         body.addWidget(log_card, 2)
+        self._setup_run_panel(log_layout, action_bar)
         outer.addLayout(body, 1)
 
         self.ocr_check = QCheckBox()
@@ -544,15 +543,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
 
     def _render_flow(self) -> None:
         keys = self._run_step_keys
-        for key, (sep, row) in self._step_widgets.items():
-            visible = key in keys
-            sep.setVisible(visible)
-            row.setVisible(visible)
-        done = 0
         for key in keys:
             state = self._step_states.get(key, "pending")
-            if state == "done":
-                done += 1
             detail = ""
             if state == "running":
                 detail = (
@@ -562,14 +554,10 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
                 )
             elif state in ("failed", "stopped"):
                 detail = _STEP_DETAILS.get(key, "")
-            self._step_widgets[key][1].update_step(
+            self._step_widgets[key].update_step(
                 DAILY_TASK_LABELS.get(key, key), state, detail
             )
-        total = len(keys)
-        if self._flow_started:
-            self.flow_count.setText(f"{done} / {total} 完成")
-        else:
-            self.flow_count.setText(f"共 {total} 步")
+        self._refresh_timeline()
 
     daily_entry_key = "sp_daily"
     result_keys = {"sp_daily": "sp_training"}
@@ -597,6 +585,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
     def set_status(self, message: str) -> None:
         text = str(message or "")
         self.status_label.setText(text)
+        self.status_label.setToolTip(text)
         tone = status_tone(text)
         self._apply_tone(tone)
         if not self._running:

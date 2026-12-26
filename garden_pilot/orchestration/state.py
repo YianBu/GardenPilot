@@ -6,6 +6,17 @@ import time
 from datetime import datetime
 
 
+class GameReleaseWait:
+    """切换游戏时，所有关闭尝试共用同一个截止时间。"""
+
+    def __init__(self, game_name: str) -> None:
+        self.deadline = time.monotonic() + 120
+        self.error = f"等待 2 分钟后仍无法确认{game_name}已退出，已停止本行后续任务。"
+
+    def expired(self) -> bool:
+        return time.monotonic() >= self.deadline
+
+
 class AutoLaneState:
     """Mutable state for one lane inside a parallel plan run."""
 
@@ -24,6 +35,7 @@ class AutoLaneState:
         self.current_keys: list[str] = []
         self.active_label = ""
         self.active_game = ""
+        self.release_wait: GameReleaseWait | None = None
         self.active_kind = ""  # starting/worker/engine/launcher
         self.executor = None  # 当前步骤的统一执行器（StepExecutor）
         self.pending_step: tuple[str, list[str], bool] | None = None

@@ -1,24 +1,21 @@
-"""白银之城历练回放。仅用本地模板、可选报告帧和模拟输入。"""
+"""白银之城历练回放，使用本地模板、脱敏样本和模拟输入"""
 
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import cv2
 import numpy as np
 
 from garden_pilot.sp import engine_config
 from garden_pilot.sp.assets import ASSETS_DIR
 from garden_pilot.sp.runtime import _daily_outcome
+from tests.vision_fixtures import load_frame
 
 engine_config.prepare_paths()
 from gpcore.feature.FeatureSet import FeatureSet
 from sp_engine.daily_flow.modules import combat, training_run as training
 from sp_engine.daily_flow.modules import training_reward_search as search
 from sp_engine.daily_flow.modules.training_vision import Scene
-
-SHOTS = Path(__file__).resolve().parents[1] / "logs/reports/20261225-072411-3b21bf-run/frames"
 
 
 class TrainingTests(unittest.TestCase):
@@ -111,19 +108,15 @@ class TrainingTests(unittest.TestCase):
         self.assertIn("首次普攻", self.info)
         self.assertEqual(events, ["attack", "release", "parry", "attack", "release", "dodge", "attack", "release"])
 
-    @unittest.skipUnless((SHOTS / "frame_011_072646.jpg").is_file(), "现场报告已清理")
-    def test_live_report_frames(self):
-        def load(i):
-            return cv2.imread(str(next(SHOTS.glob(f"frame_{i:03}_*.jpg"))))
-
-        for i in (7, 8, 9):
-            frame = load(i)
+    def test_training_frames(self):
+        for i, name in enumerate(("sp_parry", "sp_battle_a", "sp_battle_b"), start=7):
+            frame = load_frame(name)
             player = combat.Player(training_features=self.features)
             state = player.step(frame, self.task, combat.frame_hit(frame, self.features), 1.)
             self.assertEqual(state["page"], "combat")
             self.assertEqual(state["parry"], i == 7)
             self.assertEqual(self.session([frame]).sample().page, "battle")
-        session = self.session([load(10), load(11)])
+        session = self.session([load_frame("sp_marker"), load_frame("sp_edge")])
         center, edge = session.sample(True), session.sample(True)
         self.assertEqual((center.page, center.reward_marker), ("reward_walk", (783, 563)))
         self.assertEqual(edge.page, "reward_right_edge")
@@ -188,6 +181,58 @@ class TrainingTests(unittest.TestCase):
         self.journal.confirm.assert_called_once()
         return [call.args[0][0] for call in self.native.activity_keys.call_args_list]
 
+    def test_reward_confirm_key_returns_after_world_marker(self):
+        frames = iter([
+            Scene("reward_world"),
+            Scene("reward_walk", reward_marker=(980, 240), reward_distance=5),
+            Scene("reward_walk", reward_marker=(980, 240), reward_distance=5),
+            Scene("reward_walk", reward_marker=(980, 240), reward_distance=5),
+        ])
+        center = Scene("reward_walk", reward_marker=(980, 240), reward_distance=5)
+
+        def observe(keys, calls):
+            if not keys:
+                return Scene("reward_walk", reward_marker=(780, 250), reward_distance=6)
+            if "w" in keys:
+                return Scene("reward_prompt")
+            return next(frames, center)
+
+        self.assertEqual(self.run_reward_path(observe), ["a", "w", "f"])
+
+    def test_reward_confirm_key_rejects_world_after_horizontal_move(self):
+        frames = iter([
+            Scene("reward_world"),
+            Scene("reward_walk", reward_marker=(980, 240), reward_distance=5),
+            Scene("reward_walk", reward_marker=(980, 240), reward_distance=5),
+        ])
+
+        def observe(keys, calls):
+            if not keys:
+                return Scene("reward_walk", reward_marker=(780, 250), reward_distance=6)
+            if "w" in keys:
+                return Scene("reward_prompt")
+            return next(frames, Scene("reward_world"))
+
+        with self.assertRaisesRegex(RuntimeError, "未重获同一领奖标记"):
+            self.run_reward_path(observe)
+        self.native.activity_keys.assert_called_once()
+        self.journal.begin.assert_not_called()
+
+    def test_reward_confirm_key_rejects_changed_distance_after_horizontal_move(self):
+        frames = iter([Scene("reward_world")])
+
+        def observe(keys, calls):
+            if not keys:
+                return Scene("reward_walk", reward_marker=(780, 250), reward_distance=6)
+            if "w" in keys:
+                return Scene("reward_prompt")
+            return next(frames, Scene("reward_walk", reward_marker=(980, 240), reward_distance=11))
+
+        with self.assertRaisesRegex(RuntimeError, "未重获同一领奖标记"):
+            self.run_reward_path(observe)
+        self.native.activity_keys.assert_called_once()
+        self.journal.begin.assert_not_called()
+
     def test_search_and_aim_recenters_do_not_exhaust_each_other(self):
         # 12:32 报告中先补找 12 次，再按指引转向 7 次，近点第 6 次回中时仍看得到标记。
         self.native.training_turn.side_effect = ["recentered", "turned"] * 25
@@ -217,6 +262,67 @@ class TrainingTests(unittest.TestCase):
 
         self.assertEqual(self.run_reward_path(observe), ["d", "w", "f"])
         self.native.training_turn.assert_not_called()
+
+    def test_near_adjacent_reacquires_after_single_prompt_then_turns(self):
+        self.native.training_turn.return_value = "turned"
+        after_prompt = None
+
+        def observe(keys, calls):
+            nonlocal after_prompt
+            if not keys:
+                return Scene("reward_walk", reward_marker=(850, 240), reward_distance=5)
+            if calls:
+                return Scene("reward_prompt")
+            if keys == ["a"]:
+                if after_prompt is None:
+                    after_prompt = iter([Scene("reward_prompt"), Scene("reward_world")]
+                                        + [Scene("reward_adjacent", reward_marker=(1243, 204))] * 100)
+                return next(after_prompt, Scene("reward_adjacent", reward_marker=(1243, 204)))
+            return Scene("reward_world")
+
+        self.assertEqual(self.run_reward_path(observe), ["a", "f"])
+        self.native.training_turn.assert_called_once()
+        self.assertEqual(self.native.training_turn.call_args.args[0], "right_small")
+        self.assertEqual(self.native.training_turn.call_args.kwargs["divisor"], 2)
+
+    def assert_near_adjacent_rejected(self, frames, *, anchor=(850, 240), anchor_distance=5):
+        self.setUp()
+        self.native.training_turn.return_value = "turned"
+        remaining = iter(frames)
+
+        def observe(keys, calls):
+            if not keys:
+                return Scene("reward_walk", reward_marker=anchor, reward_distance=anchor_distance)
+            self.assertEqual(calls, 0, "反例不应发出转向")
+            return next(remaining, Scene("reward_world"))
+
+        with self.assertRaisesRegex(RuntimeError, "未重获同一领奖标记"):
+            self.run_reward_path(observe)
+        self.native.training_turn.assert_not_called()
+        self.native.activity_keys.assert_called_once()
+        self.journal.begin.assert_not_called()
+
+    def test_near_adjacent_rejects_lost_jump_reverse_or_short_frames(self):
+        adjacent = Scene("reward_adjacent", reward_marker=(1243, 204))
+        cases = {
+            "无单帧提示": [Scene("reward_world")] + [adjacent] * 100,
+            "仅一帧提示": [Scene("reward_prompt")] + [Scene("reward_world")] * 100,
+            "丢失标记": [Scene("reward_prompt"), Scene("reward_world"), adjacent, adjacent]
+                        + [Scene("reward_world")] * 100,
+            "距离跳变": [Scene("reward_prompt"), Scene("reward_world")]
+                        + [Scene("reward_adjacent", reward_marker=(1243, 204), reward_distance=9)] * 100,
+            "坐标跳变": [Scene("reward_prompt"), Scene("reward_world")]
+                        + [Scene("reward_adjacent", reward_marker=(1243, 204)),
+                           Scene("reward_adjacent", reward_marker=(1243, 250))] * 50,
+        }
+        for name, frames in cases.items():
+            with self.subTest(name):
+                self.assert_near_adjacent_rejected(frames)
+        with self.subTest("反方向未跨中心"):
+            self.assert_near_adjacent_rejected(
+                [Scene("reward_prompt"), Scene("reward_world")]
+                + [Scene("reward_adjacent", reward_marker=(700, 204))] * 100,
+                anchor=(895, 240))
 
     def test_search_retries_still_bounded(self):
         budget = search.SearchBudget()
@@ -274,17 +380,18 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.native.click_client.call_args_list],
                          ["training_enter", "training_confirm", "training_result"]*2)
 
+    def test_retry_result_ocr(self):
+        from garden_pilot.ocr import TextRecognizer
+        from gpcore.feature.Box import Box
+
+        victory = Scene("result", (708, 988), double_badge=True, retry_point=(1214, 989), retry_label_cost=30)
+        reader = TextRecognizer()
+        self.task.ocr = lambda frame, **kw: [Box(x, y, w, h, name=text)
+                                             for text, x, y, w, h in reader.detections(frame)]
+        self.assertEqual(self.session([load_frame("sp_retry")]).sample(True), victory)
+
     def test_auto_repeat_on_result_with_single_left(self):
         victory = Scene("result", (708, 988), double_badge=True, retry_point=(1214, 989), retry_label_cost=30)
-        path = SHOTS.parents[1] / "20261225-075431-2b515f-run/frames/frame_011_075705.jpg"
-        if path.is_file():
-            from garden_pilot.ocr import TextRecognizer
-            from gpcore.feature.Box import Box
-
-            reader = TextRecognizer()
-            self.task.ocr = lambda frame, **kw: [Box(x, y, w, h, name=text)
-                                                 for text, x, y, w, h in reader.detections(frame)]
-            self.assertEqual(self.session([cv2.imread(str(path))]).sample(True), victory)
         frames = [Scene("enter", (1600, 960), 95, level=4)]*3 + [Scene("battle")]*2
         frames += [Scene("reward_prompt")]*3 + [Scene("double", (1100, 750), 95)]*3 + [victory]*3
         frames += [Scene("battle")]*4 + [Scene("reward_prompt")]*3 + [Scene("single", (1100, 750), 35)]*3

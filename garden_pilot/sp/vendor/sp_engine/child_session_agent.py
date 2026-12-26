@@ -376,9 +376,50 @@ def _click_launcher_button(hwnd, point):
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-    win32gui.BringWindowToTop(hwnd)
-    if win32gui.GetForegroundWindow() != hwnd:
-        win32gui.SetForegroundWindow(hwnd)
+    # 子会话里 SetForegroundWindow 偶发被前台锁拒绝（启动器刚出现时），
+    # 点击前在 2.5 秒内重试置前；仍未置前时 check_target 会拒绝且不发送输入。
+    import win32process
+
+    deadline = time.monotonic() + 2.5
+    while True:
+        if win32gui.GetForegroundWindow() == hwnd:
+            break
+        win32gui.BringWindowToTop(hwnd)
+        if win32gui.GetForegroundWindow() != hwnd:
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        if win32gui.GetForegroundWindow() != hwnd:
+            current = ctypes.windll.kernel32.GetCurrentThreadId()
+            foreground = win32gui.GetForegroundWindow()
+            attach = ctypes.windll.user32.AttachThreadInput
+            targets = {
+                win32process.GetWindowThreadProcessId(window)[0]
+                for window in (hwnd, foreground)
+                if window
+            }
+            attached = []
+            for thread in targets - {current}:
+                try:
+                    if attach(current, thread, True):
+                        attached.append(thread)
+                except Exception:
+                    pass
+            try:
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+            finally:
+                for thread in attached:
+                    try:
+                        attach(current, thread, False)
+                    except Exception:
+                        pass
+        if win32gui.GetForegroundWindow() == hwnd or time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
     time.sleep(0.35)
     check_target()
     win32api.SetCursorPos(point)

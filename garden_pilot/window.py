@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+import pywintypes
 import win32con
 import win32gui
 import win32process
@@ -98,6 +99,11 @@ class GameWindow:
         width, height = int(width), int(height)
         if self.client_rect() == (width, height):
             return True
+        _watch_log(
+            f"resize_client 开始 hwnd={self.hwnd} 目标={width}x{height} "
+            f"客户区={self.client_rect()} 外框={self.window_rect()} "
+            f"最大化={_is_zoomed(self.hwnd)}"
+        )
         try:
             # Maximized windows ignore SetWindowPos until they are restored;
             # borderless fullscreen games usually start maximized on a 2K desktop.
@@ -114,6 +120,19 @@ class GameWindow:
                 client_width, client_height = self.client_rect()
                 border_x = max(0, window_width - client_width)
                 border_y = max(0, window_height - client_height)
+                # 客户区居中到所在显示器：1920x1080 屏幕上的 1920x1080 客户区会落到
+                # 外框 (-8,-31)，与游戏自身的无边框位置一致；否则保留原 left/top 会把
+                # 加框窗口顶出屏幕，引擎的「窗口在屏幕范围内」检查（±20 像素）不过。
+                try:
+                    import win32api
+
+                    offset_x, offset_y = self.client_offset()
+                    monitor = win32api.MonitorFromWindow(self.hwnd, 2)
+                    mon_left, mon_top, mon_right, mon_bottom = win32api.GetMonitorInfo(monitor)["Monitor"]
+                    left = mon_left + (mon_right - mon_left - width) // 2 - offset_x
+                    top = mon_top + (mon_bottom - mon_top - height) // 2 - offset_y
+                except Exception:
+                    pass
                 try:
                     win32gui.SetWindowPos(
                         self.hwnd,
@@ -159,14 +178,20 @@ def _process_path(pid: int) -> str:
 
 
 def _iter_windows():
+    own_pid = os.getpid()
     windows: list[tuple[int, int, str, str]] = []
 
     def collect(hwnd: int, _param) -> bool:
-        if not win32gui.IsWindowVisible(hwnd):
+        try:
+            if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if not pid or pid == own_pid:
+                return True
+            title = win32gui.GetWindowText(hwnd)
+            class_name = win32gui.GetClassName(hwnd)
+        except (pywintypes.error, OSError):
             return True
-        title = win32gui.GetWindowText(hwnd)
-        class_name = win32gui.GetClassName(hwnd)
-        _, pid = win32process.GetWindowThreadProcessId(hwnd)
         if title or class_name:
             windows.append((hwnd, pid, title, class_name))
         return True
@@ -180,7 +205,7 @@ _WINDOW_CACHE_TTL = 0.4
 _PROCESS_NAME_TTL = 5.0
 _windows_cache: tuple[float, list[tuple[int, int, str, str]]] | None = None
 _process_name_cache: dict[int, tuple[float, str]] = {}
-# GUI、运行报告抓图与取证录像可能在不同线程同时找窗口；串行化枚举避免并发回调。
+# _WINDOW_CACHE_LOCK 仅用于保护窗口缓存读写，不能在跨窗口枚举时持有，避免读取本进程窗口标题时与 UI 主线程互相等待
 _WINDOW_CACHE_LOCK = threading.RLock()
 
 
@@ -208,15 +233,17 @@ def _windows_snapshot(force: bool = False) -> list[tuple[int, int, str, str]]:
     global _windows_cache
     with _WINDOW_CACHE_LOCK:
         now = time.monotonic()
-        if (
-            not force
-            and _windows_cache is not None
-            and now - _windows_cache[0] < _WINDOW_CACHE_TTL
-        ):
-            return _windows_cache[1]
-        windows = _iter_windows()
-        _windows_cache = (now, windows)
-        return windows
+        cache = _windows_cache
+    if cache is not None and not force and now - cache[0] < _WINDOW_CACHE_TTL:
+        return cache[1]
+
+    scan_start = now
+    windows = _iter_windows()
+
+    with _WINDOW_CACHE_LOCK:
+        if _windows_cache is None or scan_start >= _windows_cache[0]:
+            _windows_cache = (scan_start, windows)
+        return _windows_cache[1]
 
 
 def _collect_game_candidates(
@@ -283,6 +310,10 @@ def ensure_game_window_size(
         current = window.client_rect()
         if current == (target_width, target_height):
             return True
+        _watch_log(
+            f"ensure_game_window_size {profile.name} 目标={target_width}x{target_height} "
+            f"客户区={current} 外框={window.window_rect()} 最大化={_is_zoomed(window.hwnd)}"
+        )
         log(
             f"{profile.name}窗口当前 {current[0]}x{current[1]}，"
             f"正在调整为 {target_width}x{target_height}…"
@@ -297,6 +328,17 @@ def ensure_game_window_size(
         "如果游戏是无边框全屏，请先在游戏内改成窗口化。"
     )
     return False
+
+
+def _watch_log(message: str) -> None:
+    """盯窗线程的诊断日志：Qt 信号只在工作线程直连送达，跨线程记录写文件。"""
+    try:
+        from .paths import LOG_DIR
+
+        with (LOG_DIR / "window_watch.log").open("a", encoding="utf-8") as handle:
+            handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+    except Exception:
+        pass
 
 
 def watch_game_window_size(
@@ -314,13 +356,45 @@ def watch_game_window_size(
         profile = get_game(profile)
     target_width, target_height = int(profile.screen[0]), int(profile.screen[1])
     warned = False
+    last_state = None
     while stop_event is None or not stop_event.is_set():
         wait = interval
         try:
             window = find_game_window(profile)
             if window is not None and win32gui.IsWindowVisible(window.hwnd):
+                try:
+                    rect = window.window_rect()
+                    state = (window.hwnd, window.client_rect(), rect, _is_zoomed(window.hwnd),
+                             bool(win32gui.IsIconic(window.hwnd)))
+                except Exception:
+                    state = None
+                if state is not None and state != last_state:
+                    last_state = state
+                    try:
+                        style = win32gui.GetWindowLong(window.hwnd, win32con.GWL_STYLE)
+                    except Exception:
+                        style = 0
+                    message = (
+                        f"{profile.name}窗口状态 {state[1][0]}x{state[1][1]}"
+                        f"（外框 {state[2][2]}x{state[2][3]} @ {state[2][0]},{state[2][1]}，"
+                        f"最大化={'是' if state[3] else '否'}，最小化={'是' if state[4] else '否'}，"
+                        f"style=0x{style:08X}）"
+                    )
+                    if on_log is not None:
+                        on_log(message)
+                    _watch_log(message)
                 if window.client_rect() != (target_width, target_height):
-                    if window.resize_client(target_width, target_height):
+                    try:
+                        before = window.client_rect()
+                        ok = window.resize_client(target_width, target_height)
+                        _watch_log(
+                            f"{profile.name}盯窗调整 {before[0]}x{before[1]} → "
+                            f"{window.client_rect()[0]}x{window.client_rect()[1]} ok={ok}"
+                        )
+                    except Exception as exc:
+                        ok = False
+                        _watch_log(f"{profile.name}盯窗调整异常：{exc!r}")
+                    if ok:
                         if on_log is not None:
                             on_log(
                                 f"{profile.name}窗口已固定为 {target_width}x{target_height}。"

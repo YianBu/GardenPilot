@@ -2,8 +2,7 @@
 
 左列：执行流程（步骤流水线，由引擎日志与状态文本驱动）+ 本次配置
 （默认折叠为摘要，点「编辑」展开原有设置控件）。
-右列：状态与流程日志。
-底部：操作条（停止 / 运行任务）。
+右列：运行控制、进度与流程日志。
 
 对外的控件名与信号保持不变（run_button、stop_button、status_label、
 log_view、target_buttons、settings() 等），GardenWindow 与自检按原名访问。
@@ -132,6 +131,7 @@ class StatusLabel(QLabel):
 
     def setText(self, text: str) -> None:  # noqa: N802 - Qt API
         super().setText(text)
+        self.setToolTip(text)
         self.text_changed.emit(text)
 
 
@@ -167,10 +167,10 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self._step_states: dict[str, str] = {}
         self._current_step: str | None = None
         self._tone = ""
-        self._step_widgets: dict[str, tuple[QFrame, StepRow]] = {}
+        self._step_widgets: dict[str, StepRow] = {}
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setContentsMargins(0, 4, 0, 0)
         outer.setSpacing(12)
 
         body = QHBoxLayout()
@@ -208,19 +208,15 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         flow_titles.addWidget(flow_hint)
         flow_head.addLayout(flow_titles, 1)
         self.flow_count = QLabel("")
-        self.flow_count.setObjectName("daCaption")
+        self.flow_count.setObjectName("flowCount")
         flow_head.addWidget(self.flow_count, 0, Qt.AlignmentFlag.AlignTop)
         flow_layout.addLayout(flow_head)
-        flow_layout.addSpacing(8)
+        flow_layout.addSpacing(12)
 
         for key in list(_CORE_STEPS) + [key for key, _label, _attr in _EXTRA_STEPS]:
-            sep = QFrame()
-            sep.setObjectName("daSep")
-            sep.setFixedHeight(1)
             row = StepRow()
-            flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
-            self._step_widgets[key] = (sep, row)
+            self._step_widgets[key] = row
         flow_layout.addStretch(1)
         left_col.addWidget(flow_card, 1)
 
@@ -372,7 +368,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         editor_layout.addStretch(1)
         self.editor.setVisible(False)
         config_layout.addWidget(self.editor)
-        left_col.addWidget(config_card, 0)
+        left_col.insertWidget(0, config_card, 0)
 
         # ------------------------------------------------------ 状态与日志
         log_card = QFrame()
@@ -386,8 +382,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         status_row.addWidget(self.status_dot)
         self.status_label = StatusLabel("空闲")
         self.status_label.setObjectName("status")
-        status_row.addWidget(self.status_label)
-        status_row.addStretch(1)
+        status_row.addWidget(self.status_label, 1)
         self.elapsed_label = QLabel("")
         self.elapsed_label.setObjectName("daElapsed")
         self.elapsed_label.setVisible(False)
@@ -398,17 +393,17 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         log_layout.addWidget(log_title)
         self.log_view = RunLogView()
         self.log_view.setObjectName("log")
+        self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(4000)
         log_layout.addWidget(self.log_view, 1)
         body.addWidget(log_card, 2)
 
-        # ------------------------------------------------------ 顶部操作条
-        # 左：运行任务 / 停止；右：快捷键提示（底部条镜像后上移）。
+        # ------------------------------------------------------ 运行控制
         action_bar = QFrame()
         action_bar.setObjectName("daActionBar")
         action_layout = QHBoxLayout(action_bar)
-        action_layout.setContentsMargins(12, 10, 16, 10)
+        action_layout.setContentsMargins(0, 0, 0, 6)
         action_layout.setSpacing(8)
         self.run_button = QPushButton("运行任务")
         self.run_button.setObjectName("start")
@@ -425,7 +420,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         shortcut_hint = QLabel("F9 运行 · F10 停止")
         shortcut_hint.setObjectName("daMuted")
         action_layout.addWidget(shortcut_hint)
-        outer.addWidget(action_bar, 0)
+        self._setup_run_panel(log_layout, action_bar)
         outer.addLayout(body, 1)
 
         # 恢复保存的设置（此时信号尚未连接）
@@ -535,9 +530,12 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         return keys
 
     def _refresh_config_summary(self) -> None:
+        from .settings import should_check_weekly_garden
+
         self.summary_target.setText(self._farm_summary())
         extras: list[str] = []
-        if self.garden_check.isChecked():
+        # 本周乐园已完成时每日流程不再附带这项检查，摘要与执行步骤保持一致。
+        if self.garden_check.isChecked() and should_check_weekly_garden():
             extras.append("检查每周乐园")
         if self.merge_check.isChecked():
             extras.append("融合已弃置声骸")
@@ -579,15 +577,8 @@ class WwDailyPage(DailyFlowMixin, QWidget):
 
     def _render_flow(self) -> None:
         keys = self._run_step_keys
-        for key, (sep, row) in self._step_widgets.items():
-            visible = key in keys
-            sep.setVisible(visible)
-            row.setVisible(visible)
-        done = 0
         for key in keys:
             state = self._step_states.get(key, "pending")
-            if state == "done":
-                done += 1
             detail = ""
             if key == "farm":
                 if state == "pending":
@@ -596,13 +587,8 @@ class WwDailyPage(DailyFlowMixin, QWidget):
                     detail = "正在刷取：" + self._farm_summary()
             elif state in ("running", "failed", "stopped"):
                 detail = _STEP_DETAILS.get(key, "")
-            sep, row = self._step_widgets[key]
-            row.update_step(_STEP_LABELS[key], state, detail)
-        total = len(keys)
-        if self._flow_started:
-            self.flow_count.setText(f"{done} / {total} 完成")
-        else:
-            self.flow_count.setText(f"共 {total} 步")
+            self._step_widgets[key].update_step(_STEP_LABELS[key], state, detail)
+        self._refresh_timeline()
 
     result_keys = {}
 

@@ -53,6 +53,52 @@ def _frame_path(frame_id: str) -> Path:
     return FRAMES_DIR / f"{frame_id}.png"
 
 
+def _avatar_path(frame_id: str) -> Path:
+    return FRAMES_DIR / f"{frame_id}_avatar.png"
+
+
+def delete_avatar_frame(frame_id: str) -> None:
+    """Drop the cached sidebar portrait used for visual avatar matching."""
+    frame_id = str(frame_id or "").strip()
+    if not frame_id:
+        return
+    try:
+        _avatar_path(frame_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def save_avatar_frame(frame_id: str, crop: np.ndarray) -> None:
+    frame_id = str(frame_id or "").strip()
+    if not frame_id or crop is None or getattr(crop, "size", 0) == 0:
+        return
+    FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+    success, encoded = cv2.imencode(".png", crop)
+    if not success:
+        raise OSError("无法编码角色头像")
+    encoded.tofile(str(_avatar_path(frame_id)))
+
+
+def load_avatar_frame(profile_or_id) -> np.ndarray | None:
+    if isinstance(profile_or_id, str):
+        frame_id = profile_or_id.strip()
+    elif isinstance(profile_or_id, dict):
+        frame_id = str(profile_or_id.get("frame_id", "")).strip()
+    else:
+        frame_id = ""
+    if not frame_id:
+        return None
+    path = _avatar_path(frame_id)
+    if not path.is_file():
+        return None
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+        crop = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+    return crop
+
+
 def mask_account_ids(frame: np.ndarray, copy: bool = True) -> np.ndarray:
     """Blank the bottom-left account UID strip on a captured NTE frame."""
     if frame is None or getattr(frame, "size", 0) == 0:
@@ -89,6 +135,9 @@ def sanitize_frames() -> None:
     if not FRAMES_DIR.is_dir():
         return
     for path in sorted(FRAMES_DIR.glob("*.png")):
+        # Sidebar portrait crops are small squares far from the UID strip.
+        if path.name.endswith("_avatar.png"):
+            continue
         try:
             data = np.fromfile(str(path), dtype=np.uint8)
             frame = cv2.imdecode(data, cv2.IMREAD_COLOR)
@@ -191,6 +240,7 @@ def add_profile(
     if frame is not None:
         frame_id = profile_id
         save_frame(frame_id, frame)
+        delete_avatar_frame(frame_id)
     slots = existing.get("selected_slots", []) if selected_slots is None else selected_slots
     blocked = existing.get("blocked_slots", []) if blocked_slots is None else blocked_slots
     blocked = normalize_slots(blocked)
@@ -217,6 +267,7 @@ def delete_profile(profile_id: str) -> None:
             _frame_path(frame_id).unlink(missing_ok=True)
         except OSError:
             pass
+        delete_avatar_frame(frame_id)
     save_profiles(profiles)
 
 
@@ -244,6 +295,7 @@ def recapture_profile(
         profile["selected_slots"] = [slot for slot in profile["selected_slots"] if slot not in blocked]
     profile["frame_id"] = profile_id
     save_frame(profile_id, frame)
+    delete_avatar_frame(profile_id)
     profiles[profile_id] = profile
     save_profiles(profiles)
     return profile_id

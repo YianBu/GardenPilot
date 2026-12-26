@@ -3,16 +3,41 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from .ui_theme import AMBER, FAILED, SUCCESS, ink
+from .ui_art import glyph
+from .themes import STAMP_COLORS
+from .ui_theme import current_theme, ink
 
-_GLYPH_COLORS = {
-    "done": (SUCCESS[0], "#FFFFFF"),
-    "failed": (FAILED[0], "#FFFFFF"),
-    "stopped": ("#D8D1BE", "#6B6455"),
-}
+
+class FlowProgress(QWidget):
+    """One segment for each visible step, in execution order."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(5)
+        self.states = ()
+
+    def set_steps(self, keys, states):
+        steps = tuple(states.get(key, "pending") for key in keys)
+        if steps != self.states:
+            self.states = steps
+            self.update()
+
+    def paintEvent(self, event):
+        if not self.states:
+            return
+        theme = current_theme()
+        colors = STAMP_COLORS[theme.key]
+        step = (self.width() + 4) / len(self.states)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            for i, state in enumerate(self.states):
+                color = theme.line if state == "pending" else colors.get(state, colors["pending"])[1]
+                painter.setBrush(QColor(color))
+                painter.drawRoundedRect(QRectF(i * step, 0, max(1, step - 4), 5), 2.5, 2.5)
 
 
 def repolish(widget) -> None:
@@ -46,6 +71,43 @@ class DailyFlowMixin:
     """日志只推进当前步骤。执行器返回的逐项结论优先于日志提示。"""
 
     result_keys = {}
+
+    def _setup_run_panel(self, layout, action_bar):
+        """Keep controls and live progress above the log even when steps scroll."""
+        layout.insertWidget(0, action_bar)
+        self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.step_caption = QLabel()
+        self.step_caption.setObjectName("daProgressCaption")
+        self.step_caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.insertWidget(2, self.step_caption)
+        self.flow_progress = FlowProgress()
+        layout.insertWidget(3, self.flow_progress)
+        layout.insertSpacing(4, 8)
+
+    def _refresh_timeline(self):
+        keys = self._run_step_keys
+        for key, row in self._step_widgets.items():
+            row.setVisible(key in keys)
+        total = len(keys)
+        for position, key in enumerate(keys, 1):
+            self._step_widgets[key].set_number(position, total)
+        self.flow_progress.set_steps(keys, self._step_states)
+        states = self.flow_progress.states
+        done = states.count("done")
+        self.flow_count.setText(f"{done} / {total} 完成" if self._flow_started else f"共 {total} 步")
+        if "running" in states:
+            index = states.index("running")
+            caption = f"第 {index + 1} / {total} 步   {self._step_widgets[keys[index]].title.text()}"
+        elif "failed" in states:
+            caption = "未完成   " + self._step_widgets[keys[states.index("failed")]].title.text()
+        elif self._flow_started:
+            caption = f"已完成 {done} / {total} 步"
+        elif keys:
+            caption = "第一步   " + self._step_widgets[keys[0]].title.text()
+        else:
+            caption = "暂无已启用的步骤"
+        self.step_caption.setText(caption)
+        self.step_caption.setToolTip(caption)
 
     def apply_results(self, rows):
         from .results import UNRESOLVED
@@ -164,7 +226,8 @@ class StepGlyph(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setFixedSize(18, 18)
+        self.setFixedSize(21, 21)
+        self.number = 0
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._state = "pending"
 
@@ -179,8 +242,13 @@ class StepGlyph(QWidget):
         w = float(self.width())
         state = self._state
         ring = QRectF(1.5, 1.5, w - 3.0, w - 3.0)
-        if state in ("done", "failed", "stopped"):
-            fill, mark = _GLYPH_COLORS[state]
+        if state == "done":
+            painter.drawPixmap(0, 0, glyph("harvest", self.width()))
+            return
+        if state in ("failed", "stopped"):
+            theme = current_theme()
+            fill = STAMP_COLORS[theme.key][state][2]
+            mark = theme.card
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(fill))
             painter.drawEllipse(QRectF(0, 0, w, w))
@@ -189,17 +257,7 @@ class StepGlyph(QWidget):
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
-            if state == "done":
-                painter.drawPolyline(
-                    QPolygonF(
-                        [
-                            QPointF(w * 0.30, w * 0.52),
-                            QPointF(w * 0.44, w * 0.67),
-                            QPointF(w * 0.70, w * 0.36),
-                        ]
-                    )
-                )
-            elif state == "failed":
+            if state == "failed":
                 painter.drawLine(QPointF(w * 0.35, w * 0.35), QPointF(w * 0.65, w * 0.65))
                 painter.drawLine(QPointF(w * 0.65, w * 0.35), QPointF(w * 0.35, w * 0.65))
             else:
@@ -208,32 +266,39 @@ class StepGlyph(QWidget):
                 painter.drawRoundedRect(QRectF(w * 0.34, w * 0.34, w * 0.32, w * 0.32), 1.2, 1.2)
             return
         if state == "running":
-            pen = QPen(QColor(ink(AMBER)))
+            accent = QColor(STAMP_COLORS[current_theme().key]["running"][1])
+            pen = QPen(accent)
             pen.setWidthF(2.0)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(ring)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(ink(AMBER)))
+            painter.setBrush(accent)
             painter.drawEllipse(QPointF(w / 2.0, w / 2.0), w * 0.16, w * 0.16)
             return
-        pen = QPen(QColor(ink("#C9C2B0")))
-        pen.setWidthF(1.4)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(ring)
+        theme = current_theme()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.soft))
+        painter.drawEllipse(QRectF(0, 0, w, w))
+        font = painter.font()
+        font.setPixelSize(12)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.accent))
+        painter.drawText(self.rect(), Qt.AlignCenter, str(self.number or "·"))
 
 
 class StepRow(QFrame):
-    """One hairline row of a flow card: glyph, title, detail."""
+    """One step on the vertical timeline."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("daStep")
         self.setProperty("state", "pending")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setContentsMargins(7, 7, 7, 7)
         layout.setSpacing(10)
+        self._last = True
         self.glyph = StepGlyph()
         layout.addWidget(self.glyph, 0, Qt.AlignmentFlag.AlignTop)
         labels = QVBoxLayout()
@@ -245,12 +310,30 @@ class StepRow(QFrame):
         self.detail = QLabel("")
         self.detail.setObjectName("daStepDetail")
         self.detail.setWordWrap(True)
+        self.detail.hide()
         labels.addWidget(self.title)
         labels.addWidget(self.detail)
         layout.addLayout(labels, 1)
         self._state = "pending"
         self._title_text = ""
         self._detail_text = ""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            center = self.glyph.geometry().center()
+            painter.setPen(QColor(current_theme().line))
+            if self.glyph.number > 1:
+                painter.drawLine(center.x(), 0, center.x(), center.y() - 11)
+            if not self._last:
+                painter.drawLine(center.x(), center.y() + 11, center.x(), self.height())
+
+    def set_number(self, number: int, total: int) -> None:
+        if self.glyph.number != number or self._last != (number == total):
+            self._last = number == total
+            self.update()
+            self.glyph.number = number
+            self.glyph.update()
 
     def update_step(self, title: str, state: str, detail: str = "") -> None:
         if title != self._title_text:

@@ -40,10 +40,16 @@ def split_plan_lanes(task_keys) -> tuple[list[str], list[str]]:
     return group_task_keys(cloud), group_task_keys(client)
 
 
+def runs_last(task_key: str) -> bool:
+    try:
+        return REGISTRY.get(get_spec(task_key).game).schedule_last
+    except KeyError:
+        return False
+
+
 def normalize_plan_keys(task_keys) -> list[str]:
-    """Store client-row cards first, then cloud-row cards."""
-    cloud, client = split_plan_lanes(task_keys)
-    return group_task_keys([*client, *cloud])
+    """Stable ordering keeps game groups intact and pinned groups at the end."""
+    return sorted(group_task_keys(task_keys), key=runs_last)
 
 
 def _parse_time(text: str) -> tuple[int, int]:
@@ -76,8 +82,6 @@ class Plan:
     updated_at: str = ""
 
     def __post_init__(self) -> None:
-        # Store client-row cards first, then cloud-row cards; within each row
-        # cards of one game stay adjacent.
         self.task_keys = normalize_plan_keys(self.task_keys)
 
     @property

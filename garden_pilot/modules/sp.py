@@ -226,7 +226,7 @@ class SpModule(BaseGameModule):
     def daily_actions(self) -> list[str]:
         from ..sp.settings import TRAINING_OFF, daily_actions, load_settings
 
-        settings = load_settings()
+        settings = load_settings(create_missing=False)
         selected = list(settings.extra_tasks)
         if "sp_training" in settings.daily_tasks and settings.training_target != TRAINING_OFF:
             selected.append("sp_training")

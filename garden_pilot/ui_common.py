@@ -33,7 +33,7 @@ from .modules.registry import REGISTRY
 from .run_reports import latest_task_result, open_report
 from .tasks import TASK_SPECS
 from .themes import STAMP_COLORS
-from .ui_art import illustration, set_symbol, symbol_pixmap
+from .ui_art import glyph, illustration, set_symbol, symbol_pixmap
 from .ui_theme import (
     current_theme,
     ink as theme_ink,
@@ -911,8 +911,11 @@ class HarvestStamp(QWidget):
                 pen.setWidthF(.8)
                 painter.setPen(pen)
                 painter.drawEllipse(QRectF(-26, -26, 52, 52))
-            mark = "leaf" if self._state == "done" else self._state
-            painter.drawPixmap(-8, -19, symbol_pixmap(mark, 16, ink))
+            if self._state == "done":
+                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                painter.drawPixmap(-10, -21, glyph("harvest", 20, ink))
+            else:
+                painter.drawPixmap(-8, -19, symbol_pixmap(self._state, 16, ink))
             font = QFont(current_theme().font)
             font.setPixelSize(13)
             font.setBold(True)
@@ -952,9 +955,9 @@ class HarvestCard(QFrame):
         heading.setSpacing(4)
         heading.addStretch()
         title = QHBoxLayout()
-        leaf = QLabel()
-        set_symbol(leaf, "leaf", 19)
-        title.addWidget(leaf)
+        motif = QLabel()
+        set_symbol(motif, "harvest", 19)
+        title.addWidget(motif)
         text = QLabel("今日收获")
         text.setObjectName("harvestTitle")
         title.addWidget(text)

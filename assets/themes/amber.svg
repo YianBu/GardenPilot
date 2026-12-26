@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 135">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#1C1C19"/><stop offset=".59" stop-color="#28251D"/><stop offset="1" stop-color="#603819"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#FFE79B"/><stop offset=".63" stop-color="#FFB237"/><stop offset="1" stop-color="#FA7521"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#FF9F26" stop-opacity=".48"/><stop offset="1" stop-color="#F17A12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="slope" x2="0" y2="1">
+      <stop stop-color="#D49941"/><stop offset="1" stop-color="#684022"/>
+    </linearGradient>
+    <g id="dial">
+      <circle r="65" fill="url(#haze)"/>
+      <circle r="39" stroke="#FFBF5E" stroke-width=".75" opacity=".68" fill="none"/>
+      <circle r="43" stroke="#FFD07C" stroke-width="2.5" stroke-dasharray="1 6.5" opacity=".6" fill="none"/>
+      <circle r="32" fill="url(#sun)"/>
+      <path fill="none" stroke="#6C3B1B" d="M-32 1H32M-31 6H31M-30 11H30M-27 16H27M-24 21H24M-18 26H18"/>
+      <path fill="#FFF2C4" d="M-3-45H3L0-40Z"/>
+    </g>
+    <g id="point">
+      <circle r="5" fill="#342513" stroke="#FFA831"/>
+      <circle r="2" fill="#FFF4BB"/>
+    </g>
+    <path id="cross" d="M-4 0H4M0-4V4" fill="none" stroke="#E5AA53" stroke-width="1"/>
+    <path id="ridge" d="M-4 62L33 43 58 54 83 40 116 61 130 58 154 76 198 48 210 53 235 31 257 46 270 44 285 55 325 36"/>
+    <g id="terrain">
+      <path fill="#221E18" d="M-4 62L33 43 58 54 83 40 116 61 130 58 154 76 198 48 210 53 235 31 257 46 270 44 285 55 325 36V150H-4Z"/>
+      <g fill="none" stroke-linejoin="round">
+        <use xlink:href="#ridge" stroke="#FFDB82" stroke-width="1.9"/>
+        <use xlink:href="#ridge" transform="translate(0 6)" stroke="#F9A132" stroke-width="1.4"/>
+        <use xlink:href="#ridge" transform="translate(0 12)" stroke="#D78329" stroke-width="1.25"/>
+        <use xlink:href="#ridge" transform="translate(0 18)" stroke="#AA6525"/>
+        <use xlink:href="#ridge" transform="translate(0 24)" stroke="#804C24"/>
+        <use xlink:href="#ridge" transform="translate(0 30)" stroke="#673F23"/>
+      </g>
+      <path fill="#181816" stroke="url(#slope)" stroke-width="1.7" d="M-6 81L54 61 122 111 148 98 165 107 202 86 222 89 270 56 330 88V150H-6Z"/>
+      <path fill="none" stroke="#A56A2B" opacity=".7" d="M-3 88L54 68 122 118 148 105 165 114 202 93 222 96 270 63 330 95M-3 95L54 75 122 125 148 112 165 121 202 100 222 103 270 70 330 102"/>
+    </g>
+    <g id="scene">
+      <path fill="url(#sky)" d="M0-99H320V128H0Z"/>
+      <path stroke="#DA9340" opacity=".2" stroke-width=".6" d="M0 2H320M0 28H320M0 54H320M0 80H320M4-24V92M30-24V92M56-24V92M82-24V92M108-24V92M134-24V92M160-24V92M186-24V92M212-24V92M238-24V92M264-24V92M290-24V92M316-24V92"/>
+      <use xlink:href="#dial" transform="translate(160 54)"/>
+      <use xlink:href="#cross" transform="translate(30 28)"/>
+      <use xlink:href="#cross" transform="translate(108 28)"/>
+      <use xlink:href="#cross" transform="translate(212 28)"/>
+      <use xlink:href="#cross" transform="translate(290 28)"/>
+      <use xlink:href="#terrain"/>
+      <path fill="none" stroke="#E29636" stroke-width=".8" stroke-dasharray="3 4" d="M83 14V136M235 10V136M154 76V136"/>
+      <use xlink:href="#point" transform="translate(83 40)"/>
+      <use xlink:href="#point" transform="translate(235 31)"/>
+      <use xlink:href="#point" transform="translate(154 76) scale(.81)"/>
+      <path fill="none" stroke="#80552B" stroke-width="1" d="M0 119H320M0 122H320"/>
+      <path fill="none" stroke="#FFC067" stroke-width="4" stroke-dasharray="1 8" d="M2 121H320"/>
+      <path fill="#FFB83B" d="M149 126L154 119 159 126Z"/>
+    </g>
+    <g id="banner">
+      <path fill="none" stroke="#C79440" opacity=".25" stroke-width="1.4" d="M0 98L88 123 163 105 273 132 410 116 489 129 669 115 815 130 974 99M0 105L88 130 163 112 273 139 410 123 489 136 669 122 815 137 974 106M0 112L88 137 163 119 273 146 410 130 489 143 669 129 815 144 974 113"/>
+    </g>
+    <g id="start">
+      <path fill="none" stroke="#B98749" stroke-dasharray="2 4" d="M163 46V142"/>
+      <use xlink:href="#point" transform="translate(163 105)"/>
+      <use xlink:href="#cross" transform="translate(163 54)"/>
+    </g>
+    <g id="end">
+      <use xlink:href="#dial" transform="translate(944 86) scale(.56)" opacity=".61"/>
+      <path fill="#302919" stroke="#FFC566" d="M908 115L931 86 944 99 962 79 985 96V110L961 93 944 112 930 98 908 120Z"/>
+    </g>
+    <g id="card">
+      <use xlink:href="#dial" transform="translate(68 49) scale(.8)"/>
+      <path fill="none" stroke="#FFB846" stroke-width="2" d="M8 45L31 57 45 50 69 70 97 45 118 59M8 53L31 65 45 58 69 78 97 53 118 67M8 61L31 73 45 66 69 86 97 61 118 75"/>
+    </g>
+  </defs>
+  <use xlink:href="#scene"/>
+</svg>

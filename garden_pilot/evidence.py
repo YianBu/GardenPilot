@@ -414,6 +414,9 @@ class WindowFrameSource:
         self._capture = None
         self._hwnd = None
         self._game = None
+        self._lock = threading.Lock()
+        self._cached = None
+        self._cached_at = 0.0
 
     def __call__(self):
         from .capture import create_capture
@@ -431,23 +434,56 @@ class WindowFrameSource:
             self.close()
             try:
                 self._game = get_game(self.game_key)
-                self._capture, _backend = create_capture(
+                capture, _backend = create_capture(
                     window, self._game.screen, prefer_wgc=self.prefer_wgc
                 )
-                self._hwnd = window.hwnd
             except Exception:
                 self.close()
                 return None
+            self._capture = capture
+            self._hwnd = window.hwnd
+        capture = self._capture
+        if capture is None:
+            return None
         try:
-            return self._capture.grab()
+            frame = capture.grab()
         except Exception:
             self.close()
             return None
+        if (
+            frame is None
+            or getattr(frame, "size", 0) == 0
+            or getattr(capture, "last_black_frame", False)
+        ):
+            self._clear_cache()
+            return None
+        with self._lock:
+            if self._capture is capture:
+                self._cached = frame
+                self._cached_at = time.monotonic()
+        return frame
+
+    def latest_frame(self, max_age: float = 0.75):
+        with self._lock:
+            if self._cached is None:
+                return None
+            if time.monotonic() - self._cached_at > max_age:
+                return None
+            frame = self._cached
+        return frame.copy()
+
+    def _clear_cache(self) -> None:
+        with self._lock:
+            self._cached = None
+            self._cached_at = 0.0
 
     def close(self) -> None:
-        capture = self._capture
-        self._capture = None
-        self._hwnd = None
+        with self._lock:
+            capture = self._capture
+            self._capture = None
+            self._hwnd = None
+            self._cached = None
+            self._cached_at = 0.0
         if capture is not None:
             try:
                 capture.close()

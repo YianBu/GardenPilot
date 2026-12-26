@@ -19,6 +19,15 @@ from sp_engine.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from sp_engine.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from sp_engine.resolution import client_point, scale_point, supported_size, unsupported_reason
 
+_ACTIVITY_KEY_NAMES = {32: 'Space', 65: 'A', 68: 'D', 70: 'F', 83: 'S', 87: 'W',
+                       16: 'Shift', 17: 'Ctrl', 18: 'Alt', 49: '1', 50: '2', 51: '3'}
+
+
+def _manual_key_names(vks):
+    """列出当前仍按着的活动键，便于报告区分用户接管与残留按键。"""
+    return [_ACTIVITY_KEY_NAMES.get(vk, f'VK_{vk:02X}') for vk in vks
+            if win32api.GetAsyncKeyState(vk) & 0x8000]
+
 
 class AspectMismatch(RuntimeError):
     """身份已核实，但客户区不是 16:9。window 只供启动阶段调窗，不能用于输入。"""
@@ -627,7 +636,7 @@ class LiveInput(PynputInteraction):
             self._click_tol = 0
             self.point = None
 
-    def activity_keys(self, keys, seconds, guard, release_when=None):
+    def activity_keys(self, keys, seconds, guard, release_when=None, *, manual_check=True):
         if keys == ('space',):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
         elif keys in (('f',), ('1',), ('2',), ('3',)):
@@ -645,7 +654,7 @@ class LiveInput(PynputInteraction):
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
         if not allowed:
             raise RuntimeError('不支持的操作')
-        LiveInput._guarded_activity_keys(self, keys, seconds, guard, release_when)
+        LiveInput._guarded_activity_keys(self, keys, seconds, guard, release_when, manual_check=manual_check)
 
     def run(self, keys, seconds, guard, release_when):
         """按住方向键跑到 release_when 成立或时间到；横着、斜着跑都不带动镜头。"""
@@ -653,12 +662,13 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self._wait_keys_clear(guard)
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
-            raise RuntimeError('检测到手动按键，停止活动输入')
+        held = _manual_key_names((32, 65, 68, 70, 83, 87))
+        if held:
+            raise RuntimeError(f"检测到手动按键，停止活动输入（{'、'.join(held)}）")
         from sp_engine.daily_flow.key_runtime import hold_keys
         hold_keys(self._key_controller, keys, seconds, guard, release_when)
 
-    def _guarded_activity_keys(self, keys, seconds, guard, release_when):
+    def _guarded_activity_keys(self, keys, seconds, guard, release_when, *, manual_check=True):
         self.point = None
         guard()
         self.prepare_foreground()
@@ -672,8 +682,10 @@ class LiveInput(PynputInteraction):
         manual = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
         if keys in (('1',), ('2',), ('3',), ('f',)):
             manual += (49, 50, 51, 16, 17, 18)
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in manual):
-            raise RuntimeError('检测到手动按键，停止活动输入')
+        if manual_check:
+            held = _manual_key_names(manual)
+            if held:
+                raise RuntimeError(f"检测到手动按键，停止活动输入（{'、'.join(held)}）")
         from sp_engine.daily_flow.key_runtime import hold_keys
         if keys in (('w','a'), ('w','d')) and release_when is not None:
             # W 先按后松。侧向只参与起步，异常路径两键独立释放。

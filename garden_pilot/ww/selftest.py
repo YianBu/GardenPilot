@@ -189,6 +189,41 @@ def check_ww() -> None:
             ww_settings.CONFIG_DIR = old_config_dir
             ww_settings.should_check_weekly_garden = old_week_check
 
+    # 本周完成标记写入后，每日引擎配置不再附带乐园检查，当周后续几天直接跳过。
+    from garden_pilot import weekly as weekly_mod
+
+    with tempfile.TemporaryDirectory(prefix="gp_ww_weekly_") as temp:
+        root = Path(temp)
+        old_log_dir = weekly_mod.LOG_DIR
+        old_config_dir = ww_settings.CONFIG_DIR
+        old_week_check = ww_settings.should_check_weekly_garden
+        stamp = datetime(2026, 12, 26, 9, 0)
+        marker = root / f"weekly_{weekly_mod.week_key(stamp)}_garden.done"
+        marker.write_text("2026-12-21 09:00:00\n周积分 6000/6000", encoding="utf-8")
+        try:
+            weekly_mod.LOG_DIR = root
+            ww_settings.CONFIG_DIR = root / "configs"
+            ww_settings.should_check_weekly_garden = (
+                lambda now=None: weekly_mod.weekly_due("garden", now or stamp)
+            )
+            assert ww_settings.should_check_weekly_garden() is False
+            ww_settings.prepare_configs(dict(custom, check_garden=True))
+            daily = json.loads(
+                (ww_settings.CONFIG_DIR / "DailyTask.json").read_text(encoding="utf-8")
+            )
+            assert "Check Weekly Garden" not in daily["Additional Tasks to Run After Daily Task"]
+            marker.unlink()
+            assert ww_settings.should_check_weekly_garden() is True
+            ww_settings.prepare_configs(dict(custom, check_garden=True))
+            daily = json.loads(
+                (ww_settings.CONFIG_DIR / "DailyTask.json").read_text(encoding="utf-8")
+            )
+            assert "Check Weekly Garden" in daily["Additional Tasks to Run After Daily Task"]
+        finally:
+            weekly_mod.LOG_DIR = old_log_dir
+            ww_settings.CONFIG_DIR = old_config_dir
+            ww_settings.should_check_weekly_garden = old_week_check
+
     worker = WwEngineWorker("daily", {"farm": FARM_CULTIVATION})
     assert not worker.stop_event.is_set()
     worker.stop()

@@ -79,6 +79,19 @@ def _task_error(task) -> str:
         return ""
 
 
+def _quit_runtime(app, *, close_requested: bool, stopped: bool) -> None:
+    # app.quit() 经设备管理器关闭采集会话。任务报错也要执行退出设置，手动停止优先。
+    capture = getattr(getattr(app, "device_manager", None), "capture_method", None)
+    if capture is not None:
+        capture.keep_browser_on_close = stopped or not close_requested
+        if not capture.keep_browser_on_close:
+            print("任务结束，正在关闭二重螺旋云游戏窗口。", flush=True)
+    try:
+        app.quit()
+    except Exception as exc:
+        print(f"退出二重螺旋引擎失败：{exc}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--task", required=True)
@@ -136,9 +149,6 @@ def main() -> int:
 
         gpcore = gpcore_module
 
-        from garden_pilot.dna.engine_config import ENGINE_LOG
-        from garden_pilot.dna.runtime import browser_resolution_lock
-
         set_state("starting")
         # gpcore parses sys.argv for its own -t/--task option; hide the parent
         # harness arguments while it initialises.
@@ -163,7 +173,6 @@ def main() -> int:
         set_state("running")
 
         def status_worker() -> None:
-            lock_start = 0.0
             last_payload = None
             while not done.wait(0.5):
                 current = task_holder.get("task")
@@ -178,19 +187,6 @@ def main() -> int:
                 if payload != last_payload:
                     last_payload = payload
                     publish(payload, progress=True)
-                capture = getattr(app.device_manager, "capture_method", None)
-                if capture is not None and time.time() >= lock_start:
-                    lock_start = time.time() + 5.0
-                    try:
-                        from garden_pilot.dna.engine_config import RESOLUTION
-
-                        if not getattr(app, "_dna_resolution_stop", None):
-                            stop_event = browser_resolution_lock(RESOLUTION)(capture)
-                            app._dna_resolution_stop = stop_event
-                            if done.is_set():
-                                stop_event.set()
-                    except Exception:
-                        pass
 
         def frame_worker() -> None:
             import cv2
@@ -454,61 +450,27 @@ def main() -> int:
             set_state("stopped")
             return 0
         if error or not success:
-            success = False
             set_state("error", error or "未确认任务完成")
             return 2
         set_state("finished")
-        # 父进程已收到最终快照才允许关闭本次云游戏。
+        # 等父进程确认最终快照，任务结果与云游戏窗口的清理分开处理。
         ack = status_file.with_suffix(".ack")
         deadline = time.monotonic() + 5
         while not ack.exists() and time.monotonic() < deadline and not stop_file.exists():
             time.sleep(0.1)
         if not ack.exists() or stop_file.exists():
-            success = False
             return 2
         return 0
     except Exception as exc:  # noqa: BLE001 - reported to the parent
-        success = False
         traceback.print_exc()
         set_state("error", str(exc))
         return 2
     finally:
         done.set()
-        resolution_stop = getattr(app, "_dna_resolution_stop", None) if app is not None else None
-        if resolution_stop is not None:
-            try:
-                resolution_stop.set()
-            except Exception:
-                pass
         sys.argv = original_argv
         if app is not None:
-            if not success or stop_file.exists() or not (args.close_on_finish or force_close):
-                # 未核验、手动停止或未要求退出时只断开连接。
-                capture = getattr(
-                    getattr(app, "device_manager", None), "capture_method", None
-                )
-                if capture is not None:
-                    try:
-                        capture.keep_browser_on_close = True
-                    except Exception:
-                        pass
-            close_allowed = bool(
-                (args.close_on_finish or force_close)
-                and success
-                and not stop_file.exists()
-            )
-            try:
-                # 只有计划任务正常跑完才关闭云游戏；手动停止、报错都保留窗口。
-                if close_allowed:
-                    capture = getattr(app.device_manager, "capture_method", None)
-                    if capture is not None:
-                        capture.close()
-            except Exception:
-                pass
-            try:
-                app.quit()
-            except Exception:
-                pass
+            _quit_runtime(app, close_requested=args.close_on_finish or force_close,
+                          stopped=stop_file.exists())
             my_app = (
                 getattr(gpcore.og, "my_app", None)
                 if app is not None and gpcore is not None

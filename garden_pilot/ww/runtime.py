@@ -52,6 +52,8 @@ class WwEngineWorker(QObject):
     log = Signal(str)
     finished = Signal(bool)
 
+    preview = Signal(object)
+
     def __init__(self, mode: str, settings: dict) -> None:
         super().__init__()
         self.mode = mode
@@ -64,7 +66,23 @@ class WwEngineWorker(QObject):
 
     @Slot()
     def run(self) -> None:
-        ok = run_engine(self.mode, self.settings, self.log.emit, self.stop_event, results=self.results)
+        from .. import child_session
+
+        try:
+            location = getattr(self, "location", None) or child_session.resolve_location("wuthering")
+            if location.remote:
+                ok = child_session.run_engine_remote(
+                    self.mode, self.settings, self.log.emit, self.results, self.stop_event.is_set,
+                    location=location, on_frame=self.preview.emit,
+                )
+            else:
+                with child_session.use_location(location):
+                    ok = run_engine(
+                        self.mode, self.settings, self.log.emit, self.stop_event, results=self.results
+                    )
+        except Exception as exc:
+            self.log.emit(f"每日任务启动失败：{exc}")
+            ok = False
         self.finished.emit(ok)
 
 
@@ -251,6 +269,8 @@ class WwEngineExecutor(StepExecutor):
             self.status_label.setText(self.start_status or "启动鸣潮每日流程…")
         thread = QThread(self.owner)
         worker = WwEngineWorker(self.mode, self.settings)
+        worker.location = self.location
+        worker.preview.connect(self.preview.emit, Qt.QueuedConnection)
         worker.results = self.results
         self.thread = thread
         self.worker = worker

@@ -570,6 +570,19 @@ def check_sp_page() -> None:
             "重案回顾",
         }
         assert not any(check.isChecked() for check in options.training_checks.values())
+        # 历练选项按运行优先级排列：按培养目标选副本（含子选项）在最上，回退分类与副本在其下。
+        training_layout = options.training_by_goal.parentWidget().layout()
+        by_goal_index = training_layout.indexOf(options.training_by_goal)
+        goal_only_index = training_layout.indexOf(options.training_goal_only)
+        detail_index = training_layout.indexOf(options.training_detail)
+        grid_index = next(
+            index
+            for index in range(training_layout.count())
+            if (item := training_layout.itemAt(index)).layout() is not None
+            and item.layout().indexOf(options.training_checks["日常筹备"]) >= 0
+        )
+        assert by_goal_index >= 0 and goal_only_index == by_goal_index + 1
+        assert by_goal_index < grid_index < detail_index
         assert options.training_detail.isHidden()
         assert options.training_summary() == "不刷"
         assert options.selected_tasks() == ["sp_estate", "sp_mail", "sp_roam"]
@@ -712,7 +725,7 @@ def check_sp_module_specs() -> None:
     def _fake_runs(key, weekday=None):
         return key == "sp_coffee" and (weekday is None or weekday == 0)
 
-    sp_settings_module.load_settings = lambda: sp_settings_module.SpSettings(
+    sp_settings_module.load_settings = lambda **kwargs: sp_settings_module.SpSettings(
         extra_tasks=["sp_mail", "sp_roam"]
     )
     weekly_module.weekly_due = _fake_runs
@@ -848,6 +861,50 @@ def check_sp_training_entry_energy() -> None:
     assert "历练入场核对" in inspect.getsource(training_run.execute)
 
 
+def check_sp_estate_reaccrual() -> None:
+    """普通收益清零后立即重新累计（子会话实机显示 3 / 0）时，城市地产仍能核验到账并返回。"""
+    from garden_pilot.sp import engine_config
+
+    engine_config.prepare_paths()
+    from sp_engine import estate_run
+    from sp_engine.estate import ESTATE, View
+
+    rates = (300, 20)
+    balance_before = (551917, 355720)
+    balance_after = (692177, 364048)
+    before = View(ESTATE, (140229, 8328), rates, balance_before, True, None, (0, 0), 1, False, False)
+    assert before.ready
+    cleared = View(ESTATE, (0, 0), rates, balance_after, False, 297, (0, 0), 1, False, False)
+    accrued = View(ESTATE, (3, 0), rates, balance_after, False, 296, (0, 0), 1, False, False)
+
+    flow = estate_run.EstateRun(0.0, stop_uncertain=True, income_status_only=True)
+    flow.expected = ESTATE
+    flow.before = before
+    flow.pending = estate_run.INCOME
+    flow.pending_since = 100.0
+    flow.deadline = 110.0
+    assert flow.tick(cleared, 104.0) is None
+    action = flow.tick(accrued, 105.5)
+    assert action == estate_run.ESC and flow.returning and flow.pending is None, (action, flow.pending)
+    assert any('普通收益已清零并进入冷却' in note for note in flow.notes), flow.notes
+
+    # 超过速率上限的回升、非零速率栏的残留读数都不核验（保持待核验，不误判到账）。
+    stuck = estate_run.EstateRun(0.0, stop_uncertain=True, income_status_only=True)
+    stuck.expected = ESTATE
+    stuck.before = before
+    stuck.pending = estate_run.INCOME
+    stuck.pending_since = 100.0
+    stuck.deadline = 110.0
+    assert stuck.tick(cleared, 104.0) is None
+    assert stuck.tick(View(ESTATE, (90, 0), rates, balance_after, False, 296, (0, 0), 1, False, False), 105.5) is None
+    assert stuck.pending == estate_run.INCOME
+    assert estate_run._reaccrued_ok((0, 0), rates, 1.5) is True
+    assert estate_run._reaccrued_ok((3, 0), rates, 1.5) is True
+    assert estate_run._reaccrued_ok((90, 0), rates, 1.5) is False
+    assert estate_run._reaccrued_ok((0, 3), (300, 0), 1.5) is False
+    assert estate_run._reaccrued_ok((None, 0), rates, 1.5) is False
+
+
 def check_sp() -> None:
     check_sp_assets()
     check_sp_settings()
@@ -855,6 +912,7 @@ def check_sp() -> None:
     check_sp_engine()
     check_sp_menu_esc_retry()
     check_sp_training_entry_energy()
+    check_sp_estate_reaccrual()
     check_sp_page()
     check_sp_module_specs()
     print("白银之城（SP）离线自检通过")

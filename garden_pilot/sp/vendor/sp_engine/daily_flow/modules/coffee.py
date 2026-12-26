@@ -356,7 +356,8 @@ class Player:
             self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
-            bright = frame[899:909, 1661:1671, 1].mean() > 210
+            # 亮态按钮此处的绿色分量实测约 205（上游样本偏高才取 210）；190 仍高于过渡暗态。
+            bright = frame[899:909, 1661:1671, 1].mean() > 190
             if empty and bright and not self.heated:
                 self.heated = True
                 return {'page': 'brew', 'keys': ('space',), 'seconds': .95, 'label': '火候控制',

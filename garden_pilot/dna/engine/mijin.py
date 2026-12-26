@@ -3,7 +3,7 @@ import re
 import time
 
 from gpcore import Logger, TaskDisabledException
-from .ui_defs import COORD
+from .ui_defs import COORD, REF_HEIGHT, REF_WIDTH
 from .one_time import DNAOneTimeTask
 from .base_combat import BaseCombatTask
 from .commissions import CommissionsTask
@@ -279,7 +279,9 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
         # 每日领奖结束后可能停在今日行程页，先退回大世界/主菜单。
         for _ in range(4):
             self.update_screen_text()
-            if self.find_text(TEXT_ENTER) or self.is_open_world() or self.scan_main_menu()[0]:
+            if (self.find_text(TEXT_ENTER) or self._on_commission_page()
+                    or self._mijin_go_box() is not None
+                    or self.is_open_world() or self.scan_main_menu()[0]):
                 break
             self.send_key("esc", down_time=0.12)
             self.sleep(1.0)
@@ -288,11 +290,15 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             self.update_screen_text()
             if self.find_text(TEXT_ENTER):
                 break
-            if self.in_mijin_mission():
+            if self.in_mijin_mission() and not self.is_open_world():
                 raise RuntimeError("迷津周检：当前已在局内，无法读取周进度")
             self.handle_entry_navigation()
             self.sleep(0.5)
         else:
+            if self._on_commission_page():
+                raise RuntimeError("迷津周检：停留在历练委托页，未能切换到歧路足音")
+            if self._mijin_go_box() is not None:
+                raise RuntimeError("迷津周检：已找到迷津卡片，点击前往后未进入主界面")
             raise RuntimeError("迷津周检：没有走到迷津主界面")
 
         previous = None
@@ -653,14 +659,58 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
     # 从大世界走进迷津入口
     # ------------------------------------------------------------------
 
+    def _on_commission_page(self):
+        """用同一帧的历练顶栏和委托子页签确认页面，不依赖被网络信息遮挡的文字。"""
+        header = set()
+        tabs = set()
+        scale_y = REF_HEIGHT / self.height
+        for box in self.screen_boxes:
+            y = box.center()[1] * scale_y
+            if y < 50:
+                header.add(box.name.strip())
+            elif 110 <= y <= 170:
+                tabs.add(box.name.strip())
+        return ("历练" in header and "委托" in header
+                and len(tabs & {"夜航手册", "委托密函", "悬赏委托"}) >= 2)
+
+    def _mijin_go_box(self):
+        """页签被遮挡时，仍可用迷津卡片及其按钮位置确认入口。"""
+        buttons = [box for box in self.screen_boxes if box.name.strip(" >›》") == TEXT_MIJIN_GO]
+        if not buttons:
+            return None
+        nav_visible = self.find_text(TEXT_MIJIN_NAV)
+        if nav_visible and len(buttons) == 1:
+            return buttons[0]
+        if not nav_visible and not self.find_text("迷津"):
+            return None
+        target_x, target_y = COORD.MIJIN_GO
+
+        def distance(box):
+            x, y = box.center()
+            dx = abs(x * REF_WIDTH / self.width - target_x)
+            dy = abs(y * REF_HEIGHT / self.height - target_y)
+            return max(dx / 120, dy / 65)
+
+        nearest = min(buttons, key=distance)
+        if distance(nearest) <= 1:
+            return nearest
+        return None
+
     def handle_entry_navigation(self):
         """大世界 --ESC--> 主菜单 --历练--> 委托页 --歧路足音--> 图6 --前往--> 迷津入口。
 
         返回 True 表示这一步做了导航动作；False 表示当前画面没有可做的动作。
         """
-        if self.find_text(TEXT_MIJIN_NAV) and self.find_text(TEXT_MIJIN_GO):
+        go = self._mijin_go_box()
+        if go is not None:
             self.log_info("歧路足音页：点「前往」进迷津")
-            self.click_text(COORD.MIJIN_GO, "mijin_go", TEXT_MIJIN_GO)
+            self._click_detected(go, name="mijin_go", after_sleep=1.0)
+            self.next_ocr = 0.0
+            return True
+        if self._on_commission_page():
+            self.log_info("已确认历练委托页，点击「歧路足音」页签下沿")
+            self.click_ui_coord(COORD.MIJIN_NAV_TAB, name="mijin_nav", after_sleep=1.0)
+            self.next_ocr = 0.0
             return True
         top = self.find_top_nav_tab(TEXT_MIJIN_NAV)
         if top is not None:

@@ -8,14 +8,16 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton, QWidget
 
 import garden_app as app
-from garden_pilot.plans import OneOffPlan, Plan
+from garden_pilot import window_schedule
+from garden_pilot.plans import OneOffPlan, Plan, task_lane
+from garden_pilot.tasks import SCHEDULE_MODULES
 from garden_pilot.ui_progress import next_plan_hint
-from garden_pilot.ui_schedule import ModuleChip, ScheduleCard
+from garden_pilot.ui_schedule import ModuleChip, ModuleLink, ScheduleCard
 
 
 class Preview(app.GardenWindow):
@@ -85,9 +87,148 @@ class ScheduleUiTests(TestCase):
         QTest.keyClick(chip, Qt.Key_Space)
         self.assertEqual(received[-1], (plan, chip.key))
 
-    @patch.object(app, "load_history", return_value=[])
-    @patch.object(app, "latest_plan_result", return_value=None)
-    @patch.object(app, "load_one_off_plans", return_value=[])
+    def test_large_card_switch_manual_run_and_states(self):
+        client_key = next(
+            key for key, _label, _ in SCHEDULE_MODULES if task_lane(key) == "client"
+        )
+        plan = Plan("a", "晨间", "06:00", [client_key], enabled=False)
+        card = ScheduleCard(plan, large=True)
+        self.addCleanup(card.deleteLater)
+        self.assertTrue(card.large)
+        self.assertFalse(card.auto_switch.isChecked())
+        self.assertIn("关闭后不再按时启动，仍可手动运行。", card.auto_switch.toolTip())
+        self.assertEqual(card.time_button.text(), "06:00")
+        self.assertTrue(card.run_button.isEnabled())
+        received = []
+        card.toggle_requested.connect(lambda target: received.append(("toggle", target)))
+        card.run_requested.connect(lambda target: received.append(("run", target)))
+        card.auto_switch.click()
+        card.run_button.click()
+        self.assertEqual(received, [("toggle", plan), ("run", plan)])
+
+        chip = card.module_chips[client_key]
+        card.set_module_states({client_key: ("running", "06:00 运行中")}, {client_key})
+        self.assertEqual(chip.property("taskState"), "running")
+        self.assertIs(card.module_chips[client_key], chip)
+        card.set_module_states({client_key: ("done", "06:00 完成")})
+        self.assertEqual(chip.property("taskState"), "done")
+        self.assertEqual(chip.state_label._gp_symbol[:2], ("harvest", 14))
+        self.assertFalse(chip.state_label.isHidden())
+        card.set_module_states({client_key: ("failed", "06:00 运行失败")})
+        self.assertEqual(chip.property("taskState"), "failed")
+        self.assertEqual(chip.state_label._gp_symbol[:2], ("failed", 13))
+        self.assertIn("失败", chip.toolTip())
+
+    @patch.object(window_schedule, "load_history", return_value=[])
+    @patch.object(window_schedule, "latest_plan_result", return_value=None)
+    @patch.object(window_schedule, "load_one_off_plans", return_value=[])
+    @patch.object(app, "LogsPage", QWidget)
+    def test_single_plan_large_card_layout(self, *_):
+        client_keys = [
+            key for key, _label, _ in SCHEDULE_MODULES if task_lane(key) == "client"
+        ][:4]
+        cloud_keys = [
+            key for key, _label, _ in SCHEDULE_MODULES if task_lane(key) == "cloud"
+        ][:1]
+        self.assertEqual(len(client_keys), 4)
+        self.assertTrue(cloud_keys)
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        plan = Plan(
+            "only",
+            "很长的每日计划名称" * 6,
+            "06:00",
+            [*client_keys, *cloud_keys],
+        )
+        edited = []
+        window.edit_schedule = lambda target=None: edited.append(target)
+        window.samples = [plan]
+        window.resize(1180, 720)
+        window.show_page(0)
+        window.show()
+        self.qt.processEvents()
+
+        self.assertEqual(len(window._schedule_cards), 1)
+        card = window._schedule_cards[0]
+        self.assertTrue(card.large)
+        self.assertEqual(window.schedule_cards_layout.count(), 1)
+        self.assertFalse(window.plan_count.isVisible())
+        self.assertFalse(window.refresh_button.isVisible())
+        self.assertFalse(window.new_plan_button.isVisible())
+        self.assertTrue(window.plan_edit_button.isVisible())
+        self.assertTrue(window.plan_more_button.isVisible())
+        menu = window.plan_more_button.menu()
+        titles = [action.text() for action in menu.actions()]
+        for title in (
+            "编辑计划", "添加任务", "移除任务", "停用计划", "删除计划",
+            "新建计划", "刷新计划",
+        ):
+            self.assertIn(title, titles)
+        window.plan_edit_button.click()
+        self.assertEqual(edited, [plan])
+        card.time_button.click()
+        self.assertEqual(edited[-1], plan)
+        self.assertEqual(window.one_off_panel.height(), 56)
+        self.assertTrue(window.one_off_hint.isVisible())
+        self.assertEqual(window.one_off_hint.text(), "暂无安排")
+
+        chips = [card.module_chips[key] for key in client_keys]
+        cloud_chip = card.module_chips[cloud_keys[0]]
+        self.assertEqual([chip.height() for chip in chips], [44] * 4)
+        self.assertEqual(cloud_chip.height(), 44)
+        rows = {chip.mapTo(card, QPoint(0, 0)).y() for chip in chips}
+        self.assertEqual(len(rows), 1)
+        widths = [chip.width() for chip in chips]
+        self.assertLessEqual(max(widths) - min(widths), 1)
+        self.assertLessEqual(abs(cloud_chip.width() - chips[0].width()), 1)
+        self.assertEqual(
+            cloud_chip.mapTo(card, QPoint(0, 0)).x(),
+            chips[0].mapTo(card, QPoint(0, 0)).x(),
+        )
+        self.assertEqual(len(card.findChildren(ModuleLink)), 3)
+        self.assertEqual(window.schedule_scroll.horizontalScrollBar().maximum(), 0)
+
+    @patch.object(window_schedule, "load_history", return_value=[])
+    @patch.object(window_schedule, "latest_plan_result", return_value=None)
+    @patch.object(window_schedule, "load_one_off_plans", return_value=[])
+    @patch.object(app, "LogsPage", QWidget)
+    def test_single_plan_restores_multi_plan_controls(self, *_):
+        keys = [key for _, key in app.REGISTRY.daily_entries()]
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        window.samples = [Plan("1", "晨间", "06:00", keys)]
+        window.resize(1180, 720)
+        window.show_page(0)
+        window.show()
+        self.qt.processEvents()
+        self.assertTrue(window._schedule_cards[0].large)
+        self.assertIsNotNone(window.plan_more_button.menu())
+
+        window.samples = [
+            Plan("1", "晨间", "06:00", keys),
+            Plan("2", "晚间", "19:30", keys[-2:]),
+        ]
+        window.refresh_schedules()
+        self.qt.processEvents()
+        self.assertEqual(len(window._schedule_cards), 2)
+        self.assertFalse(any(card.large for card in window._schedule_cards))
+        self.assertTrue(window.plan_count.isVisible())
+        self.assertTrue(window.refresh_button.isVisible())
+        self.assertTrue(window.new_plan_button.isVisible())
+        self.assertFalse(window.plan_edit_button.isVisible())
+        self.assertFalse(window.plan_more_button.isVisible())
+        self.assertIsNone(window.plan_more_button.menu())
+
+        window._nav_buttons_by_key["library"].click()
+        window.refresh_schedules()
+        self.assertFalse(window.new_plan_button.isVisible())
+        window.show_page(0)
+        self.qt.processEvents()
+        self.assertTrue(window.new_plan_button.isVisible())
+
+    @patch.object(window_schedule, "load_history", return_value=[])
+    @patch.object(window_schedule, "latest_plan_result", return_value=None)
+    @patch.object(window_schedule, "load_one_off_plans", return_value=[])
     @patch.object(app, "LogsPage", QWidget)
     def test_window_states_and_navigation(self, *_):
         keys = [key for _, key in app.REGISTRY.daily_entries()]
@@ -139,3 +280,75 @@ class ScheduleUiTests(TestCase):
         once = OneOffPlan("2", "wuthering", "2026-12-25", "08:15")
         self.assertIn("08:15", next_plan_hint([plan], [once], now))
         self.assertIn("07:30", next_plan_hint([plan], [], now))
+
+    def test_task_switch_is_passive_and_click_routes_once(self):
+        chip = ModuleChip(0, "daily", "每日委托", enabled=False, large=True)
+        self.addCleanup(chip.deleteLater)
+        chip.resize(123, 44)
+        chip.layout().activate()
+        switch = chip.task_switch
+        self.assertIsNotNone(switch)
+        self.assertEqual((switch.width(), switch.height()), (40, 21))
+        self.assertFalse(switch.checked)
+        self.assertTrue(switch.testAttribute(Qt.WA_TransparentForMouseEvents))
+        self.assertEqual(switch.focusPolicy(), Qt.NoFocus)
+        self.assertFalse(chip.name_label.font().strikeOut())
+        self.assertEqual(chip._left_stack.currentWidget(), chip._grip)
+        geometry = switch.geometry()
+        self.assertLessEqual(geometry.right(), chip.width() - 4)
+        self.assertGreater(chip.name_label.width(), 0)
+
+        received = []
+        chip.toggle_requested.connect(received.append)
+        QTest.mouseClick(chip, Qt.LeftButton, pos=geometry.center())
+        self.assertEqual(received, ["daily"])
+        QTest.keyClick(chip, Qt.Key_Space)
+        self.assertEqual(received, ["daily", "daily"])
+
+        chip.set_task_state("done", "06:00 完成")
+        self.assertEqual(chip._left_stack.currentWidget(), chip.state_label)
+        self.assertFalse(chip.task_switch.isHidden())
+        self.assertEqual(chip.task_switch.geometry(), geometry)
+        self.assertFalse(chip.task_switch.checked)
+        chip.set_task_state("pending", "")
+        self.assertEqual(chip._left_stack.currentWidget(), chip._grip)
+
+    def test_auto_switch_and_task_switches_are_independent(self):
+        plan = Plan("a", "晨间", "06:00", ["daily", "dna_daily"])
+        card = ScheduleCard(plan, large=True)
+        self.addCleanup(card.deleteLater)
+        self.assertEqual((card.auto_switch.width(), card.auto_switch.height()), (50, 26))
+        self.assertTrue(card.auto_switch.isChecked())
+        self.assertIn("关闭后不再按时启动，仍可手动运行。", card.auto_switch.toolTip())
+
+        events = []
+        card.toggle_requested.connect(lambda target: events.append(("auto", target)))
+        card.module_toggle_requested.connect(
+            lambda target, key: events.append(("task", target, key))
+        )
+        chip = card.module_chips["daily"]
+        other = card.module_chips["dna_daily"]
+        self.assertTrue(chip.task_switch.checked)
+        self.assertTrue(other.task_switch.checked)
+        chip.resize(123, chip.height())
+        chip.layout().activate()
+        QTest.mouseClick(
+            chip, Qt.LeftButton, pos=chip.task_switch.geometry().center()
+        )
+        self.assertEqual(events, [("task", plan, "daily")])
+        self.assertTrue(card.auto_switch.isChecked())
+        self.assertTrue(other.task_switch.checked)
+
+        QTest.mouseClick(
+            card.auto_switch, Qt.LeftButton, pos=card.auto_switch.rect().center()
+        )
+        self.assertEqual(events[-1], ("auto", plan))
+        self.assertEqual(len(events), 2)
+        self.assertFalse(card.auto_switch.isChecked())
+        self.assertTrue(chip.task_switch.checked)
+
+        card.set_module_states({"daily": ("done", "06:00 完成")})
+        self.assertTrue(chip.task_switch.checked)
+        card.set_module_states({"daily": ("failed", "06:00 失败")})
+        self.assertTrue(chip.task_switch.checked)
+        self.assertFalse(card.auto_switch.isChecked())

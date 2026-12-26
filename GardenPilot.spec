@@ -29,6 +29,24 @@ datas += module_datas
 binaries = []
 hiddenimports = ["config"]
 hiddenimports += module_hidden_imports
+# Windows 子会话（子会话运行器入口、回环 RDP 控件与凭据存储）。
+hiddenimports += [
+    "comtypes",
+    "comtypes.client",
+    "win32cred",
+    "win32crypt",
+    "garden_pilot.child_session",
+    "garden_pilot.child_session.runner",
+    "garden_pilot.child_session.manager",
+    "garden_pilot.child_session.executors",
+    "garden_pilot.child_session.rdp",
+    "garden_pilot.child_session.view",
+    "garden_pilot.child_session.client",
+    "garden_pilot.child_session.launcher",
+    "garden_pilot.child_session.host",
+    "garden_pilot.child_session.credentials",
+    "garden_pilot.child_session.win_api",
+]
 
 for package in module_collect_packages:
     package_datas, package_binaries, package_hidden = collect_all(package)

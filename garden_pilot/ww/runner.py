@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 from pathlib import Path
 
@@ -21,16 +20,18 @@ from .garden_logic import (
     GARDEN_BACK_PAGE_CLICKS,
     GARDEN_BLESSING_CLICKS,
     GARDEN_ENTER_CLICK,
+    GARDEN_MILESTONE_REGION,
     GARDEN_PROGRESS_REGION,
     GARDEN_SETTLEMENT_REGION,
     GARDEN_WEEKLY_PAGE_CLICKS,
-    POINTS_PATTERN,
     PRIORITY_FEATURES,
     SKIPPED_FEATURES,
     choose_best_garden_match,
     garden_feature_names,
     is_garden_settlement_done,
-    garden_progress,
+    garden_progress_needs_milestone,
+    garden_weekly_progress,
+    POINTS_PATTERN,
     POINTS_TOTAL,
 )
 
@@ -446,15 +447,29 @@ class GardenRunner:
     def is_weekly_completed(self, frame: np.ndarray | None = None) -> bool:
         if self.ocr is None:
             return False  # 仅命令行显式关闭 OCR 时允许单局，不记周常完成。
+        # 同一帧内读取两个区域，连续两帧独立截图一致才采信。
+        previous = None
         for attempt in range(3):
             if attempt:
                 self.sleep(0.5)
-            texts = self.ocr_texts(GARDEN_PROGRESS_REGION, frame=frame if not attempt else None)
+            if attempt == 0 and frame is not None:
+                current = frame
+            else:
+                if self.refresh() is False or self.frame is None:
+                    previous = None
+                    continue
+                current = self.frame
+            texts = self.ocr_texts(GARDEN_PROGRESS_REGION, frame=current)
             self.log(f"乐园进度文本：{texts!r}")
-            progress = garden_progress(texts)
-            if progress is not None:
+            if garden_progress_needs_milestone(texts):
+                milestone = self.ocr_texts(GARDEN_MILESTONE_REGION, frame=current)
+                progress = garden_weekly_progress(texts, milestone)
+            else:
+                progress = garden_weekly_progress(texts)
+            if progress is not None and progress == previous:
                 self.last_points = progress
                 return progress == POINTS_TOTAL
+            previous = progress
         self.failure_state = "uncertain"
         raise RuntimeError("乐园周积分读数待核验，已停止开局")
 

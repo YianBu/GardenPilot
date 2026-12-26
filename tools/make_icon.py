@@ -1,4 +1,4 @@
-"""Compile the desktop, tray and rail icons from assets/icon.svg.
+"""Compile the desktop and tray icons from icon.svg and icon-small.svg.
 
 Run python tools/make_icon.py from a checkout with PySide6 and Pillow.
 """
@@ -14,10 +14,10 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets"
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def render() -> Image.Image:
-    renderer = QSvgRenderer(str(ASSETS / "icon.svg"))
+def render(source: str = "icon.svg") -> Image.Image:
+    renderer = QSvgRenderer(str(ASSETS / source))
     if not renderer.isValid():
-        raise ValueError("Cannot render assets/icon.svg")
+        raise ValueError(f"Cannot render assets/{source}")
     surface = QImage(1024, 1024, QImage.Format_RGBA8888)
     surface.fill(Qt.transparent)
     with QPainter(surface) as painter:
@@ -28,8 +28,13 @@ def render() -> Image.Image:
 
 def main() -> None:
     image = render()
+    small = render("icon-small.svg")
     image.save(ASSETS / "icon.png")
-    image.save(ASSETS / "icon.ico", sizes=[(size, size) for size in SIZES])
+    frames = [
+        (small if size <= 24 else image).resize((size, size), Image.Resampling.LANCZOS)
+        for size in SIZES
+    ]
+    image.save(ASSETS / "icon.ico", sizes=[frame.size for frame in frames], append_images=frames)
     # Preserve the rail asset path for existing installations.
     (ASSETS / "emblem.svg").write_bytes((ASSETS / "icon.svg").read_bytes())
 

@@ -861,14 +861,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 return '按键与活动不匹配'
             journal.assert_clear()
             try:
+                # 咖啡工坊按需求不因手动按键中止活动输入（其它活动沿用 manual_check=True）。
                 if page == 'brew' and state.get('target_y'):
                     from sp_engine.daily_flow.modules.coffee import heat_release
                     def release():
                         live = normalize_frame(native.capture.get_frame_for_probe(.04))
                         return heat_release(live, state['target_y']) is not False
-                    native.activity_keys(('space',), 1.1, lambda: guard(holding=True), release_when=release)
+                    native.activity_keys(('space',), 1.1, lambda: guard(holding=True),
+                                         release_when=release, manual_check=False)
                 else:
-                    native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True))
+                    native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True),
+                                         manual_check=False)
             except WindowTemporarilyBlocked as blocked:
                 if race is not None:
                     race.release()

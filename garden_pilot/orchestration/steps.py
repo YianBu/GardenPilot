@@ -46,6 +46,7 @@ class StepExecutor(QObject):
         self.start_status = ""
         self.thread: QThread | None = None
         self.worker = None
+        self.location = None
         self.ok: bool | None = None
         self.cancelled = False
         self._stop_requested = False
@@ -145,9 +146,20 @@ class WorkerStepExecutor(StepExecutor):
 
     def start(self) -> None:
         thread = QThread(self.owner)
-        worker = Worker(self.task_keys, self.use_ocr, self.foreground)
+        from .. import child_session
+
+        remote = self.location.remote if self.location else child_session.enabled_for_keys(self.task_keys)
+        if remote:
+            from ..child_session.executors import ChildPilotWorker
+
+            worker = ChildPilotWorker(
+                self.task_keys, self.use_ocr, self.foreground, owner=self.owner
+            )
+        else:
+            worker = Worker(self.task_keys, self.use_ocr, self.foreground)
         self.thread = thread
         self.worker = worker
+        worker.location = self.location
         worker.results = self.results
         worker.following_client = self.following_client
         worker.scheduled = self.scheduled

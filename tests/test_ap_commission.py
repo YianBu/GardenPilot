@@ -1,13 +1,13 @@
 """委托结算与每日任务回执的离线回归。"""
 
 from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
 from garden_pilot.ap import engine_config
 from garden_pilot.ap.runtime import _task_outcome
+from tests.vision_fixtures import load_frame
 
 engine_config.prepare_paths()
 from gpcore.feature.Box import Box
@@ -96,14 +96,9 @@ class CommissionTests(unittest.TestCase):
         self.assertEqual(choose(39, 1, 30), "confirm")
 
     def test_opening_default_selector_in_report(self):
-        file = Path(__file__).resolve().parents[1] / "logs/reports/20261225-071835-ad8a86-run/frames/frame_007_072008.jpg"
-        if not file.is_file():
-            self.skipTest("现场报告已清理")
-        import cv2
-        import numpy as np
         from garden_pilot.ocr import TextRecognizer
 
-        frame = cv2.imdecode(np.fromfile(file, dtype=np.uint8), cv2.IMREAD_COLOR)
+        frame = load_frame("ap_commission")
         reader = TextRecognizer()
 
         def recognize(box, frame):

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .themes import STAMP_COLORS
 from .ui_theme import current_theme
 from .modules.registry import REGISTRY
 from .tasks import get_spec, schedule_plan_name
@@ -156,39 +157,16 @@ def hud_group_rows(
     return rows
 
 
-_LIGHT = {
-    "card": "#FFFDF8",
-    "border": "#E3DDCD",
-    "text": "#1F2A24",
-    "secondary": "#57534E",
-    "muted": "#8A8474",
-    "divider": "#EAE4D6",
-    "run": "#2F7D5B",
-    "stop": "#9F1C1C",
-    "running": "#D97706",
-    "done": "#1F5C40",
-    "failed": "#9F1C1C",
-    "stopped": "#78716C",
-    "pending_ring": "#D6CFBB",
-    "glyph_mark": "#FFFDF8",
-}
+def _hud_colors():
+    theme = current_theme()
+    seals = STAMP_COLORS[theme.key]
+    return dict(card=theme.card, border=theme.edge, text=theme.text,
+                secondary=theme.muted, muted=theme.muted, divider=theme.line,
+                run=theme.accent, pending_ring=theme.edge, glyph_mark=theme.card,
+                done=theme.accent, running=seals["running"][2], failed=seals["failed"][2],
+                stop=seals["failed"][2], stopped=seals["stopped"][2],
+                radius=theme.radius, heading=theme.heading)
 
-_DARK = {
-    "card": "#15221C",
-    "border": "#2A3B32",
-    "text": "#F1F5EF",
-    "secondary": "#B9C4BA",
-    "muted": "#8FA094",
-    "divider": "#24352C",
-    "run": "#6FC495",
-    "stop": "#F87171",
-    "running": "#FBBF24",
-    "done": "#8FD3A8",
-    "failed": "#F87171",
-    "stopped": "#A6B3A8",
-    "pending_ring": "#3C4F44",
-    "glyph_mark": "#15221C",
-}
 
 _QSS = """
 QWidget#runHudRoot {{
@@ -197,14 +175,14 @@ QWidget#runHudRoot {{
 QFrame#hudCard {{
     background: {card};
     border: 1px solid {border};
-    border-radius: 14px;
+    border-radius: {radius}px;
 }}
 QLabel#hudCaption {{ color: {secondary}; font-size: 11px; }}
 QLabel#hudElapsed {{
     color: {muted}; font-size: 11px;
     font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
 }}
-QLabel#hudTitle {{ color: {text}; font-size: 15px; font-weight: 600; }}
+QLabel#hudTitle {{ color: {heading}; font-size: 15px; font-weight: 600; }}
 QPushButton#hudClose {{
     background: transparent; border: 0; color: {muted}; font-size: 15px; padding: 0;
 }}
@@ -251,7 +229,7 @@ class _Dot(QWidget):
         super().__init__(parent)
         self.setFixedSize(6, 6)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._color = QColor(_LIGHT["muted"])
+        self._color = QColor(_hud_colors()["muted"])
 
     def set_color(self, color) -> None:
         color = QColor(color)
@@ -275,7 +253,7 @@ class _Glyph(QWidget):
         self.setFixedSize(22, 22)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._state = "pending"
-        self._palette = _LIGHT
+        self._palette = _hud_colors()
 
     def set_state(self, state: str, palette: dict) -> None:
         state = state if state in ("done", "running", "pending", "failed", "stopped") else "pending"
@@ -429,7 +407,7 @@ class RunHud(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self._palette_key = ""
-        self._palette = _LIGHT
+        self._palette = _hud_colors()
         self._running = False
         self._started_at: float | None = None
         self._frozen_elapsed = ""
@@ -518,20 +496,17 @@ class RunHud(QWidget):
         theme = current_theme()
         dark = theme.dark
         key = theme.key
-        palette = dict(_DARK if dark else _LIGHT)
-        palette.update(card=theme.card, border=theme.line, text=theme.text,
-                       secondary=theme.muted, muted=theme.muted, divider=theme.line,
-                       run=theme.accent, pending_ring=theme.edge, glyph_mark=theme.card)
         if key != self._palette_key:
+            palette = _hud_colors()
             self._palette_key = key
             self._palette = palette
             self.setStyleSheet(_QSS.format(**palette))
-            self._caption_key = ""
+            self.dot.set_color(palette.get(self._caption_key, palette["muted"]))
             self._shadow.setColor(QColor(0, 0, 0, 110 if dark else 54))
             for row in self._rows:
                 row.glyph.set_state(row.glyph._state, palette)
             self.update()
-        return palette
+        return self._palette
 
     def present(
         self,
@@ -557,8 +532,7 @@ class RunHud(QWidget):
         if caption_key != self._caption_key:
             self._caption_key = caption_key
             self.caption.setText(_CAPTIONS[caption_key])
-            dot_key = {"running": "running", "done": "done", "failed": "failed"}.get(caption_key, "muted")
-            self.dot.set_color(palette[dot_key])
+            self.dot.set_color(palette.get(caption_key, palette["muted"]))
 
         if title != self._title_text:
             self._title_text = title

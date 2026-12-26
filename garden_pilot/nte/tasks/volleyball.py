@@ -226,6 +226,7 @@ class NteVolleyballEnergyTask(NteVolleyballTask):
     def _rebind_window(self) -> bool:
         """Refresh capture/input after the client was closed and relaunched."""
         from ...capture import create_capture
+        from ...child_session import in_runner
         from ...games import get_game
         from ...window import find_game_window
 
@@ -241,7 +242,9 @@ class NteVolleyballEnergyTask(NteVolleyballTask):
                 self._foreground = None
                 self.frame = None
                 return True
-            capture, backend = create_capture(window, screen=get_game("nte").screen)
+            capture, backend = create_capture(
+                window, screen=get_game("nte").screen, prefer_wgc=not in_runner()
+            )
             if self._owned_capture is not None:
                 try:
                     self._owned_capture.close()

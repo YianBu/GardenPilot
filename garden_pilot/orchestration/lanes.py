@@ -28,7 +28,7 @@ from ..tasks import get_spec, report_task_label, schedule_plan_name, task_names
 from ..ui_common import TaskBoard
 from ..window import ensure_game_window_size, find_game_window
 from .plan import ENGINE_STEP, WORKER_STEP, build_plan_groups, continues_same_game, current_actions, has_following_client, pending_group, plan_target_game, report_keys
-from .state import AutoLaneState, ParallelAutoRun
+from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun
 from .steps import LAUNCHER_KIND, StepExecutor, WorkerStepExecutor
 from .summary import aggregate_parallel_summary
 
@@ -47,6 +47,8 @@ class ParallelLanes:
         client_keys: list[str],
         marker: str | None = None,
     ) -> bool:
+        if getattr(self.win, "_test_thread", None) is not None:
+            return False
         if (
             self.win._background_run_active
             or self.win._auto_sequence_active
@@ -243,9 +245,12 @@ class ParallelLanes:
                 lane.groups.insert(0, (kind, keys))
             lane.current_kind = ""
             lane.current_keys = []
-            QTimer.singleShot(
-                3000, lambda lid=lane_id: self.win._advance_parallel_lane(lid)
-            )
+
+            def retry() -> None:
+                if self.win._parallel_run is run and not lane.done:
+                    self.win._advance_parallel_lane(lane_id)
+
+            QTimer.singleShot(3000, retry)
             return
         self.win._start_parallel_lane_step(lane_id, lane, kind, keys)
 
@@ -331,23 +336,38 @@ class ParallelLanes:
             return
         target = self.win._lane_board_for_keys(keys)
         if kind != ENGINE_STEP and not getattr(module, "owns_game_session", False):
-            window = find_game_window(get_game(first_game))
-            needs_launch_check = window is None or (
-                allow_launch and getattr(module, "launch_checks_existing_window", False)
-            )
-            if needs_launch_check:
+            try:
+                from .. import child_session
+
+                child_route = child_session.enabled_for(first_game)
+            except Exception:  # noqa: BLE001 - child session is optional
+                child_session = None
+                child_route = False
+            if child_route:
+                # 子会话游戏：宿主机看不到窗口，启动交给子会话运行器完成。
                 if allow_launch:
-                    launcher = module.launch_executor(self.win, keys)
+                    launcher = child_session.launch_executor(self.win, first_game, keys)
                     if launcher is not None:
                         self._start_lane_launcher(lane, launcher, target)
                         return
-                if window is None:
-                    self._fail_lane_step(
-                        lane_id,
-                        lane,
-                        f"没有找到{get_game(first_game).name}窗口，请先启动游戏并进入大世界",
-                    )
-                    return
+            else:
+                window = find_game_window(get_game(first_game))
+                needs_launch_check = window is None or (
+                    allow_launch and getattr(module, "launch_checks_existing_window", False)
+                )
+                if needs_launch_check:
+                    if allow_launch:
+                        launcher = module.launch_executor(self.win, keys)
+                        if launcher is not None:
+                            self._start_lane_launcher(lane, launcher, target)
+                            return
+                    if window is None:
+                        self._fail_lane_step(
+                            lane_id,
+                            lane,
+                            f"没有找到{get_game(first_game).name}窗口，请先启动游戏并进入大世界",
+                        )
+                        return
         if kind == ENGINE_STEP:
             executor = module.engine_executor(self.win, keys)
             if executor is None:
@@ -365,7 +385,7 @@ class ParallelLanes:
             )
             run_label = lane.active_label
         else:
-            if getattr(module, "keeps_window_size", False):
+            if getattr(module, "keeps_window_size", False) and not child_route:
                 ensure_game_window_size(
                     get_game(first_game),
                     lambda message, t=target: self.win.append_log(message, t),
@@ -737,6 +757,10 @@ class ParallelLanes:
             return True
         if lane.lane_id in self.win._lane_release_pending:
             return False
+        run = self.win._parallel_run
+        if lane.release_wait is None:
+            lane.release_wait = GameReleaseWait(game_name)
+        wait = lane.release_wait
         self.win._lane_release_pending.add(lane.lane_id)
         self.win.append_log(
             f"自动模式（{lane.label}）：关闭{game_name}后再继续下一个模块…"
@@ -749,25 +773,29 @@ class ParallelLanes:
 
         def done(closed: bool) -> None:
             self.win._lane_release_pending.discard(lane.lane_id)
+            if self.win._parallel_run is not run:
+                return
+            if run is None or run.aborted or run.finished or lane.done:
+                return
             if closed:
+                lane.release_wait = None
                 lane.active_game = ""
                 self.win._append_schedule_log(
                     f"{lane.label}：{game_name}已完全退出，继续下一个模块。"
                 )
+            elif wait.expired():
+                lane.failed = True
+                lane.error = wait.error
+                log(f"{lane.label}：{wait.error}")
+                self.win._finish_parallel_lane(lane.lane_id)
+                return
             else:
-                self.win._append_schedule_log(
-                    f"{lane.label}：{game_name}仍在退出，暂不启动下一个模块。"
-                )
-                self.win.append_log(
-                    f"自动模式（{lane.label}）：{game_name}仍有进程未退出，3 秒后重试，"
-                    "避免前后模块同时操作。"
-                )
+                log(f"{lane.label}：尚未确认{game_name}已退出，3 秒后重试。")
             if on_result is not None:
                 on_result(bool(closed))
 
         def fail(message: str) -> None:
             log(f"关闭{game_name}失败：{message}")
-            done(False)
 
         self.win._close_session_async(
             lambda log_cb: bool(module.close_session(log_cb)),
@@ -811,7 +839,6 @@ class ParallelLanes:
 
         def fail(message: str) -> None:
             self.win.append_log(f"关闭{game_name}游戏失败：{message}", target)
-            done(False)
 
         def closer(emit) -> bool:
             return bool(module.close_after_run(emit))
@@ -883,6 +910,9 @@ class ParallelLanes:
         self.win._auto_run_failed = outcome == "failed"
         if hasattr(self.win, "refresh_schedules"):
             self.win.refresh_schedules()
+        limits = getattr(self.win, "_plan_limits", None)
+        if limits is not None and limits.complete():
+            return
         self.win.append_log(
             "并行计划完成，GardenPilot 继续在托盘运行。"
             if outcome == "success"
@@ -896,9 +926,11 @@ class ParallelLanes:
             return
         if not run.aborted:
             run.aborted = True
-            if mark_done and self.win.auto_keys:
-                self.win._mark_plan_done(self.win.auto_keys)
-            self.win._schedule_queue.clear()
+            limits = getattr(self.win, "_plan_limits", None)
+            if limits is None or not limits.timed_out:
+                if mark_done and self.win.auto_keys:
+                    self.win._mark_plan_done(self.win.auto_keys)
+                self.win._schedule_queue.clear()
             for lane in run.lanes.values():
                 lane.stopping = True
                 executor = lane.executor
@@ -943,7 +975,13 @@ class ParallelLanes:
         if run is None or run.finalized:
             return
         run.finalized = True
-        notification = aggregate_parallel_summary(run, "stopped")
+        limits = getattr(self.win, "_plan_limits", None)
+        timed_out = bool(limits is not None and limits.timed_out)
+        if limits is not None:
+            limits.cancel()
+        notification = aggregate_parallel_summary(run, "failed" if timed_out else "stopped")
+        if timed_out and isinstance(notification, dict):
+            notification["error"] = self.win._auto_error
         self.win._parallel_run = None
         self.win._parallel_statuses = {}
         self.win._auto_sequence_active = False
@@ -954,12 +992,17 @@ class ParallelLanes:
         self.win.auto_mode = False
         self.win.auto_exit = False
         self.win._release_auto_lock()
-        self.win._schedule_queue.clear()
+        if not timed_out:
+            self.win._schedule_queue.clear()
         self.win._refresh_run_indicators()
-        self.win._last_schedule_status = "已停止"
+        self.win._last_schedule_status = "计划超时" if timed_out else "已停止"
         if hasattr(self.win, "schedule_status"):
-            self.win.schedule_status.setText("当前步骤：已停止")
-        self.win._append_schedule_log("并行计划已停止，GardenPilot 保持运行。")
+            self.win.schedule_status.setText("当前步骤：计划超时" if timed_out else "当前步骤：已停止")
+        if timed_out:
+            self.win._append_schedule_log("并行计划超时，GardenPilot 保持运行。")
+            QTimer.singleShot(1500, self.win._pump_schedule_queue)
+        else:
+            self.win._append_schedule_log("并行计划已停止，GardenPilot 保持运行。")
         if notification and (notification.get("tasks") or notification.get("error")):
             self.win._notify_run_finished(notification, is_auto=True)
         self.win._auto_summaries = []

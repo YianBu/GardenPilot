@@ -102,9 +102,12 @@ class BaseGameModule:
     # 模块自己管理游戏会话（例如云游戏），通用运行器不去找游戏窗口。
     owns_game_session: bool = False
     # 计划页中的固定行："client"（客户端行）或 "cloud"（云游戏行）。
-    plan_lane: str = "client"
+    schedule_last: bool = False
+    plan_lane: str = "client"  # 兼容旧插件，不参与调度
     # 运行前需要把窗口调整到档案里的基准尺寸。
     keeps_window_size: bool = False
+    # 是否支持 Windows 子会话运行（游戏库卡片的「运行位置」下拉框据此提供子会话选项）。
+    supports_child_session: bool = True
     # 没有窗口时允许由窗口启动器自动拉起（例如异环启动器）。
     launchable_without_window: bool = False
     # 窗口已存在时也先交给启动器检查一次（例如确认游戏更新 / 停在标题界面）。
@@ -227,6 +230,10 @@ class BaseGameModule:
     def capture_backend_warning(self, backend: str) -> str:
         """抓图后端不是首选时给用户的提醒。默认无提醒。"""
         return ""
+
+    def prefer_wgc_capture(self, *, in_child_session: bool = False) -> bool:
+        """是否优先使用 windows_capture 的 WGC 后端；返回 False 时改用 PrintWindow。"""
+        return True
 
     def load_templates(self, template_root, screen):
         """为一次运行构建该游戏的模板集（默认加载 ``<template_root>/<game key>``）。

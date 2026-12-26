@@ -1,4 +1,4 @@
-"""全局设置页：快捷键 / 后台与启动 / 通知 / 运行维护 / 主题。"""
+"""全局设置页：快捷键 / 后台与启动 / 子会话 / 通知 / 运行维护 / 主题。"""
 
 from __future__ import annotations
 
@@ -18,12 +18,13 @@ from ..app_settings import AppSettings
 from ..hotkeys import HotkeySettings
 from ..notifications import ServerChanSettings
 from .background_panel import BackgroundPanel
+from .child_session_panel import ChildSessionPanel
 from .hotkey_panel import HotkeyPanel
 from .maintenance_panel import MaintenancePanel
 from .notification_panel import NotificationPanel
 from .theme_panel import ThemePanel
 
-TAB_LABELS = ("快捷键", "后台与启动", "通知", "运行维护", "主题")
+TAB_LABELS = ("快捷键", "后台与启动", "子会话", "通知", "运行维护", "主题")
 
 
 class SettingsPage(QWidget):
@@ -46,6 +47,7 @@ class SettingsPage(QWidget):
         app_settings: AppSettings | None = None,
         serverchan_settings: ServerChanSettings | None = None,
         parent=None,
+        child_session_manager=None,
     ) -> None:
         super().__init__(parent)
         app_settings = app_settings or AppSettings()
@@ -79,15 +81,17 @@ class SettingsPage(QWidget):
 
         hotkeys = HotkeyPanel(settings)
         background = BackgroundPanel(app_settings)
+        child_session = ChildSessionPanel(child_session_manager)
         notification = NotificationPanel(app_settings, serverchan_settings)
         maintenance = MaintenancePanel()
         self.hotkey_panel = hotkeys
         self.background_panel = background
+        self.child_session_panel = child_session
         self.notification_panel = notification
         self.maintenance_panel = maintenance
         self.theme_panel = ThemePanel(app_settings.theme)
         self.theme_panel.requested.connect(self.theme_requested.emit)
-        self.panels = [hotkeys, background, notification, maintenance, self.theme_panel]
+        self.panels = [hotkeys, background, child_session, notification, maintenance, self.theme_panel]
 
         self.stack = QStackedWidget()
         for panel in self.panels:
@@ -98,6 +102,7 @@ class SettingsPage(QWidget):
         hotkeys.save_requested.connect(lambda: self._emit_apply("hotkeys"))
         hotkeys.reset_requested.connect(self._reset)
         background.save_requested.connect(lambda: self._emit_apply("background"))
+        child_session.save_requested.connect(lambda: self._emit_apply("child_session"))
         notification.save_requested.connect(
             lambda: self._emit_apply("notifications")
         )
@@ -180,6 +185,7 @@ class SettingsPage(QWidget):
         values = {}
         values.update(self.hotkey_panel.values())
         values.update(self.background_panel.values())
+        values["child_session"] = self.child_session_panel.values()
         values.update(self.notification_panel.values())
         return values
 
@@ -192,6 +198,8 @@ class SettingsPage(QWidget):
     def _panel_for_source(self, source: str):
         if source == "background":
             return self.background_panel
+        if source == "child_session":
+            return self.child_session_panel
         if source == "notifications":
             return self.notification_panel
         return self.hotkey_panel

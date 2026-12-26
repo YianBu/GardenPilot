@@ -29,6 +29,12 @@ GIFT_HIST_MATCH_THRESHOLD = 0.78
 SIDEBAR_SCAN_BOX = (0.922, 0.085, 0.988, 0.905)
 SIDEBAR_CENTER = (0.952, 0.5)
 SIDEBAR_SCROLL_NOTCHES = -3
+# While visually seeking a profile, advance about three avatar rows per scroll
+# and adapt the wheel amount from the measured pixel shift of known avatars.
+SIDEBAR_SEEK_SLOTS = 3.0
+SIDEBAR_SEEK_START_NOTCHES = 6
+SIDEBAR_SEEK_MIN_NOTCHES = 3
+SIDEBAR_SEEK_MAX_NOTCHES = 12
 SIDEBAR_SCROLL_SETTLE = 0.6
 SIDEBAR_STABLE_INTERVAL = 0.25
 SIDEBAR_STABLE_TRIES = 8
@@ -59,6 +65,52 @@ PANEL_POLL_INTERVAL = 0.25
 PANEL_CHANGE_THRESHOLD = 4.0
 CLICK_SETTLE = 0.35
 MAX_AVATAR_CLICK_ATTEMPTS = 2
+# Visual portrait matching: each profile keeps a small square crop of its
+# character's sidebar avatar.  Visible avatars are compared against those
+# references so the roster can be scrolled without clicking every unrelated
+# character just to read its name.
+AVATAR_SIG_CROP = 112
+AVATAR_SIG_GRID = 28
+AVATAR_SIG_INNER = 0.80
+AVATAR_ALIGN_SHIFTS = (-0.06, -0.03, 0.0, 0.03, 0.06)
+AVATAR_ALIGN_SCALES = (0.94, 1.0, 1.06)
+AVATAR_MATCH_SCORE = 0.66
+AVATAR_MIN_VALID_PIXELS = 120
+AVATAR_BADGE_ANGLE_MIN = 0.05
+AVATAR_BADGE_ANGLE_MAX = 2.0
+AVATAR_BADGE_MIN_DIST = 0.42
+# Only store a portrait as a profile reference while it sits well inside the
+# sidebar; avatars clipped by the viewport edges make poor references.
+AVATAR_SAFE_CENTER_TOP = 0.16
+AVATAR_SAFE_CENTER_BOTTOM = 0.82
+# The bond panel logo sits near (28, 35) at 1920x1080 while the template's
+# authored anchor is ~8 px further right, so search the corner explicitly
+# instead of burning the whole wait timeout on the anchored lookup.
+BOND_PANEL_BOX = (0.0, 0.0, 0.16, 0.12)
+# Send animation: wait briefly, then poll the counter until it settles one
+# lower instead of sleeping a flat three seconds before checking.
+SEND_SETTLE = 1.2
+SEND_CONFIRM_TIMEOUT = 6.0
+
+
+def _avatar_grid_mask() -> np.ndarray:
+    lin = np.linspace(-1.0, 1.0, AVATAR_SIG_GRID, dtype=np.float32)
+    u = lin[None, :].repeat(AVATAR_SIG_GRID, 0)
+    v = lin[:, None].repeat(AVATAR_SIG_GRID, 1)
+    dist = np.sqrt(u * u + v * v)
+    angle = np.arctan2(v, u)
+    mask = dist <= 1.0
+    # The pink chat badge covers the lower-right of the circle; it is not part
+    # of the portrait and must not influence the comparison.
+    mask &= ~(
+        (angle > AVATAR_BADGE_ANGLE_MIN)
+        & (angle < AVATAR_BADGE_ANGLE_MAX)
+        & (dist > AVATAR_BADGE_MIN_DIST)
+    )
+    return mask
+
+
+_AVATAR_VALID_MASK = _avatar_grid_mask()
 
 
 class NteGiftTask(NteDailyStep):
@@ -74,6 +126,9 @@ class NteGiftTask(NteDailyStep):
         self._sent = 0
         self._visited: list[np.ndarray] = []
         self._failed_profiles: list[str] = []
+        self._avatar_refs: dict[str, list | None] = {}
+        self._avatar_checked: set[str] = set()
+        self._frame_cache: dict[str, np.ndarray | None] = {}
 
     def run_step(self) -> bool:
         self.require_ocr()
@@ -96,48 +151,12 @@ class NteGiftTask(NteDailyStep):
         self._sent = 0
         self._visited = []
         self._failed_profiles = []
+        self._avatar_refs = {}
+        self._avatar_checked = set()
+        self._frame_cache = {}
         self._scroll_sidebar(reset=True)
         self._try_current_profile(remaining)
-        scrolls = 0
-        end_reached = False
-        empty_scans = 0
-        while remaining and self._sent < MAX_TOTAL_GIFTS and not self._failed_profiles:
-            self.check_stop()
-            frame = self._wait_sidebar_stable()
-            avatars = self._detect_avatars(frame)
-            if not avatars:
-                # No avatars detected on screen means the frame is not usable
-                # yet, not that the list ended; retry briefly before giving up.
-                empty_scans += 1
-                if empty_scans >= 5:
-                    self.log_warning("未能识别角色列表中的头像")
-                    break
-                self.sleep(0.4)
-                continue
-            empty_scans = 0
-            fresh = [
-                avatar
-                for avatar in avatars
-                if not avatar["selected"] and not self._is_visited(avatar["fingerprints"])
-            ]
-            if not fresh:
-                if end_reached or scrolls >= MAX_SIDEBAR_SCROLLS:
-                    break
-                scrolls += 1
-                if not self._scroll_roster(SIDEBAR_SCROLL_NOTCHES):
-                    end_reached = True
-                    self.log_info("已到达角色列表末尾")
-                continue
-            # Only click avatars that were not visited yet; a small scroll
-            # leaves most of the previous page visible, and re-clicking those
-            # rows was pure wasted time.  Re-scan after every click in case
-            # selecting an avatar re-centers the list.
-            for avatar in fresh:
-                if not remaining or self._sent >= MAX_TOTAL_GIFTS or self._failed_profiles:
-                    break
-                self._visited.append(avatar["fingerprints"])
-                self._visit_avatar(avatar, remaining)
-                break
+        self._scan_roster(remaining)
         self.ensure_main()
         if self._failed_profiles:
             names = "、".join(self._failed_profiles)
@@ -155,6 +174,93 @@ class NteGiftTask(NteDailyStep):
         self.log_info(f"羁遇赠礼结束，共赠送 {self._sent} 次")
         return True
 
+    def _scan_roster(self, remaining: dict) -> None:
+        """Walk the character sidebar and gift the remaining profiles.
+
+        Profiles with a portrait reference are located visually first: the
+        list is scrolled without clicking unrelated avatars and only avatars
+        that resemble a remaining profile are clicked, then verified by name.
+        If the visual pass reaches the end without finding everything, the
+        click-every-avatar walk runs as a safety net so no profile is missed.
+        """
+        phase = "seek"
+        seek_notches = -SIDEBAR_SEEK_START_NOTCHES
+        scrolls = 0
+        end_reached = False
+        empty_scans = 0
+        while remaining and self._sent < MAX_TOTAL_GIFTS and not self._failed_profiles:
+            self.check_stop()
+            frame = self._wait_sidebar_stable()
+            avatars = self._detect_avatars(frame)
+            if not avatars:
+                # No avatars detected on screen means the frame is not usable
+                # yet, not that the list ended; retry briefly before giving up.
+                empty_scans += 1
+                if empty_scans >= 5:
+                    self.log_warning("未能识别角色列表中的头像")
+                    break
+                self.sleep(0.4)
+                continue
+            empty_scans = 0
+            if phase == "seek":
+                hits = self._avatar_candidates(frame, avatars, remaining)
+                if hits is None:
+                    # No remaining profile has a usable portrait reference.
+                    phase = "walk"
+                    scrolls = 0
+                    end_reached = False
+                    continue
+                if hits:
+                    score, profile_id, avatar, crop = hits[0]
+                    self._visited.append(avatar["fingerprints"])
+                    name = remaining[profile_id]["display_name"]
+                    self.log_info(f"头像匹配：{name}（相似度 {score:.2f}）")
+                    self._visit_avatar(avatar, remaining, crop=crop)
+                    continue
+                scrolls += 1
+                if scrolls > MAX_SIDEBAR_SCROLLS:
+                    break
+                spacing = self._avatar_spacing(avatars)
+                moved, shift = self._scroll_roster_measured(seek_notches, avatars)
+                if moved and shift is not None and spacing > 0.0 and seek_notches:
+                    per_notch = abs(shift) / abs(seek_notches)
+                    if per_notch >= 1.0:
+                        wanted = round(spacing * SIDEBAR_SEEK_SLOTS / per_notch)
+                        wanted = max(
+                            SIDEBAR_SEEK_MIN_NOTCHES,
+                            min(SIDEBAR_SEEK_MAX_NOTCHES, wanted),
+                        )
+                        seek_notches = -wanted
+                if not moved:
+                    self.log_info("头像识别未命中，改为逐个查看角色")
+                    self._scroll_sidebar(reset=True)
+                    phase = "walk"
+                    scrolls = 0
+                    end_reached = False
+                continue
+            fresh = [
+                avatar
+                for avatar in avatars
+                if not avatar["selected"] and not self._is_visited(avatar["fingerprints"])
+            ]
+            if not fresh:
+                if end_reached or scrolls >= MAX_SIDEBAR_SCROLLS:
+                    break
+                scrolls += 1
+                if not self._scroll_roster(SIDEBAR_SCROLL_NOTCHES):
+                    end_reached = True
+                    self.log_info("已到达角色列表末尾")
+                continue
+            # Only click avatars that were not visited yet; a small scroll
+            # leaves most of the previous page visible, and re-clicking those
+            # rows was pure wasted time.  Re-scan after every click in case
+            # selecting an avatar re-centers the list.
+            avatar = fresh[0]
+            radius = self._median_avatar_radius(avatars)
+            crop = self._avatar_crop(frame, avatar["x"], avatar["y"], radius)
+            self._visited.append(avatar["fingerprints"])
+            self._visit_avatar(avatar, remaining, crop=crop)
+
     def _open_gift_panel(self) -> bool:
         for attempt in range(3):
             if not self.open_esc_panel():
@@ -163,7 +269,7 @@ class NteGiftTask(NteDailyStep):
                 self.ensure_main()
                 continue
             self.click_ratio(*ESC_GIFT, after_sleep=1.0)
-            if self.wait_for("bond_panel", time_out=6.0) is not None:
+            if self.wait_for("bond_panel", time_out=6.0, box=BOND_PANEL_BOX) is not None:
                 self.log_info("已打开羁遇赠礼面板")
                 return True
             if self.has_text("赠礼", region=(0.0, 0.0, 1.0, 0.3)):
@@ -206,16 +312,54 @@ class NteGiftTask(NteDailyStep):
 
     def _scroll_roster(self, notches: int) -> bool:
         """Scroll the avatar list once and report whether it actually moved."""
+        moved, _shift = self._scroll_roster_measured(notches, None)
+        return moved
+
+    def _scroll_roster_measured(self, notches: int, before_avatars):
+        """Scroll once; also measure how many pixels tracked avatars moved."""
         self.next_frame()
         before = self.frame_crop(SIDEBAR_SCAN_BOX)
         self.scroll_at(*SIDEBAR_CENTER, notches)
         self.sleep(SIDEBAR_SCROLL_SETTLE)
-        self.next_frame()
+        settled = self._wait_sidebar_stable()
         after = self.frame_crop(SIDEBAR_SCAN_BOX)
-        return self._sidebar_diff(before, after) >= SIDEBAR_MOVE_THRESHOLD
+        moved = self._sidebar_diff(before, after) >= SIDEBAR_MOVE_THRESHOLD
+        if not moved or not before_avatars or settled is None:
+            return moved, None
+        shifts = []
+        for current in self._detect_avatars(settled):
+            best_score = 0.0
+            best_old = None
+            for old in before_avatars:
+                if not old.get("fingerprints"):
+                    continue
+                score = max(
+                    (
+                        float(np.dot(a, b))
+                        for a in current["fingerprints"]
+                        for b in old["fingerprints"]
+                    ),
+                    default=0.0,
+                )
+                if score > best_score:
+                    best_score = score
+                    best_old = old
+            if best_old is not None and best_score >= AVATAR_MATCH_THRESHOLD:
+                shifts.append(current["y"] - best_old["y"])
+        if not shifts:
+            return moved, None
+        return moved, float(np.median(shifts))
+
+    @staticmethod
+    def _avatar_spacing(avatars) -> float:
+        ys = sorted(float(item["y"]) for item in avatars)
+        gaps = [second - first for first, second in zip(ys, ys[1:]) if second - first > 1.0]
+        if not gaps:
+            return 0.0
+        return float(np.median(gaps))
 
     # -------------------------------------------------------------- avatars
-    def _detect_avatars(self, frame) -> list[dict]:
+    def _detect_avatars(self, frame, fingerprints: bool = True) -> list[dict]:
         """Locate fully visible character avatars in the scrolling sidebar."""
         if frame is None or frame.size == 0:
             return []
@@ -258,15 +402,18 @@ class NteGiftTask(NteDailyStep):
                 continue
             if y + radius > height * AVATAR_VISIBLE_BOTTOM:
                 continue
-            fingerprints = self._avatar_fingerprints(frame, x, y)
-            if not fingerprints:
-                continue
+            if fingerprints:
+                avatar_fingerprints = self._avatar_fingerprints(frame, x, y)
+                if not avatar_fingerprints:
+                    continue
+            else:
+                avatar_fingerprints = []
             avatars.append(
                 {
                     "x": x,
                     "y": y,
                     "radius": radius,
-                    "fingerprints": fingerprints,
+                    "fingerprints": avatar_fingerprints,
                     "selected": self._avatar_selected(frame, x, y, radius),
                 }
             )
@@ -343,12 +490,214 @@ class NteGiftTask(NteDailyStep):
         return float(pink[ring].mean()) >= AVATAR_SELECTED_RING_RATIO
 
     def _is_visited(self, fingerprints) -> bool:
+        if not fingerprints:
+            return False
         for seen in self._visited:
             for current in fingerprints:
                 for reference in seen:
                     if float(np.dot(current, reference)) >= AVATAR_MATCH_THRESHOLD:
                         return True
         return False
+
+    # ------------------------------------------------------------ portraits
+    @staticmethod
+    def _avatar_crop(frame, x: float, y: float, radius: float):
+        """Extract a canonical square portrait crop centred on an avatar."""
+        if frame is None or getattr(frame, "size", 0) == 0 or frame.ndim < 2:
+            return None
+        half = float(radius) * AVATAR_SIG_INNER
+        if half < 4.0:
+            return None
+        size = AVATAR_SIG_CROP
+        source = np.float32(
+            [[x - half, y - half], [x + half, y - half], [x + half, y + half]]
+        )
+        target = np.float32([[0, 0], [size, 0], [size, size]])
+        try:
+            matrix = cv2.getAffineTransform(source, target)
+            return cv2.warpAffine(
+                frame,
+                matrix,
+                (size, size),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+        except cv2.error:
+            return None
+
+    @staticmethod
+    def _avatar_lab(crop):
+        lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+        sigma = AVATAR_SIG_CROP / AVATAR_SIG_GRID * 0.06
+        return cv2.GaussianBlur(lab, (0, 0), sigma)
+
+    @staticmethod
+    def _avatar_sample(lab, shift=(0.0, 0.0), scale: float = 1.0):
+        size = AVATAR_SIG_CROP
+        center = size / 2.0
+        half = size / 2.0 * scale
+        offset_x = shift[0] * size / 2.0 * scale
+        offset_y = shift[1] * size / 2.0 * scale
+        lin = np.linspace(-half, half, AVATAR_SIG_GRID, dtype=np.float32)
+        grid_x = (
+            (center + offset_x + lin[None, :]).repeat(AVATAR_SIG_GRID, 0).astype(np.float32)
+        )
+        grid_y = (
+            (center + offset_y + lin[:, None]).repeat(AVATAR_SIG_GRID, 1).astype(np.float32)
+        )
+        sample = cv2.remap(
+            lab,
+            grid_x,
+            grid_y,
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0),
+        )
+        inside = (
+            (grid_x >= 0) & (grid_x <= size - 1) & (grid_y >= 0) & (grid_y <= size - 1)
+        )
+        return sample, _AVATAR_VALID_MASK & inside
+
+    @classmethod
+    def _avatar_reference(cls, crop) -> list:
+        """Pre-sample a reference portrait over small shift/scale offsets."""
+        lab = cls._avatar_lab(crop)
+        variants = []
+        for scale in AVATAR_ALIGN_SCALES:
+            for dx in AVATAR_ALIGN_SHIFTS:
+                for dy in AVATAR_ALIGN_SHIFTS:
+                    variants.append(cls._avatar_sample(lab, (dx, dy), scale))
+        return variants
+
+    @staticmethod
+    def _avatar_score(sample, valid, reference) -> float:
+        """Mean per-channel Lab correlation against a reference portrait."""
+        best = -1.0
+        for ref_sample, ref_valid in reference:
+            mask = valid & ref_valid
+            if int(mask.sum()) < AVATAR_MIN_VALID_PIXELS:
+                continue
+            first = sample[mask]
+            second = ref_sample[mask]
+            first = first - first.mean(axis=0)
+            second = second - second.mean(axis=0)
+            numerator = (first * second).sum(axis=0)
+            denominator = (
+                np.sqrt((first * first).sum(axis=0) * (second * second).sum(axis=0)) + 1e-9
+            )
+            score = float((numerator / denominator).mean())
+            if score > best:
+                best = score
+        return best
+
+    @staticmethod
+    def _median_avatar_radius(avatars) -> float:
+        radii = [float(item.get("radius", 0.0)) for item in avatars]
+        return float(np.median(radii)) if radii else 0.0
+
+    @staticmethod
+    def _avatar_safe_to_store(avatar: dict, height: int) -> bool:
+        y = float(avatar.get("y", 0.0))
+        return (
+            height * AVATAR_SAFE_CENTER_TOP
+            <= y
+            <= height * AVATAR_SAFE_CENTER_BOTTOM
+        )
+
+    def _profile_frame(self, profile: dict):
+        """Decode a profile's saved screenshot once per run."""
+        if not isinstance(profile, dict):
+            return None
+        frame_id = str(profile.get("frame_id", "")).strip()
+        if not frame_id:
+            return None
+        if frame_id not in self._frame_cache:
+            self._frame_cache[frame_id] = gifts.load_frame(profile)
+        return self._frame_cache[frame_id]
+
+    def _selected_avatar_crop(self, frame):
+        """Portrait crop of the sidebar avatar that is currently selected."""
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        avatars = self._detect_avatars(frame, fingerprints=False)
+        selected = [avatar for avatar in avatars if avatar["selected"]]
+        if not selected:
+            return None
+        avatar = selected[0]
+        if not self._avatar_safe_to_store(avatar, frame.shape[0]):
+            return None
+        radius = self._median_avatar_radius(avatars)
+        return self._avatar_crop(frame, avatar["x"], avatar["y"], radius)
+
+    def _load_avatar_reference(self, profile_id: str, profile: dict):
+        """Return (and cache) a profile's reference portrait signature."""
+        if profile_id in self._avatar_checked:
+            return self._avatar_refs.get(profile_id)
+        self._avatar_checked.add(profile_id)
+        crop = gifts.load_avatar_frame(profile)
+        if crop is None:
+            # Older profiles only have the full screenshot; the selected
+            # sidebar avatar in it belongs to the profile's character.
+            crop = self._selected_avatar_crop(self._profile_frame(profile))
+            if crop is not None:
+                frame_id = str(profile.get("frame_id", "")).strip()
+                if frame_id:
+                    try:
+                        gifts.save_avatar_frame(frame_id, crop)
+                    except OSError:
+                        pass
+        reference = None
+        if crop is not None and getattr(crop, "size", 0):
+            reference = self._avatar_reference(crop)
+        self._avatar_refs[profile_id] = reference
+        return reference
+
+    def _learn_avatar_reference(self, profile_id: str, profile: dict, crop) -> None:
+        """Persist a freshly matched avatar portrait for later runs."""
+        if crop is None or getattr(crop, "size", 0) == 0:
+            return
+        frame_id = str(profile.get("frame_id", "")).strip()
+        if frame_id:
+            try:
+                gifts.save_avatar_frame(frame_id, crop)
+            except OSError:
+                pass
+        self._avatar_checked.add(profile_id)
+        self._avatar_refs[profile_id] = self._avatar_reference(crop)
+
+    def _learn_selected_avatar(self, profile_id: str, profile: dict, frame=None) -> None:
+        frame = frame if frame is not None else self.frame
+        crop = self._selected_avatar_crop(frame)
+        if crop is not None:
+            self._learn_avatar_reference(profile_id, profile, crop)
+
+    def _avatar_candidates(self, frame, avatars, remaining: dict):
+        """Rank visible avatars that look like a remaining profile.
+
+        Returns ``None`` when no remaining profile has a portrait reference.
+        """
+        references = {}
+        for profile_id, profile in remaining.items():
+            reference = self._load_avatar_reference(profile_id, profile)
+            if reference:
+                references[profile_id] = reference
+        if not references:
+            return None
+        radius = self._median_avatar_radius(avatars)
+        hits = []
+        for avatar in avatars:
+            if avatar["selected"] or self._is_visited(avatar["fingerprints"]):
+                continue
+            crop = self._avatar_crop(frame, avatar["x"], avatar["y"], radius)
+            if crop is None:
+                continue
+            sample, valid = self._avatar_sample(self._avatar_lab(crop))
+            for profile_id, reference in references.items():
+                score = self._avatar_score(sample, valid, reference)
+                if score >= AVATAR_MATCH_SCORE:
+                    hits.append((score, profile_id, avatar, crop))
+        hits.sort(key=lambda item: item[0], reverse=True)
+        return hits
 
     # --------------------------------------------------------------- matching
     @staticmethod
@@ -431,7 +780,7 @@ class NteGiftTask(NteDailyStep):
                 return int(match.group(1))
         return None
 
-    def _wait_count_decrease(self, before: int, time_out: float = 4.0) -> int | None:
+    def _wait_count_decrease(self, before: int, time_out: float = SEND_CONFIRM_TIMEOUT) -> int | None:
         deadline = time.time() + time_out
         while time.time() < deadline:
             remaining = self._read_remaining()
@@ -446,7 +795,7 @@ class NteGiftTask(NteDailyStep):
             current = self.next_frame()
         current_name = self._crop_ratio(current, NAME_BOX)
         for profile_id, profile in profiles.items():
-            saved = gifts.load_frame(profile)
+            saved = self._profile_frame(profile)
             if saved is None:
                 continue
             saved = self._resize_frame(saved, current)
@@ -493,7 +842,7 @@ class NteGiftTask(NteDailyStep):
         return self.find("unlimit_gift", box=region, threshold=0.8) is not None
 
     def _find_gift_box(self, profile: dict):
-        saved = gifts.load_frame(profile)
+        saved = self._profile_frame(profile)
         if saved is None:
             return None
         blocked = set(profile.get("blocked_slots", []))
@@ -545,12 +894,13 @@ class NteGiftTask(NteDailyStep):
 
     def _try_current_profile(self, remaining: dict) -> None:
         """Match the character that is already selected when the tab opens."""
-        self._wait_sidebar_stable()
+        frame = self._wait_sidebar_stable()
         profile_id = self._match_current_profile(remaining)
         if not profile_id:
             return
         profile = remaining.pop(profile_id)
         self.log_info(f"匹配角色：{profile['display_name']}")
+        self._learn_selected_avatar(profile_id, profile, frame)
         if not self._give(profile_id, profile):
             self._failed_profiles.append(profile["display_name"])
 
@@ -581,10 +931,14 @@ class NteGiftTask(NteDailyStep):
                 return False
             self.sleep(PANEL_POLL_INTERVAL)
 
-    def _visit_avatar(self, avatar: dict, remaining: dict) -> None:
+    def _visit_avatar(self, avatar: dict, remaining: dict, crop=None) -> None:
         frame = self.frame if self.frame is not None else self.next_frame()
         height, width = frame.shape[:2]
         before = self._name_signature(frame)
+        if crop is None:
+            crop = self._avatar_crop(
+                frame, avatar["x"], avatar["y"], float(avatar.get("radius", 0.0))
+            )
         x = avatar["x"] / width
         y = avatar["y"] / height
         changed = False
@@ -604,6 +958,8 @@ class NteGiftTask(NteDailyStep):
             return
         profile = remaining.pop(profile_id)
         self.log_info(f"匹配角色：{profile['display_name']}")
+        if self._avatar_safe_to_store(avatar, height):
+            self._learn_avatar_reference(profile_id, profile, crop)
         if not self._give(profile_id, profile):
             # Stop the roster traversal instead of continuing to click
             # through unrelated characters after a failed gift.
@@ -648,8 +1004,8 @@ class NteGiftTask(NteDailyStep):
             self.click_ratio((x1 + x2) / 2 / width, (y1 + y2) / 2 / height, after_sleep=0.3)
             self.check_stop()
             records.begin({profile_id: before})
-            self.click_ratio(*SEND_BUTTON, after_sleep=3.0)
-            new_remaining = self._wait_count_decrease(before)
+            self.click_ratio(*SEND_BUTTON, after_sleep=SEND_SETTLE)
+            new_remaining = self._wait_count_decrease(before, SEND_CONFIRM_TIMEOUT)
             if new_remaining is None:
                 self.failure_state = "uncertain"
                 self.log_warning(f"{profile['display_name']}：点击后剩余赠送次数未减少")

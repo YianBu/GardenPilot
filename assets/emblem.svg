@@ -1,21 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
-  <title>GardenPilot</title>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>GardenPilot · Yggdrasil</title>
   <defs>
-    <linearGradient id="forest" x1="0.2" y1="0" x2="0.8" y2="1">
-      <stop stop-color="#28664D"/>
-      <stop offset="1" stop-color="#123D30"/>
+    <linearGradient id="night" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#146366"/>
+      <stop offset=".54" stop-color="#103F4B"/>
+      <stop offset="1" stop-color="#112941"/>
     </linearGradient>
-    <linearGradient id="field" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#79B782"/>
-      <stop offset="1" stop-color="#408862"/>
+    <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFFBDD"/>
+      <stop offset=".55" stop-color="#FFF1BB"/>
+      <stop offset="1" stop-color="#F4BB68"/>
     </linearGradient>
+    <g id="bough">
+      <path fill="#BDF5C8" d="M58 34Q40 34 38 16Q55 16 58 34Z"/>
+      <path fill="#7BE0B9" d="M44 41Q29 44 22 29Q39 26 44 41Z"/>
+      <path fill="#55C8AB" d="M36 53Q22 60 12 47Q27 39 36 53Z"/>
+      <path fill="#8CE5BF" d="M37 63Q31 77 15 71Q22 59 37 63Z"/>
+      <path fill="#FFFBDD" d="M64 73C52 52 36 61 22 38C31 47 40 48 47 50Q43 44 43 34C47 46 55 47 64 56Z"/>
+      <path fill="#FFFBDD" d="M64 55Q62 41 49 29Q60 34 65 41Z"/>
+      <path fill="#FFDA86" d="M17 79Q27 98 50 107Q30 105 17 79Z"/>
+      <path fill="#FFDA86" d="M39 69Q40 75 45 76Q40 77 39 83Q38 77 33 76Q38 75 39 69Z"/>
+    </g>
   </defs>
-  <rect x="3" y="3" width="122" height="122" rx="33" fill="url(#forest)"/>
-  <path fill="#D4EFB5" d="M65 56C65 34 81 21 109 20C109 48 94 63 70 62Q80 49 96 34Q77 43 65 56Z"/>
-  <path fill="#FFFCED" d="M58 101Q61 82 55 72Q49 62 33 50Q49 57 62 70Q74 47 96 34Q63 64 68 101Z"/>
-  <path fill="#FFFCED" d="M50 73C30 70 20 59 19 40C41 39 57 47 60 65Q47 54 33 50Q45 61 50 73Z"/>
-  <path fill="#FFD17D" d="M44 13Q46 24 57 26Q46 28 44 39Q42 28 31 26Q42 24 44 13Z"/>
-  <path fill="#3B7857" d="M3 84Q39 81 80 105L100 124Q96 125 92 125H36C18 125 3 110 3 92Z"/>
-  <path fill="url(#field)" d="M14 116Q60 78 125 78V92C125 110 110 125 92 125H36Q23 125 14 116Z"/>
-  <path fill="#9FC384" d="M14 116Q46 87 102 80Q55 90 21 121Q17 119 14 116Z"/>
+  <rect x="2" y="2" width="124" height="124" rx="32" fill="url(#night)"/>
+  <use xlink:href="#bough"/>
+  <use xlink:href="#bough" transform="translate(128 0) scale(-1 1)"/>
+  <path fill="#FFDF82" d="M64 8C65 17 68 20 73 21C68 22 65 26 64 35C63 26 60 22 55 21C60 20 63 17 64 8Z"/>
+  <path fill="url(#wood)" d="M64 40C72 49 78 49 84 39C82 50 72 55 71 66C69 85 88 81 100 87C92 87 85 87 79 86Q85 94 92 96C80 96 73 92 68 86C69 98 79 102 81 111Q68 104 64 98Q60 104 47 111C49 102 59 98 60 86C55 92 48 96 36 96Q43 94 49 86C43 87 36 87 28 87C40 81 59 85 57 66C56 55 46 50 44 39C50 49 56 49 64 40Z"/>
+  <path fill="#144251" d="M64 51Q71 60 64 74Q57 60 64 51Z"/>
+  <path fill="#FFDA86" d="M64 104L69 111L64 119L59 111Z"/>
 </svg>

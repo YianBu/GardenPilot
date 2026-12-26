@@ -20,7 +20,6 @@ from .settings import (
     FARM_SIMULATION,
     FARM_TACET,
     prepare_configs,
-    should_check_weekly_garden,
 )
 
 
@@ -373,13 +372,8 @@ def run_engine(
     for path in (str(ENGINE_DIR), str(RUNTIME_DIR)):
         if path not in sys.path:
             sys.path.insert(0, path)
+    # 本周乐园已完成时 prepare_configs 不会把它加入引擎附加任务，后续几天直接跳过。
     prepare_configs(settings)
-    if (
-        mode == "daily"
-        and settings.get("check_garden", True)
-        and not should_check_weekly_garden()
-    ):
-        on_log("每日任务：本周乐园已核验，跳过重复检查")
     tail_stop = threading.Event()
     watch_done = threading.Event()
     progress_done = threading.Event()

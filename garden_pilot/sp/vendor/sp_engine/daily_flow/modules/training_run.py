@@ -692,11 +692,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         previous = view
         last = view
         stable_turns = 0
+        stable_center = 0
+        stable_adjacent = 0
         lost_since = None
         anchor = view.reward_marker if movement(view) else None
         anchor_distance = view.reward_distance if anchor else None
         nearest = None
         pending = None      # 上一个移动：(键, 移动前标记, 移动前距离)，待新帧核验
+        prompt_pending = None  # 横移后仅一帧交互提示对应的那次待核验移动
         lateral_shift = False   # 刚横移或对准转向且其后未丢标：容许横坐标跳动
         blocked = {}        # 本次进入内不再重复的键及原因
         stalls = {'a': 0, 'd': 0, 'w': 0, 'turn': 0}
@@ -719,9 +722,61 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                               and pending[0] in ('a', 'd', 'turn')
                               and (anchor_distance is None or fresh.reward_distance is None
                                    or abs(fresh.reward_distance-anchor_distance) <= NEAR_JUMP_M))
+                if (pending is not None and pending[0] in ('a', 'd')
+                        and not lateral_shift and anchor is not None
+                        and anchor_distance is not None and lost_since is not None
+                        and monotonic() - lost_since <= NEAR_LOST
+                        and fresh.page == 'reward_walk'  # 重认仅限该页
+                        and fresh.reward_marker is not None and not fresh.reward_recovered
+                        and abs(fresh.reward_marker[0] - 960) < 65
+                        and ((pending[0] == 'a' and fresh.reward_marker[0] > anchor[0])
+                             or (pending[0] == 'd' and fresh.reward_marker[0] < anchor[0]))
+                        and NEAR_REACQUIRE[0] < abs(fresh.reward_marker[0] - anchor[0]) <= 350
+                        and abs(fresh.reward_marker[1] - anchor[1]) <= 60
+                        and fresh.reward_distance is not None
+                        and 1 <= anchor_distance <= 11 and 1 <= fresh.reward_distance <= 11
+                        and abs(fresh.reward_distance - anchor_distance) <= 1):
+                    if (stable_center > 0 and previous.reward_marker is not None
+                            and close(fresh.reward_marker, previous.reward_marker, 24)):  # 与上一帧相邻才累加
+                        stable_center = stable_center + 1
+                    else:
+                        stable_center = 1
+                    if stable_center >= 3:  # 三帧都符合才重认
+                        anchor = fresh.reward_marker
+                        task.info_set('历练导航', f'{near.stage}：横移后丢失的实标已按物理方向重新锁定')
+                else:
+                    stable_center = 0
+                # 横移后仅一帧交互提示会清除 lateral_shift，随后丢标重现的 reward_adjacent
+                # 仅按原锚点会被 180 像素容差挡住。此处只在该次横移、同一待核验移动且已丢标
+                # 时限内，按预计运动方向跨过中心、位置与距离不矛盾、连续 3 帧稳定才重锁。
+                if (fresh.page == 'reward_adjacent' and pending is not None
+                        and pending is prompt_pending and pending[0] in ('a', 'd')
+                        and not lateral_shift and anchor is not None
+                        and (lost_since is None or monotonic() - lost_since <= NEAR_LOST)
+                        and fresh.reward_marker is not None
+                        and ((pending[0] == 'a' and anchor[0] < 960 < fresh.reward_marker[0])
+                             or (pending[0] == 'd' and fresh.reward_marker[0] < 960 < anchor[0]))
+                        and abs(fresh.reward_marker[0] - 960) <= 295
+                        and NEAR_REACQUIRE[0] < abs(fresh.reward_marker[0] - anchor[0])
+                        and abs(fresh.reward_marker[1] - anchor[1]) <= 60
+                        and not (fresh.reward_distance is not None and anchor_distance is not None
+                                 and abs(fresh.reward_distance - anchor_distance) > NEAR_JUMP_M)):
+                    if (stable_adjacent > 0 and previous.reward_marker is not None
+                            and close(fresh.reward_marker, previous.reward_marker, 24)):
+                        stable_adjacent = stable_adjacent + 1
+                    else:
+                        stable_adjacent = 1
+                    if stable_adjacent >= 3:
+                        anchor = fresh.reward_marker
+                        task.info_set('历练导航', f'{near.stage}：横移后单帧提示并丢标，'
+                                                  '同轮近点复核标记已按跨中心方向重新锁定')
+                else:
+                    stable_adjacent = 0
                 if fresh.page == 'reward_prompt':
                     if previous.page == 'reward_prompt':
                         return fresh  # 交给已有交互流程，发送 F 前还会再核对一帧
+                    if pending is not None and pending[0] in ('a', 'd'):
+                        prompt_pending = pending
                     # 单帧提示只中断移动，不按 F，也不据此继续走。
                     task.info_set('历练导航', f'{near.stage}：交互提示仅一帧，暂停移动复核')
                     lost_since = None

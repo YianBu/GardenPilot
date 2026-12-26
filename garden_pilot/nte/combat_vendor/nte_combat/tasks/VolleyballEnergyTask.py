@@ -49,6 +49,15 @@ SELECTED_RING_OUTER = 0.0681
 # real selection and caused the task to wait for a manual pick.
 SELECTED_RING_RATIO = 0.02
 
+# Right-side two-line interaction prompt at the rookie court (开始比赛 /
+# 排球之星).  Narrow crop so other UI text cannot satisfy the fallback.
+COURT_PROMPT_BOX = (0.578, 0.472, 0.755, 0.633)
+COURT_PROMPT_START_TEXTS = ("开始比赛", "開始比賽")
+COURT_PROMPT_ROOKIE_TEXTS = ("排球之星",)
+COURT_OCR_INTERVAL = 2.0
+TELEPORT_WAIT_TIMEOUT = 20.0
+ROOKIE_PROGRESS_SCENES = ("difficulty", "stage", "players")
+
 
 def stamina_target(stamina: int, per_win: int = ENERGY_PER_WIN) -> int:
     """Return how many wins are needed to consume *stamina*."""
@@ -119,6 +128,7 @@ class VolleyballEnergyTask(VolleyballTask):
         self._action_until = 0.0
         self._pending_finish = False
         self._pending_completed = False
+        self._court_ocr_miss_at = 0.0
         self.probe_only = False
         self.can_start = lambda: True
         self.energy_progress = None
@@ -263,19 +273,38 @@ class VolleyballEnergyTask(VolleyballTask):
             is not None
         )
 
-    def _in_rookie_map(self) -> bool:
-        return (
-            self.find_one(
-                Labels.volleyball_teleport,
-                threshold=0.78,
-                horizontal_variance=0.01,
-                vertical_variance=0.01,
-            )
-            is not None
+    def _rookie_map_box(self):
+        return self.find_one(
+            Labels.volleyball_teleport,
+            threshold=0.78,
+            horizontal_variance=0.01,
+            vertical_variance=0.01,
         )
 
+    def _in_rookie_map(self) -> bool:
+        return self._rookie_map_box() is not None
+
+    def _rookie_court_ocr(self) -> bool:
+        """Narrow two-line OCR fallback for the rookie court prompt.
+
+        Only misses are throttled; a hit is re-read on the next frame so it
+        cannot be reused after the scene changes.
+        """
+        now = time.time()
+        if now - self._court_ocr_miss_at < COURT_OCR_INTERVAL:
+            return False
+        if self._weekly_court_visual():
+            return False
+        text = self._ocr_text(COURT_PROMPT_BOX)
+        hit = any(line in text for line in COURT_PROMPT_START_TEXTS) and any(
+            line in text for line in COURT_PROMPT_ROOKIE_TEXTS
+        )
+        if not hit:
+            self._court_ocr_miss_at = now
+        return hit
+
     def _at_court(self) -> bool:
-        return (
+        if (
             self.find_one(
                 Labels.volleyball_start_prompt,
                 threshold=0.70,
@@ -283,7 +312,9 @@ class VolleyballEnergyTask(VolleyballTask):
                 vertical_variance=0.02,
             )
             is not None
-        )
+        ):
+            return True
+        return self._rookie_court_ocr()
 
     def _at_weekly_court(self) -> bool:
         """The weekly stadium shares the start prompt but uses yellow lines."""
@@ -291,6 +322,38 @@ class VolleyballEnergyTask(VolleyballTask):
 
     def _at_rookie_court(self) -> bool:
         return self._at_court() and not self._weekly_court_visual()
+
+    def _rookie_progress_scene(self) -> str | None:
+        """Cheap template check for a rookie page the teleport may land on."""
+        if self.find_one(
+            Labels.volleyball_energy_players,
+            threshold=0.85,
+            horizontal_variance=0.005,
+            vertical_variance=0.005,
+        ) is not None:
+            return None if self._in_weekly_players() else "players"
+        if self.find_one(
+            Labels.volleyball_energy_difficulty,
+            threshold=0.88,
+            horizontal_variance=0.005,
+            vertical_variance=0.005,
+        ) is not None:
+            return "difficulty"
+        if self.find_one(
+            Labels.volleyball_energy_stage,
+            threshold=0.88,
+            horizontal_variance=0.005,
+            vertical_variance=0.005,
+        ) is not None:
+            if self._in_players():
+                return None if self._in_weekly_players() else "players"
+            return "stage"
+        return None
+
+    def _teleport_wait_done(self) -> bool:
+        if self._at_rookie_court():
+            return True
+        return self._rookie_progress_scene() is not None
 
     def _in_match(self) -> bool:
         return self.find_exit() is not None
@@ -337,8 +400,6 @@ class VolleyballEnergyTask(VolleyballTask):
         if self._at_court():
             return "weekly" if self._weekly_court_visual() else "court"
         if self.is_in_team():
-            if self.wait_until(self._at_rookie_court, time_out=0.6):
-                return "court"
             return "world"
         # OCR fallbacks only when no template state matched (for example a
         # slightly different UI scale or the weekly 小组赛 roster).
@@ -399,16 +460,28 @@ class VolleyballEnergyTask(VolleyballTask):
                     return False
             else:
                 self.send_key("esc", after_sleep=1.2)
-        return self._in_players() or self._in_match()
+        return self._in_match() or (
+            self._in_players() and not self._in_weekly_players()
+        )
 
     def _ensure_court(self) -> bool:
         for _ in range(5):
+            if self.exit_is_set():
+                return False
             if self._at_rookie_court():
                 return True
             scene = self._scene()
+            if scene in ROOKIE_PROGRESS_SCENES and not (
+                scene == "players" and self._in_weekly_players()
+            ):
+                self.log_info(
+                    "排球清活力：已在新秀赛事页面，跳过球场检查并交由推进流程继续"
+                )
+                return True
             if scene == "map":
                 if self._click_teleport():
-                    continue
+                    return True
+                continue
             elif scene == "lobby":
                 if self._click_rookie():
                     continue
@@ -453,15 +526,21 @@ class VolleyballEnergyTask(VolleyballTask):
 
     def _click_teleport(self) -> bool:
         for _ in range(5):
-            box = self.find_one(Labels.volleyball_teleport, threshold=0.78)
-            if box is not None:
-                self.operate_click(box, after_sleep=2.0, down_time=self.CLICK_DOWN_TIME)
-            else:
-                self.operate_click(
-                    0.849, 0.898, after_sleep=2.0, down_time=self.CLICK_DOWN_TIME
-                )
-            if self.wait_until(self._at_rookie_court, time_out=20.0):
-                self.sleep(1.0)
+            if self.exit_is_set():
+                return False
+            box = self._rookie_map_box()
+            if box is None:
+                self.log_warning("排球清活力：未确认新秀赛事地图，取消点击传送")
+                return False
+            self._court_ocr_miss_at = 0.0
+            self.operate_click(box, after_sleep=2.0, down_time=self.CLICK_DOWN_TIME)
+            if self.wait_until(self._teleport_wait_done, time_out=TELEPORT_WAIT_TIMEOUT):
+                if self._at_rookie_court():
+                    self.sleep(1.0)
+                else:
+                    self.log_info(
+                        "排球清活力：传送后已进入新秀赛事页面，交由推进流程继续"
+                    )
                 return True
         return False
 

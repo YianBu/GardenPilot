@@ -168,7 +168,11 @@ class WwModule(BaseGameModule):
                 save_daily_settings(settings)
             except Exception:  # noqa: BLE001 - saving settings must not block runs
                 pass
-        launching = find_game_window(self.profile) is None
+        from .. import child_session
+
+        location = getattr(window, "_run_location", None)
+        remote = location.remote if location else child_session.enabled_for(self.key)
+        launching = not remote and find_game_window(self.profile) is None
         return WwEngineExecutor(
             window,
             mode,

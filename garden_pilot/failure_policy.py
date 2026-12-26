@@ -84,6 +84,15 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         True,
     ),
     (
+        "manual",
+        "手动接管",
+        r"检测到手动按键|手动按键或鼠标|用户接管|用户手动",
+        "检测到手动按键或鼠标后已安全停止，未继续输入；若非本人操作，请检查键盘鼠标是否被占用后重跑本项",
+        True,
+        False,
+        True,
+    ),
+    (
         "network",
         "网络/服务器",
         r"断线|重连|网络|连接.*(失败|超时|断开)|服务器|connection|ConnectionError",
@@ -115,7 +124,7 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         "code",
         "程序异常",
         r"KeyError|AttributeError|TypeError|ValueError|IndexError|NameError|ImportError|Traceback"
-        r"|unexpected keyword|object has no attribute|NoneType",
+        r"|name '[^']*' is not defined|cannot import name|unexpected keyword|object has no attribute|NoneType",
         "把报告证据包交给修复 agent，修正后跑自检、离线回放，再只复验失败的单步",
         False,
         True,

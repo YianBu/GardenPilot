@@ -105,6 +105,43 @@ def collect_diagnostics() -> list[CheckResult]:
             "已以管理员身份运行" if _is_admin() else "未以管理员身份运行，游戏提权时截图/输入可能失效",
         )
     )
+    try:
+        from .child_session import config as child_config, win_api as child_win
+
+        child_settings = child_config.load_settings()
+        child_games = [key for key, on in child_settings["games"].items() if on]
+        if not child_games:
+            checks.append(CheckResult("Windows 子会话", "ok", "未选择子会话游戏（使用桌面运行）"))
+        elif not child_win.is_enabled():
+            checks.append(
+                CheckResult(
+                    "Windows 子会话",
+                    "warn",
+                    "已选择子会话游戏，但 Windows 子会话未启用（在「设置 → 子会话」以管理员身份启用一次）",
+                )
+            )
+        elif not _is_admin():
+            checks.append(
+                CheckResult(
+                    "Windows 子会话",
+                    "warn",
+                    "已选择子会话游戏，但当前未以管理员身份运行（启动子会话运行器需要管理员权限或确认一次 UAC）",
+                )
+            )
+        else:
+            names = "、".join(
+                get_game(key).name if key in {g.key for g in GAMES} else key for key in child_games
+            )
+            session = child_win.child_session_id()
+            checks.append(
+                CheckResult(
+                    "Windows 子会话",
+                    "ok",
+                    f"已启用 · {names}" + (f" · 当前子会话 #{session}" if session else " · 按需连接"),
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - diagnostics should continue
+        checks.append(CheckResult("Windows 子会话", "warn", f"检查失败：{exc}"))
     checks.append(
         CheckResult(
             "程序目录",

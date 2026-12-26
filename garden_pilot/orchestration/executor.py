@@ -161,6 +161,12 @@ class Worker(QObject):
 
     @Slot()
     def run(self) -> None:
+        from ..child_session import use_location
+
+        with use_location(getattr(self, "location", None)):
+            self._run_tasks()
+
+    def _run_tasks(self) -> None:
         captures = []
         window_watches: list[threading.Event] = []
         self.failures.clear()
@@ -215,7 +221,18 @@ class Worker(QObject):
                     ).start()
                     window = find_game_window(game) or window
                 templates = load_templates(game)
-                capture, backend = create_capture(window, screen=game.screen)
+                prefer_wgc = True
+                checker = getattr(module, "prefer_wgc_capture", None)
+                if callable(checker):
+                    try:
+                        from ..child_session import in_runner
+
+                        prefer_wgc = bool(checker(in_child_session=in_runner()))
+                    except Exception:  # noqa: BLE001 - 钩子异常时保持默认 WGC
+                        prefer_wgc = True
+                capture, backend = create_capture(
+                    window, screen=game.screen, prefer_wgc=prefer_wgc
+                )
                 captures.append(capture)
                 self.log.emit(f"{game.name}：截图方式 {backend}")
                 warning = module.capture_backend_warning(backend)

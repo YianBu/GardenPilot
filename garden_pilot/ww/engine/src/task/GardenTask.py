@@ -1,12 +1,10 @@
-import re
-
-
 from gpcore import Logger, run_task
 from config import config
 from garden_pilot.ww.garden_logic import (
     GARDEN_BACK_PAGE_CLICKS,
     GARDEN_BLESSING_CLICKS,
     GARDEN_ENTER_CLICK,
+    GARDEN_MILESTONE_REGION,
     GARDEN_PROGRESS_REGION,
     GARDEN_SETTLEMENT_REGION,
     GARDEN_WEEKLY_PAGE_CLICKS,
@@ -15,7 +13,8 @@ from garden_pilot.ww.garden_logic import (
     SKIPPED_FEATURES,
     choose_best_garden_match,
     is_garden_settlement_done,
-    garden_progress,
+    garden_progress_needs_milestone,
+    garden_weekly_progress,
     POINTS_TOTAL,
 )
 from src.Labels import Labels
@@ -107,16 +106,27 @@ class GardenTask(WWOneTimeTask, BaseWWTask):
         self.click(*GARDEN_WEEKLY_PAGE_CLICKS[2], after_sleep=2)
 
     def is_weekly_garden_completed(self):
+        # 需要连续两帧独立截图得出同一读数；同帧内按需读取左下进度与右下里程碑。
+        previous = None
+        frame = self.frame
         for attempt in range(3):
             if attempt:
                 self.sleep(0.5)
-                self.next_frame()
-            texts = self.ocr(*GARDEN_PROGRESS_REGION)
+                frame = self.next_frame()
+            if frame is None:
+                previous = None
+                continue
+            texts = self.ocr(*GARDEN_PROGRESS_REGION, frame=frame)
             self.log_info(self.tr('Garden current: {current}').format(current=texts))
-            progress = garden_progress(texts)
-            if progress is not None:
+            if garden_progress_needs_milestone(texts):
+                milestone = self.ocr(*GARDEN_MILESTONE_REGION, frame=frame)
+                progress = garden_weekly_progress(texts, milestone)
+            else:
+                progress = garden_weekly_progress(texts)
+            if progress is not None and progress == previous:
                 self.last_points = progress
                 return progress == POINTS_TOTAL
+            previous = progress
         raise RuntimeError("乐园周积分读数待核验，已停止开局")
 
     def is_garden_done(self, texts):

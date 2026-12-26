@@ -272,16 +272,16 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         self._current_step: str | None = None
         self._live_detail: str | None = None
         self._tone = ""
-        self._step_widgets: dict[str, tuple[QFrame, StepRow]] = {}
+        self._step_widgets: dict[str, StepRow] = {}
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setContentsMargins(0, 4, 0, 0)
         outer.setSpacing(12)
 
         action_bar = QFrame()
         action_bar.setObjectName("daActionBar")
         action_layout = QHBoxLayout(action_bar)
-        action_layout.setContentsMargins(12, 10, 16, 10)
+        action_layout.setContentsMargins(0, 0, 0, 6)
         action_layout.setSpacing(8)
         self.start_button = QPushButton("运行任务")
         self.start_button.setObjectName("start")
@@ -298,7 +298,6 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         shortcut_hint = QLabel("每日任务 · 蓝色星原")
         shortcut_hint.setObjectName("daMuted")
         action_layout.addWidget(shortcut_hint)
-        outer.addWidget(action_bar, 0)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -335,18 +334,14 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         flow_titles.addWidget(flow_hint)
         flow_head.addLayout(flow_titles, 1)
         self.flow_count = QLabel("")
-        self.flow_count.setObjectName("daCaption")
+        self.flow_count.setObjectName("flowCount")
         flow_head.addWidget(self.flow_count, 0, Qt.AlignmentFlag.AlignTop)
         flow_layout.addLayout(flow_head)
-        flow_layout.addSpacing(8)
+        flow_layout.addSpacing(12)
         for key in DAILY_RUN_ORDER:
-            sep = QFrame()
-            sep.setObjectName("daSep")
-            sep.setFixedHeight(1)
             row = StepRow()
-            flow_layout.addWidget(sep)
             flow_layout.addWidget(row)
-            self._step_widgets[key] = (sep, row)
+            self._step_widgets[key] = row
         flow_layout.addStretch(1)
         left_col.addWidget(flow_card, 1)
 
@@ -393,7 +388,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         editor_layout.addStretch(1)
         self.editor.setVisible(False)
         config_layout.addWidget(self.editor)
-        left_col.addWidget(config_card, 0)
+        left_col.insertWidget(0, config_card, 0)
 
         log_card = QFrame()
         log_card.setObjectName("daCard")
@@ -406,8 +401,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         status_row.addWidget(self.status_dot)
         self.status_label = QLabel("空闲")
         self.status_label.setObjectName("status")
-        status_row.addWidget(self.status_label)
-        status_row.addStretch(1)
+        status_row.addWidget(self.status_label, 1)
         self.elapsed_label = QLabel("")
         self.elapsed_label.setObjectName("daElapsed")
         self.elapsed_label.setVisible(False)
@@ -418,10 +412,12 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         log_layout.addWidget(log_title)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
+        self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(4000)
         log_layout.addWidget(self.log_view, 1)
         body.addWidget(log_card, 2)
+        self._setup_run_panel(log_layout, action_bar)
         outer.addLayout(body, 1)
 
         self.ocr_check = QCheckBox()
@@ -436,7 +432,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._refresh_elapsed)
         self._apply_tone("idle")
-        self._reset_flow_to_config()
+        self._refresh_config_summary()
 
     # ------------------------------------------------------------ 配置面板
     def _toggle_editor(self) -> None:
@@ -479,15 +475,8 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
 
     def _render_flow(self) -> None:
         keys = self._run_step_keys
-        for key, (sep, row) in self._step_widgets.items():
-            visible = key in keys
-            sep.setVisible(visible)
-            row.setVisible(visible)
-        done = 0
         for key in keys:
             state = self._step_states.get(key, "pending")
-            if state == "done":
-                done += 1
             detail = ""
             if state == "running":
                 detail = (
@@ -497,14 +486,10 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
                 )
             elif state in ("failed", "stopped"):
                 detail = _STEP_DETAILS.get(key, "")
-            self._step_widgets[key][1].update_step(
+            self._step_widgets[key].update_step(
                 DAILY_TASK_LABELS.get(key, key), state, detail
             )
-        total = len(keys)
-        if self._flow_started:
-            self.flow_count.setText(f"{done} / {total} 完成")
-        else:
-            self.flow_count.setText(f"共 {total} 步")
+        self._refresh_timeline()
 
     daily_entry_key = "ap_daily"
     result_keys = {"ap_daily": "ap_commission_daily"}
@@ -526,6 +511,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
     def set_status(self, message: str) -> None:
         text = str(message or "")
         self.status_label.setText(text)
+        self.status_label.setToolTip(text)
         tone = status_tone(text)
         self._apply_tone(tone)
         if not self._running:

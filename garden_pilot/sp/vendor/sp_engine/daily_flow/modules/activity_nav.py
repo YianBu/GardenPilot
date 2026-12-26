@@ -106,19 +106,21 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             return problem
         journal.assert_clear()
         guard()
+        # 咖啡工坊导航也不因手动按键中止活动输入；其它活动保持检测。
+        manual_check = mode != 'coffee'
         if key == 'menu' and target == 'esc':
             native.send_reward_esc(guard)
         elif key in ('approach', 'near') and target == 'w':
             if moved >= (12 if mode == 'vine' else 8):
                 return '未找到活动交互提示，已停止前进'
-            native.activity_keys(('w',), .12, lambda: guard(holding=True))
+            native.activity_keys(('w',), .12, lambda: guard(holding=True), manual_check=manual_check)
             moved += 1
         elif key == 'align' and align and target[0] in ('a', 'd'):
             # 驱动只接受 0.12 秒单键 A/D。
-            native.activity_keys((target[0],), .12, lambda: guard(holding=True))
+            native.activity_keys((target[0],), .12, lambda: guard(holding=True), manual_check=manual_check)
             align.moved(target, monotonic())
         elif key in ('interact', 'talk', 'join') and target == 'f':
-            native.activity_keys(('f',), .06, lambda: guard(holding=True))
+            native.activity_keys(('f',), .06, lambda: guard(holding=True), manual_check=manual_check)
         else:
             l, t, r, b = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
             if not (l <= target[0] < r and t <= target[1] < b):

@@ -43,6 +43,7 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
 class DnaModule(BaseGameModule):
     key = "dna"
     profile = DNA
+    schedule_last = True
     plan_lane = "cloud"
     # The cloud client lives in a Playwright-controlled Edge window, so the
     # generic window lookup must not expect a game process.
@@ -81,7 +82,7 @@ class DnaModule(BaseGameModule):
         """运行成功后的「完成后退出」：关闭云游戏客户端进程。"""
         from ..session import close_game_session
 
-        return close_game_session(self.key, on_log)
+        return close_game_session(self.key, on_log, after_run=True)
 
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
