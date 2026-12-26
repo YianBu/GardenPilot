@@ -1,20 +1,52 @@
-"""运行编排 · 并行轨道与并行计划的运行状态容器。"""
+"""运行编排 · 跨游戏退出确认与历史并行计划状态。"""
 
 from __future__ import annotations
 
 import time
 from datetime import datetime
+from enum import Enum, auto
+from typing import Callable
+
+
+class ReleaseDecision(Enum):
+    RELEASED = auto()
+    RETRY = auto()
+    TIMEOUT = auto()
 
 
 class GameReleaseWait:
-    """切换游戏时，所有关闭尝试共用同一个截止时间。"""
+    """同一次切换共用截止时间，每次关闭只接收自己的首次结果。"""
 
     def __init__(self, game_name: str) -> None:
         self.deadline = time.monotonic() + 120
         self.error = f"等待 2 分钟后仍无法确认{game_name}已退出，已停止本行后续任务。"
+        self._attempt: object | None = None
+        self._finished = False
 
-    def expired(self) -> bool:
-        return time.monotonic() >= self.deadline
+    def begin(self, decide: Callable[[ReleaseDecision], None]) -> Callable[[bool], None] | None:
+        """返回本次关闭的回调。重试到期时直接报告超时，不再派发关闭。"""
+        if self._finished or self._attempt is not None:
+            return None
+        if time.monotonic() >= self.deadline:
+            self._finished = True
+            decide(ReleaseDecision.TIMEOUT)
+            return None
+        attempt = self._attempt = object()
+
+        def complete(closed: bool) -> None:
+            if self._attempt is not attempt:
+                return
+            self._attempt = None
+            if closed:
+                decision = ReleaseDecision.RELEASED
+            elif time.monotonic() >= self.deadline:
+                decision = ReleaseDecision.TIMEOUT
+            else:
+                decision = ReleaseDecision.RETRY
+            self._finished = decision != ReleaseDecision.RETRY
+            decide(decision)
+
+        return complete
 
 
 class AutoLaneState:

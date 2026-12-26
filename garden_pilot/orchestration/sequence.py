@@ -25,7 +25,7 @@ from ..tasks import (
 )
 from .plan import ENGINE_STEP, build_plan_groups, current_actions, pending_group, plan_target_game
 from .serial import Advance, Phase, RunLease, SerialRun
-from .state import GameReleaseWait
+from .state import GameReleaseWait, ReleaseDecision
 from .summary import aggregate_auto_summary
 
 
@@ -245,23 +245,20 @@ class AutoSequence:
         if self._release_wait is None:
             self._release_wait = GameReleaseWait(game_name)
         wait = self._release_wait
-        self.win.append_log(f"自动模式：关闭{game_name}后再继续下一个模块…")
-        self.win._append_schedule_log(f"等待{game_name}完全退出…")
-        self.win._auto_release_pending = True
 
         def log(message: str) -> None:
             self.win.append_log(message)
             self.win._append_schedule_log(message)
 
-        def done(closed: bool) -> None:
+        def decide(decision: ReleaseDecision) -> None:
             if not self.win._auto_sequence_active or self._release_wait is not wait:
                 return
             self.win._auto_release_pending = False
-            if closed:
+            if decision == ReleaseDecision.RELEASED:
                 self._release_wait = None
                 self.win._active_auto_game = ""
                 self.win._append_schedule_log(f"{game_name}已完全退出，继续下一个模块。")
-            elif wait.expired():
+            elif decision == ReleaseDecision.TIMEOUT:
                 self.win._auto_run_failed = True
                 self.win._auto_error = wait.error
                 self.win._active_auto_label = f"关闭{game_name}"
@@ -271,11 +268,17 @@ class AutoSequence:
             else:
                 log(f"自动模式：尚未确认{game_name}已退出，3 秒后重试。")
             if on_result is not None:
-                on_result(bool(closed))
+                on_result(decision == ReleaseDecision.RELEASED)
 
         def fail(message: str) -> None:
             log(f"关闭{game_name}失败：{message}")
 
+        done = wait.begin(decide)
+        if done is None:
+            return False
+        self.win._auto_release_pending = True
+        self.win.append_log(f"自动模式：关闭{game_name}后再继续下一个模块…")
+        self.win._append_schedule_log(f"等待{game_name}完全退出…")
         location = getattr(self.win, "_run_location", None)
 
         def close(log_cb):

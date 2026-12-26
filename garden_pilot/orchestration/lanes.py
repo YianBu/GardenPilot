@@ -28,7 +28,7 @@ from ..tasks import get_spec, report_task_label, schedule_plan_name, task_names
 from ..ui_common import TaskBoard
 from ..window import ensure_game_window_size, find_game_window
 from .plan import ENGINE_STEP, WORKER_STEP, build_plan_groups, continues_same_game, current_actions, has_following_client, pending_group, plan_target_game, report_keys
-from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun
+from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision
 from .steps import LAUNCHER_KIND, StepExecutor, WorkerStepExecutor
 from .summary import aggregate_parallel_summary
 
@@ -761,29 +761,24 @@ class ParallelLanes:
         if lane.release_wait is None:
             lane.release_wait = GameReleaseWait(game_name)
         wait = lane.release_wait
-        self.win._lane_release_pending.add(lane.lane_id)
-        self.win.append_log(
-            f"自动模式（{lane.label}）：关闭{game_name}后再继续下一个模块…"
-        )
-        self.win._append_schedule_log(f"{lane.label}：等待{game_name}完全退出…")
 
         def log(message: str) -> None:
             self.win.append_log(message)
             self.win._append_schedule_log(message)
 
-        def done(closed: bool) -> None:
-            self.win._lane_release_pending.discard(lane.lane_id)
-            if self.win._parallel_run is not run:
+        def decide(decision: ReleaseDecision) -> None:
+            if self.win._parallel_run is not run or lane.release_wait is not wait:
                 return
+            self.win._lane_release_pending.discard(lane.lane_id)
             if run is None or run.aborted or run.finished or lane.done:
                 return
-            if closed:
+            if decision == ReleaseDecision.RELEASED:
                 lane.release_wait = None
                 lane.active_game = ""
                 self.win._append_schedule_log(
                     f"{lane.label}：{game_name}已完全退出，继续下一个模块。"
                 )
-            elif wait.expired():
+            elif decision == ReleaseDecision.TIMEOUT:
                 lane.failed = True
                 lane.error = wait.error
                 log(f"{lane.label}：{wait.error}")
@@ -792,11 +787,19 @@ class ParallelLanes:
             else:
                 log(f"{lane.label}：尚未确认{game_name}已退出，3 秒后重试。")
             if on_result is not None:
-                on_result(bool(closed))
+                on_result(decision == ReleaseDecision.RELEASED)
 
         def fail(message: str) -> None:
             log(f"关闭{game_name}失败：{message}")
 
+        done = wait.begin(decide)
+        if done is None:
+            return False
+        self.win._lane_release_pending.add(lane.lane_id)
+        self.win.append_log(
+            f"自动模式（{lane.label}）：关闭{game_name}后再继续下一个模块…"
+        )
+        self.win._append_schedule_log(f"{lane.label}：等待{game_name}完全退出…")
         self.win._close_session_async(
             lambda log_cb: bool(module.close_session(log_cb)),
             log,
@@ -983,6 +986,7 @@ class ParallelLanes:
         notification = aggregate_parallel_summary(run, "failed" if timed_out else "stopped")
         if timed_out and isinstance(notification, dict):
             notification["error"] = self.win._auto_error
+        self.win._lane_release_pending.clear()
         self.win._parallel_run = None
         self.win._parallel_statuses = {}
         self.win._auto_sequence_active = False

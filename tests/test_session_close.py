@@ -15,7 +15,7 @@ from garden_pilot.modules.dna import DnaModule
 from garden_pilot.nte.launcher import close_nte_session
 from garden_pilot.orchestration.lanes import ParallelLanes
 from garden_pilot.orchestration.sequence import AutoSequence
-from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
+from garden_pilot.orchestration.state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision
 
 
 def process(pid, parent=1, name="helper.exe", exe=""):
@@ -125,6 +125,21 @@ class SessionCloseTests(unittest.TestCase):
         self.assertIn("枚举失败", self.log.call_args.args[0])
 
 
+class ReleaseWaitTests(unittest.TestCase):
+    def test_in_flight_close_can_confirm_exit_after_deadline_only_once(self):
+        decisions = []
+        with patch("garden_pilot.orchestration.state.time") as clock:
+            clock.monotonic.return_value = 10
+            wait = GameReleaseWait("测试")
+            done = wait.begin(decisions.append)
+            self.assertIsNone(wait.begin(decisions.append))
+            clock.monotonic.return_value = 131
+            done(True)
+            done(False)
+            self.assertIsNone(wait.begin(decisions.append))
+        self.assertEqual(decisions, [ReleaseDecision.RELEASED])
+
+
 class GameSwitchTests(unittest.TestCase):
     def setUp(self):
         self.win = Mock(
@@ -157,15 +172,67 @@ class GameSwitchTests(unittest.TestCase):
 
     def test_single_lane_retry_does_not_reset_timeout(self):
         resume = Mock()
-        for now in (10, 129, 130):
+        for now in (10, 129):
             self.clock.monotonic.return_value = now
             self.seq.release_game_for_next("sp", resume)
             self.start.call_args.kwargs["on_result"](False)
+        self.clock.monotonic.return_value = 130
+        self.assertFalse(self.seq.release_game_for_next("sp", resume))
+        self.assertEqual(self.start.call_count, 2)
+        self.assertFalse(self.win._auto_release_pending)
         self.assertEqual(resume.call_count, 2)
         self.win._finish_auto_sequence.assert_called_once()
         self.assertIs(self.win._auto_run_failed, True)
         self.assertIn("鸣潮", self.win._auto_error)
         self.win._launch_auto_plan.assert_not_called()
+
+    def test_both_paths_ignore_previous_attempt_during_retry(self):
+        client = AutoLaneState("client", "客户端", [], [])
+        client.active_game = "wuthering"
+        self.win._parallel_run = ParallelAutoRun("测试", "", [], [client])
+        lanes = ParallelLanes(self.win)
+        self.win._close_session_async = Mock()
+        for name, release, pending in (
+            ("serial", self.seq.release_game_for_next, lambda: self.win._auto_release_pending),
+            ("legacy", lambda game, cb: lanes.release_lane_game(client, game, cb),
+             lambda: "client" in self.win._lane_release_pending),
+        ):
+            with self.subTest(path=name):
+                results = []
+                self.assertFalse(release("sp", results.append))
+                first = self.win._close_session_async.call_args.args[2]
+                first(False)
+                self.assertFalse(pending())
+                self.assertFalse(release("sp", results.append))
+                second = self.win._close_session_async.call_args.args[2]
+                first(True)
+                self.assertTrue(pending())
+                self.assertEqual(results, [False])
+                second(True)
+                second(False)
+                self.assertFalse(pending())
+                self.assertEqual(results, [False, True])
+
+    def test_old_lane_close_cannot_clear_new_run_wait(self):
+        lanes = ParallelLanes(self.win)
+        resume = Mock()
+        self.win._plan_limits = None
+        for name in ("old", "new"):
+            lane = AutoLaneState("client", "客户端", [], [])
+            lane.active_game = "wuthering"
+            self.win._parallel_run = ParallelAutoRun(name, "", [], [lane])
+            lanes.release_lane_game(lane, "sp", resume)
+            if name == "old":
+                self.win._parallel_run.aborted = True
+                lanes.finalize_abort()
+                self.assertFalse(self.win._lane_release_pending)
+        old, new = self.start.call_args_list
+        old.kwargs["on_result"](True)
+        self.assertEqual(self.win._lane_release_pending, {"client"})
+        resume.assert_not_called()
+        new.kwargs["on_result"](True)
+        self.assertFalse(self.win._lane_release_pending)
+        resume.assert_called_once_with(True)
 
     def test_parallel_timeout_only_finishes_affected_lane(self):
         client = AutoLaneState("client", "客户端", [], [])
