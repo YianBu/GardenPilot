@@ -1,5 +1,8 @@
 ## Config.py
-from gpcore.util.file import get_relative_path, read_json_file, write_json_file
+from pathlib import Path
+
+from garden_pilot.settings_io import read_object, save_object
+from gpcore.util.file import get_relative_path
 from gpcore.util.logger import Logger
 
 logger = Logger.get_logger("Config")
@@ -38,7 +41,7 @@ class Config(dict):
         self.config_file = get_relative_path(folder, f"{name}.json")
 
         # Read the config file, if it exists, otherwise use default
-        config = read_json_file(self.config_file)
+        config = read_object(Path(self.config_file))
         if config is None:
             self.reset_to_default()
         else:
@@ -52,10 +55,8 @@ class Config(dict):
         """
         Save the current configuration to the file.
         """
-        try:
-            write_json_file(self.config_file, self)
-        except Exception as e:
-            logger.error(f'save_file error: {e}')
+        # 配置写入失败必须传回任务准备阶段，避免继续使用未经确认的参数。
+        save_object(Path(self.config_file), self, indent=4)
 
     def get_default(self, key):
         return self.default.get(key)

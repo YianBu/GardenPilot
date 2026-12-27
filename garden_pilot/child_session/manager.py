@@ -323,6 +323,7 @@ class ChildSessionManager(QObject):
                 "session": reply.get("session"),
                 "elevated": bool(reply.get("elevated")),
                 "version": reply.get("version"),
+                "build": reply.get("build"),
             }
             return True
         self._runner_info = {}

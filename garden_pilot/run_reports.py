@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from .capture import create_capture
+from .child_session.protocol import AGENT_VERSION, BUILD_ID
 from .games import get_game
 from .modules.registry import REGISTRY
 from .paths import LOG_DIR
@@ -131,8 +132,8 @@ def save_history(entries: list[dict]) -> None:
     _store().save(entries)
 
 
-def check_history(*, repair=False):
-    return _store().check(repair=repair)
+def check_history(*, repair=False, details=False):
+    return _store().check(repair=repair, details=details)
 
 
 def prune_reports(days: int = REPORT_DAYS) -> list[dict]:
@@ -417,20 +418,21 @@ def build_daily_report(day: str | None = None, reset_hour: int = 5) -> Path:
             total_issues += len(entry.get("issues") or [])
         except TypeError:
             pass
-        ended = str(entry.get("ended_at") or "")
-        finished_at = str(entry.get("final_at") or "") or (
-            ended[11:19] if len(ended) >= 19 else ended
-        )
         label = entry_display_label(entry)
         image = _entry_final_image(entry)
         image_html = ""
         if image is not None:
             src = _relative_href(report_path, image)
+            declared = Path(str(entry.get("report_path") or "")).parent / str(entry.get("final_frame") or "")
+            exact = image == declared and bool(entry.get("final_source"))
+            caption = "结束时画面" if exact and entry.get("final_fresh") is True else "最后可用画面"
+            if exact and entry.get("final_at"):
+                caption += " · " + str(entry["final_at"])
             image_html = (
                 '<figure class="shot">'
                 f'<img loading="lazy" src="{html.escape(src)}" '
-                f'alt="{html.escape(title_text)}领取完成截图">'
-                f'<figcaption>最后领取完成 · {html.escape(finished_at)}</figcaption>'
+                f'alt="{html.escape(title_text)}运行截图">'
+                f'<figcaption>{html.escape(caption)}</figcaption>'
                 "</figure>"
             )
         else:
@@ -492,7 +494,7 @@ font-variant-numeric:tabular-nums}}
 <div><dt>累计用时</dt><dd>{html.escape(format_seconds(total_seconds))}</dd></div>
 <div><dt>记录问题</dt><dd>{total_issues} 个</dd></div>
 </dl></header>
-<section><h2>各游戏最后领取完成</h2>
+<section><h2>各游戏每日运行画面</h2>
 <p class="muted">每个游戏展示当天最后一次成功完成的每日任务，以及任务结束后的画面。</p>
 <div class="games">{''.join(cards)}</div></section>
 </main></body></html>
@@ -701,7 +703,7 @@ class RunReportRecorder:
         ) & daily_task_keys():
             self._capture_final()
         if latest is not None and not self._frames:
-            self._save_frame(latest, time.time(), changed=True)
+            self._save_frame(latest, self._latest_frame_at, changed=True)
         self._close_capture()
         try:
             self.timing.enter("report_write")
@@ -793,6 +795,7 @@ class RunReportRecorder:
             if now - self._last_capture_at >= CAPTURE_INTERVAL:
                 previous_capture_at = self._last_capture_at
                 self._last_capture_at = now
+                sampled_at = now
                 frame = self._sample_frame()
                 if frame is None:
                     with self._lock:
@@ -801,8 +804,9 @@ class RunReportRecorder:
                             and self._latest_frame_at > previous_capture_at
                         ):
                             frame = self._latest_frame.copy()
+                            sampled_at = self._latest_frame_at
                 if frame is not None:
-                    self._evaluate_frame(frame, now)
+                    self._evaluate_frame(frame, sampled_at)
             self._check_stagnation(now)
 
     def _sample_frame(self):
@@ -906,7 +910,8 @@ class RunReportRecorder:
             name = f"frame_{index:03d}_{time.strftime('%H%M%S', time.localtime(now))}.jpg"
             target = self.frames_dir / name
             try:
-                cv2.imwrite(str(target), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+                if not cv2.imwrite(str(target), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 78]):
+                    return
             except Exception:
                 return
             self._frames.append(
@@ -926,11 +931,15 @@ class RunReportRecorder:
                 return self._final
         frame = self._grab_capture() if self._local_capture else None
         fresh = frame is not None
+        source, at = "capture", time.strftime("%H:%M:%S")
         if frame is None:
             with self._lock:
                 if self._latest_frame is not None:
                     frame = self._latest_frame.copy()
+                    source = "child_preview" if self.location and self.location.remote else "preview"
+                    at = time.strftime("%H:%M:%S", time.localtime(self._latest_frame_at))
                 elif self._frames:
+                    source, at = "saved_frame", self._frames[-1]["at"]
                     latest = self.frames_dir / self._frames[-1]["name"]
                     frame = cv2.imread(str(latest))
         if frame is None:
@@ -938,14 +947,12 @@ class RunReportRecorder:
         with self._lock:
             if self._final is not None:
                 return self._final
-            at = time.strftime("%H:%M:%S")
             name = f"final_{time.strftime('%H%M%S')}.jpg"
             target = self.frames_dir / name
             try:
                 self.frames_dir.mkdir(parents=True, exist_ok=True)
-                cv2.imwrite(
-                    str(target), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88]
-                )
+                if not cv2.imwrite(str(target), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88]):
+                    return None
             except Exception:
                 return None
             game = self._capture_game or (self.game_keys[0] if self.game_keys else "")
@@ -953,7 +960,8 @@ class RunReportRecorder:
                 "name": name,
                 "at": at,
                 "game": game,
-                "label": "领取完成" if fresh else "最后可用画面",
+                "source": source,
+                "label": "结束时画面" if fresh else "最后可用画面",
                 "fresh": bool(fresh),
             }
             return self._final
@@ -1033,12 +1041,12 @@ class RunReportRecorder:
         final_html = ""
         if self._final:
             final_html = (
-                '<section><h2>领取完成截图</h2>'
+                '<section><h2>运行结束画面</h2>'
                 '<figure class="final">'
                 f'<img src="frames/{html.escape(self._final["name"])}" '
-                'alt="领取完成截图">'
+                'alt="运行结束画面">'
                 f'<figcaption>{html.escape(self._final["at"])} · '
-                f'{html.escape(str(self._final.get("label") or "领取完成"))}</figcaption>'
+                f'{html.escape(str(self._final.get("label") or "最后可用画面"))}</figcaption>'
                 "</figure></section>"
             )
 
@@ -1151,6 +1159,11 @@ class RunReportRecorder:
                     LABELS.get(row.get("outcome"), "未知"),
                     row.get("evidence", ""),
                 ]
+                if type(row.get("seconds")) in (int, float):
+                    values.append("用时 " + format_seconds(int(row["seconds"])))
+                for part in row.get("timings") or ():
+                    if isinstance(part, dict) and type(part.get("ms")) in (int, float):
+                        values.append(f"{part.get('phase', '')} {part['ms'] / 1000:.1f} 秒")
                 if row.get("failure_class"):
                     values.append("分类：" + str(row["failure_class"]))
                 if row.get("action"):
@@ -1366,6 +1379,10 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
                 "desktop": "child" if self.location and self.location.remote else
                            ("local" if self._local_capture else "none"),
                 "session_pid": self.location.identity if self.location else None,
+                "host_version": AGENT_VERSION,
+                "host_build": BUILD_ID,
+                "runner_version": getattr(self.location, "runner_version", None),
+                "runner_build": getattr(self.location, "runner_build", ""),
                 "missing_frames": "子会话未返回有效预览帧" if (
                     self.location and self.location.remote and not self._frames and not self._final
                 ) else "",
@@ -1384,7 +1401,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
                 "run_log": "run.log",
                 "frames_dir": "frames" if self._frames else "",
                 "frames": [str(frame.get("name", "")) for frame in self._frames],
-                "final_frame": f"frames/{self._final['name']}" if self._final else "",
+                **self._final_metadata(),
             },
             "metrics": {
                 "frames": len(self._frames),
@@ -1396,6 +1413,16 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
                 "step_rows": sum(len(row.get("steps") or []) for row in results),
             },
             "log_tail": list(self._log_lines[-120:]),
+        }
+
+    def _final_metadata(self):
+        frame = self._final or {}
+        return {
+            "final_frame": f"frames/{frame['name']}" if frame else "",
+            "final_at": frame.get("at", ""),
+            "final_game": frame.get("game", ""),
+            "final_fresh": bool(frame.get("fresh")),
+            "final_source": frame.get("source", ""),
         }
 
     def _append_history(self) -> None:
@@ -1413,11 +1440,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
                 "run_location": (self._document or {}).get("run_location"),
                 "issues": list(self._issues),
                 "frame_count": len(self._frames),
-                "final_frame": (
-                    f"frames/{self._final['name']}" if self._final else ""
-                ),
-                "final_at": self._final["at"] if self._final else "",
-                "final_game": self._final["game"] if self._final else "",
+                **self._final_metadata(),
                 "report_path": str(self.report_path),
                 "report_json": str(self.json_path),
                 "log_path": str(self.log_path),

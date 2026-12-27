@@ -284,7 +284,11 @@ def run_headless_task(
 
     Returns ``{"ok": bool, "stopped": bool, "error": str, "info": dict}``.
     """
-    result = {"ok": False, "stopped": False, "error": "", "info": {}}
+    from .run_timing import TaskTiming
+
+    timing = TaskTiming()
+    timing.enter("引擎加载")
+    result = {"ok": False, "stopped": False, "error": "", "info": {}, "timings": timing.samples}
     session = HeadlessEngineSession(config)
     tail_stop = session.tail_stop
     info_stop = threading.Event()
@@ -308,6 +312,10 @@ def run_headless_task(
         prepare(task, app)
         if stop_requested():
             return rejected_task(True, "")
+        task._garden_preview_receipt = None
+        task._garden_phase = timing.enter
+        app.task_executor._garden_phase = timing.enter
+        timing.enter("连接窗口")
         app.start_runtime()
         ready = _wait_capture_ready(app, stop_requested)
         if stop_requested():
@@ -354,8 +362,10 @@ def run_headless_task(
         on_log(f"{label} 开始执行")
         if stop_requested():
             return rejected_task(True, "")
+        timing.enter("任务准备与执行")
         app.run_task(task)
         result["info"] = dict(getattr(task, "info", {}) or {})
+        result["preview_receipt"] = task._garden_preview_receipt
         if stop_requested():
             result["stopped"] = True
             return result
@@ -381,4 +391,6 @@ def run_headless_task(
         finished.set()
         tail_stop.set()
         info_stop.set()
+        timing.enter("引擎退出")
         session.close()
+        timing.enter()

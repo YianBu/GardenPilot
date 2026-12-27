@@ -721,7 +721,7 @@ def check_gui_pages() -> None:
     from garden_app import GardenWindow as _GardenWindow
 
     _off = _OneOff(id="o1", game="dna", date_text="2026-12-21", time_text="07:30")
-    assert _GardenWindow._wake_entries([], [_off], "2026-12-21") == ["07:30"]
+    assert _GardenWindow._wake_entries([], [_off], "2026-12-21") == ["2026-12-21T07:30"]
     assert _GardenWindow._wake_entries([], [_off], "2026-12-22") == []
     # Windows 通知必须登记自己的 AppUserModelID 和当前图标，不能落进 pythonw 的旧缓存。
     import inspect as _inspect

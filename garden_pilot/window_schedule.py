@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from garden_pilot.modules import REGISTRY
+from garden_pilot.orchestration.plan import select_plan
+from garden_pilot.orchestration.schedule import StartResult
 from garden_pilot.paths import LOG_DIR
 from garden_pilot.plans import (
     PLANS_PATH,
@@ -261,13 +263,13 @@ class ScheduleWindowMixin:
             error_text = str(exc)
         self.plans = plans
         self.schedule_rows = plans
-        self._rebuild_schedule_cards(plans)
         try:
             one_offs = load_one_off_plans(strict=True)
         except Exception as exc:
             one_offs = []
             error_text = "\n".join(filter(None, (error_text, str(exc))))
         self.one_off_plans = one_offs
+        self._rebuild_schedule_cards(plans)
         self._rebuild_one_off_list(one_offs)
         self._refresh_harvest()
         if error_text:
@@ -345,13 +347,12 @@ class ScheduleWindowMixin:
                     self._background_run_active
                     and getattr(self, "_background_marker", "") == plan.id
                 )
-                done_today = self._plan_done_today(
-                    plan.id
-                ) or self._plan_done_today(plan.task_keys)
+                keys = list(select_plan(plan, datetime.now().date().isoformat(), self.one_off_plans).keys)
+                done_today = self._plan_done_today(plan.id) or bool(keys and self._plan_done_today(keys))
                 card = ScheduleCard(
                     plan,
                     latest_plan_result(
-                        plan.task_keys,
+                        keys,
                         reset_hour=int(getattr(self.app_settings, "daily_reset_hour", 5)),
                     ),
                     running=running,
@@ -763,7 +764,9 @@ class ScheduleWindowMixin:
         self._sync_schedule_bootstrap()
 
     def _open_schedule_report(self, plan: Plan) -> None:
-        report_keys = plan.active_task_keys or plan.task_keys
+        report_keys = list(select_plan(plan, datetime.now().date().isoformat(), self.one_off_plans).keys)
+        if not report_keys:
+            return
         if set(report_keys) & DAILY_TASK_KEYS:
             try:
                 path = build_daily_report(
@@ -929,12 +932,16 @@ class ScheduleWindowMixin:
             )
             self.refresh_schedules()
             return
-        if self._start_background_plan(
+        started = self._start_background_plan(
             active_keys,
             plan.name,
             marker=plan.id,
             plan=plan,
-        ):
+        )
+        if isinstance(started, StartResult):
+            message = "当前计划无可执行项，请检查任务设置。" if started is StartResult.EMPTY else "计划启动失败，请查看运行日志。"
+            QMessageBox.warning(self, "计划", message)
+        elif started:
             self.append_log(
                 f"立即运行计划「{plan.name}」（{schedule_plan_name(active_keys)}）"
             )

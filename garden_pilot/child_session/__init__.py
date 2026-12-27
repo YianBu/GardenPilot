@@ -41,6 +41,8 @@ def in_runner() -> bool:
 class RunLocation:
     game_key: str
     remote: bool
+    runner_build: str = field(default="", init=False, compare=False)
+    runner_version: int | None = field(default=None, init=False, compare=False)
     _identity: tuple[int, int] | None = field(default=None, init=False, compare=False)
     _lock: object = field(default_factory=threading.Lock, init=False, compare=False, repr=False)
 
@@ -56,6 +58,8 @@ class RunLocation:
         with self._lock:
             if self._identity is None:
                 object.__setattr__(self, "_identity", identity)
+                object.__setattr__(self, "runner_version", info.get("version"))
+                object.__setattr__(self, "runner_build", str(info.get("build") or ""))
             elif self._identity != identity:
                 raise ValueError("子会话或运行器已经改变，已阻止派发")
 

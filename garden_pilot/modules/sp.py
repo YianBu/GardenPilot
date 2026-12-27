@@ -274,6 +274,11 @@ class SpModule(BaseGameModule):
             ),
         )
 
+    def validate_run_settings(self) -> None:
+        from ..sp.settings import load_settings
+
+        load_settings(create_missing=False, strict=True)
+
     def daily_entry(self) -> str:
         return "sp_daily"
 
@@ -288,7 +293,7 @@ class SpModule(BaseGameModule):
     def daily_actions(self) -> list[str]:
         from ..sp.settings import daily_actions, load_settings
 
-        return daily_actions(load_settings(create_missing=False))
+        return daily_actions(load_settings(create_missing=False, strict=True))
 
     def daily_expansion(self, key: str) -> list[str]:
         if key != self.daily_entry():

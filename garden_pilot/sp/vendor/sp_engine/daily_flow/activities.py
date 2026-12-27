@@ -192,6 +192,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         marked_last = task.config['当前关为末关'] is True
         advance = task.config['通关后进入下一关'] is True
     count = authorized = idle_limit(task.config) if idle_clear else task.config.get('领取次数', 0)
+    preview = getattr(task, '_garden_preview_only', False) is True
+    if preview and (mode != 'coffee' or idle_clear or '领取次数' not in task.config
+                    or type(count) is not int or count != 0 or advance or repeats or not marked_last):
+        raise RuntimeError('未确认咖啡工坊零领取设置，已停止')
     # GardenPilot 兼容区：咖啡工坊「自动」领取 —— 以最多次数做上限，逐笔按当前关实际标价核验，
     # 余额不足该关单笔消耗时正常退出（见下方 idle_finished 收尾）。
     auto_count = mode == 'coffee' and not idle_clear and count == reward_budget.AUTO_CLAIMS
@@ -997,6 +1001,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 else:
                     route = result_route(state, mode, hit, advance, repeats, marked_last)
                 if not route:
+                    if preview and not completed and not spent:
+                        task._garden_preview_receipt = 'sp_coffee'
                     return '到达结算页，未领取。本轮核验消耗 0 点空闲行程'
                 label, point = route
         if page in ('hand','beans','extras','brew','foam','round','round_win','shop'):

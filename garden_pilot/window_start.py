@@ -35,6 +35,7 @@ class StartWindowMixin:
         self._step_timing.enter()
         try:
             self._run_location = bind_location(keys, self._run_location, internal, child_session.resolve_location)
+            REGISTRY.get(self._run_location.game_key).validate_run_settings()
             return True
         except ValueError as exc:
             self._run_location = None

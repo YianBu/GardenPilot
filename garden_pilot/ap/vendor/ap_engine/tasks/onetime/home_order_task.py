@@ -44,7 +44,7 @@ class HomeOrderTask(BaseGameTask):
         if ledger.uncertain and not ledger.running:
             raise ReviewRequired(self.tr("上次开工结果不明，请核对生产槽后更新背包库存。"))
         config = self.config if self.config is not None else self.default_config
-        if config.get(TEST_MODE_KEY) is True:
+        if getattr(self, "_garden_preview_only", False) is True or config.get(TEST_MODE_KEY) is True:
             return _preview_orders(self, ledger)
         if _process_orders(self, store, ledger) is False:
             raise ReviewRequired(self.tr("家园订单交付尚未核验，请检查生产槽与订单板。"))
@@ -124,6 +124,7 @@ def _preview_orders(task, ledger):
         f"生产槽{'制作中' if ledger.running else '空闲'} · "
         "只读扫描，未提交、未刷新（不消耗材料）"
     )
+    task._garden_preview_receipt = "ap_home_order"
     task.info_set("订单测试", "测试模式：" + summary)
     task.log_info("家园订单测试：" + summary)
     return True

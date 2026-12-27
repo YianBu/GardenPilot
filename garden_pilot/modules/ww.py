@@ -51,6 +51,11 @@ class WwModule(BaseGameModule):
             ("daily", "鸣潮每日", "鸣潮每日：自动完成登录、月卡、体力副本与日常领奖。"),
         )
 
+    def validate_run_settings(self) -> None:
+        from ..ww.settings import load_settings
+
+        load_settings(strict=True)
+
     def daily_entry(self) -> str:
         return "daily"
 
@@ -103,7 +108,9 @@ class WwModule(BaseGameModule):
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
 
-        configs = Path(__file__).resolve().parent.parent / "ww" / "engine" / "configs"
+        from ..ww.paths import CONFIG_DIR, DEFAULT_CONFIG_DIR
+
+        configs = CONFIG_DIR if (CONFIG_DIR / "DailyTask.json").is_file() else DEFAULT_CONFIG_DIR
         if (configs / "DailyTask.json").is_file():
             return [CheckResult("鸣潮引擎配置", "ok", str(configs))]
         return [CheckResult("鸣潮引擎配置", "warn", f"未找到 {configs / 'DailyTask.json'}")]
@@ -171,17 +178,16 @@ class WwModule(BaseGameModule):
         mode = "character" if list(keys) == ["character"] else "daily"
         page = getattr(window, "ww_page", None)
         daily = getattr(page, "daily", None)
-        settings = {}
-        if daily is not None and hasattr(daily, "settings"):
-            try:
-                settings = daily.settings()
-            except Exception:  # noqa: BLE001 - fall back to engine defaults
-                settings = {}
+        from ..ww.settings import load_settings
+
+        saved = load_settings(strict=True)
+        scheduled = getattr(window, "_auto_sequence_active", False) is True
+        settings = saved if scheduled or not hasattr(daily, "settings") else daily.settings()
         if mode == "daily":
-            try:
+            if not settings:
+                raise ValueError("每日设置为空，已取消执行")
+            if not scheduled:
                 save_daily_settings(settings)
-            except Exception:  # noqa: BLE001 - saving settings must not block runs
-                pass
             skip = getattr(daily, "skip_steps_for_engine", None)
             settings["_skip_steps"] = list(skip()) if callable(skip) else []
         from .. import child_session

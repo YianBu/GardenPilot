@@ -459,7 +459,7 @@ def check_sp_runtime_mapping() -> None:
     assert train_config["历练目标"] == "日常筹备"
     assert train_config["允许消耗精力领奖"] is True
     assert train_config["城市地产"] is False and train_config["邮件"] is False
-    assert "测试模式（不消耗精力）" not in train_config
+    assert train_config["测试模式（不消耗精力）"] is False
     test_config = runtime.daily_unified_config(settings, "daily", test_mode=True)
     assert test_config["测试模式（不消耗精力）"] is True
     # 旅馆达标后补跑历练：入场下限（剩 0~59 不进入战斗）。

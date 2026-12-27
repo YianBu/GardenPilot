@@ -674,6 +674,15 @@ class NteTask(PilotTask):
         return sum(word in text for word in ("商城", "角色", "公告", "羁遇", "编队", "好友", "时间系统")) >= 2
 
     def ensure_main(self, time_out: float = 600.0) -> None:
+        tick = time.monotonic()
+        try:
+            self._wait_for_world(time_out)
+        finally:
+            self.__dict__.setdefault("timings", []).append({
+                "phase": "等待大世界", "ms": round((time.monotonic() - tick) * 1000, 3),
+            })
+
+    def _wait_for_world(self, time_out: float) -> None:
         """Wait for the world, logging in automatically when necessary.
 
         The timeout covers a cold launch: the client needs to reach the login

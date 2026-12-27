@@ -20,6 +20,7 @@ os.environ.setdefault("GARDENPILOT_ENGINE_DIR", str(ENGINE_DIR))
 os.environ.setdefault("GARDENPILOT_RUNTIME_DIR", str(RUNTIME_DIR))
 os.environ.setdefault("GARDENPILOT_ROOT", str(ROOT))
 
-CONFIG_DIR = ENGINE_DIR / "configs"
+DEFAULT_CONFIG_DIR = ENGINE_DIR / "configs"
+CONFIG_DIR = ROOT / "config" / "ww"
 LOG_PATH = ROOT / "logs" / "daily_engine.log"
 SETTINGS_PATH = ROOT / "config" / "daily_settings.json"

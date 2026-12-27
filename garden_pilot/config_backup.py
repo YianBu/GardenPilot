@@ -86,34 +86,9 @@ def _read_settings(name, data):
     try:
         obj = json.loads(data.decode("utf-8-sig"), parse_constant=_invalid_number)
         if name in ("schedule_plans.json", "one_off_plans.json"):
-            from .plans import OneOffPlan, Plan
+            from .plans import parse_rows
 
-            daily = name == "schedule_plans.json"
-            if isinstance(obj, dict) and obj.get("version", 1) != 1:
-                raise ValueError
-            rows = obj.get("plans" if daily else "one_off_plans") if isinstance(obj, dict) else obj
-            if not isinstance(rows, list):
-                raise ValueError
-            ids = set()
-            for row in rows:
-                if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
-                    raise ValueError
-                if row["id"] in ids:
-                    raise ValueError
-                ids.add(row["id"])
-                if any(type(row.get(key, False)) is not bool for key in (
-                    "enabled", "exit_after", "logoff_child_session", "wait_previous", "windows_trigger"
-                )):
-                    raise ValueError
-                if daily:
-                    if not isinstance(row.get("task_keys"), list) or any(
-                        not isinstance(keys, list) or any(not isinstance(k, str) for k in keys)
-                        for keys in (row["task_keys"], row.get("disabled_task_keys", []))
-                    ):
-                        raise ValueError
-                    Plan.from_dict(row)
-                elif OneOffPlan.from_dict(row).scheduled_at() is None:
-                    raise ValueError
+            parse_rows(obj, "plans" if name == "schedule_plans.json" else "one_off_plans")
         elif not isinstance(obj, dict):
             raise ValueError
         if name == "child_session.json":

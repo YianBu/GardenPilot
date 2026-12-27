@@ -115,7 +115,7 @@ def build_wake_task_xml(
     The task only starts GardenPilot in the tray.  It deliberately carries no
     ``--tasks`` list: plan cards are read from config/schedule_plans.json every
     time, so editing a card never leaves a stale flow behind in Task Scheduler.
-    ``entries`` are the daily "HH:MM" start times of the enabled plans.
+    ``entries`` are daily "HH:MM" or one-time "YYYY-MM-DDTHH:MM" start times.
     ``WakeToRun`` lets Windows wake the PC from sleep/hibernate; a full
     shutdown (S5) cannot be started by a wake timer.  ``launch_args`` carries
     the script path when running from source (pythonw needs garden_app.py).
@@ -126,8 +126,18 @@ def build_wake_task_xml(
     triggers: list[str] = []
     for time_text in entries:
         try:
+            if "T" in str(time_text):
+                when = datetime.strptime(str(time_text), "%Y-%m-%dT%H:%M")
+                boundary = when.isoformat(timespec="seconds")
+                if boundary not in seen:
+                    seen.add(boundary)
+                    triggers.append(
+                        f"    <TimeTrigger><StartBoundary>{boundary}</StartBoundary>"
+                        "<Enabled>true</Enabled></TimeTrigger>"
+                    )
+                continue
             hour, minute = _parse_time(str(time_text))
-        except SchedulerError:
+        except (SchedulerError, ValueError):
             continue
         token = f"{hour:02d}:{minute:02d}"
         if token in seen:
@@ -156,7 +166,7 @@ def build_wake_task_xml(
   <Principals>
     <Principal id="Author">
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>{{run_level}}</RunLevel>
+      <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -291,24 +301,13 @@ class TaskScheduler:
             launch_args=leading,
         )
         folder = self._ensure_folder()
-        last_error = None
-        # The wake task must start GardenPilot with the same privileges as the
-        # game, otherwise WGC capture and input will silently fail.
-        for run_level in ("HighestAvailable",):
-            xml = template.format(run_level=run_level)
-            try:
-                folder.RegisterTask(
-                    WAKE_TASK_NAME,
-                    xml,
-                    TASK_CREATE_OR_UPDATE,
-                    None,
-                    None,
-                    TASK_LOGON_INTERACTIVE_TOKEN,
-                )
-                return True
-            except Exception as exc:  # noqa: BLE001 - tried again below
-                last_error = exc
-        raise SchedulerError(_friendly("创建计划唤醒任务", last_error)) from last_error
+        try:
+            folder.RegisterTask(
+                WAKE_TASK_NAME, template, TASK_CREATE_OR_UPDATE, None, None, TASK_LOGON_INTERACTIVE_TOKEN,
+            )
+            return True
+        except Exception as exc:
+            raise SchedulerError(_friendly("创建计划唤醒任务", exc)) from exc
 
     def delete_wake_task(self) -> bool:
         folder = self._folder()
@@ -497,7 +496,7 @@ class TaskScheduler:
   <Principals>
     <Principal id="Author">
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>{{run_level}}</RunLevel>
+      <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -525,21 +524,9 @@ class TaskScheduler:
 </Task>
 """
         folder = self._ensure_folder()
-        last_error = None
-        # Autostart must run with the same privilege as the game; a limited
-        # task would start GardenPilot but WGC/input would not work.
-        for run_level in ("HighestAvailable",):
-            xml = template.format(run_level=run_level)
-            try:
-                folder.RegisterTask(
-                    name,
-                    xml,
-                    TASK_CREATE_OR_UPDATE,
-                    None,
-                    None,
-                    TASK_LOGON_INTERACTIVE_TOKEN,
-                )
-                return
-            except Exception as exc:  # noqa: BLE001 - tried again below
-                last_error = exc
-        raise SchedulerError(_friendly("创建开机自启", last_error)) from last_error
+        try:
+            folder.RegisterTask(
+                name, template, TASK_CREATE_OR_UPDATE, None, None, TASK_LOGON_INTERACTIVE_TOKEN,
+            )
+        except Exception as exc:
+            raise SchedulerError(_friendly("创建开机自启", exc)) from exc

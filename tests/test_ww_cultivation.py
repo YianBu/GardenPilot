@@ -57,6 +57,27 @@ def reward_boxes():
 
 
 class LoginAndEntryTests(unittest.TestCase):
+    def test_cultivation_material_entry_requires_confirmed_team(self):
+        for destination in ("team", "detail", "map", None):
+            with self.subTest(destination=destination):
+                task = Replay()
+                task.teleport_timeout = 30
+                task.read_target_row = Mock(return_value=SimpleNamespace(y=0.6, weekly_left=1))
+                task.ocr.return_value = [Box(1660, 620, 120, 35, name="直接挑战")]
+                task.wait_until = Mock(return_value=(destination, Mock()))
+                task.wait_feature = Mock(return_value=True)
+                task.click_team_challenge = Mock()
+                task.wait_in_team_and_world = Mock()
+                if destination in ("team", "detail"):
+                    material = task.WEEKLY_MATERIAL if destination == "detail" else task.MATERIALS[0]
+                    CultivationTask.enter_challenge(task, material)
+                    task.click_team_challenge.assert_called_once()
+                    task.wait_in_team_and_world.assert_called_once()
+                else:
+                    with self.assertRaises(CultivationError):
+                        CultivationTask.enter_challenge(task, task.MATERIALS[0])
+                    task.click_team_challenge.assert_not_called()
+
     def test_retry_only_remote_config_failure_and_bound_attempts(self):
         task = Replay()
         retry = Box(1226, 653, 60, 32, name="重试")

@@ -42,28 +42,65 @@ class StepTiming:
         tmp.replace(path)
 
 
+class TaskTiming:
+    """记录任务内按顺序发生的阶段，保留同名阶段的每次采样。"""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.samples = []
+        self.phase = None
+
+    def enter(self, phase=None):
+        if phase == self.phase:
+            return
+        now = self.clock()
+        if self.phase:
+            self.samples.append({"phase": self.phase, "ms": round(max(0, now - self.start) * 1000, 3)})
+        self.phase, self.start = phase, now
+
+
+def _task_samples(rows):
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("key"), str):
+            continue
+        key = row["key"]
+        seconds = row.get("seconds")
+        if type(seconds) in (int, float) and 0 <= seconds <= 1e9:
+            yield f"task:{key}", seconds * 1000
+        phases = row.get("timings")
+        if isinstance(phases, list):
+            for part in phases:
+                if isinstance(part, dict) and isinstance(part.get("phase"), str):
+                    yield f"{key}:{part['phase']}", part.get("ms")
+        yield from _task_samples(row.get("steps"))
+
+
 def summarize(root: Path):
     """只比较相同任务序列、执行桌面、结果和报告类型。P95 取最近秩。"""
     samples = defaultdict(list)
-    for path in root.glob("*/timings.json"):
+    for path in root.glob("*/report.json"):
         try:
-            timing = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(timing, dict) or timing.get("schema") != 1:
-                continue
-            phases = timing["phases_ms"]
-            doc = json.loads(path.with_name("report.json").read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8"))
             keys = doc["task_keys"]
             if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
                 continue
             desktop = doc["run_location"]["desktop"]
             kind, outcome = doc["kind"], doc["outcome"]
-            if not isinstance(phases, dict) or not all(isinstance(v, str) for v in (desktop, kind, outcome)):
+            if not all(isinstance(v, str) for v in (desktop, kind, outcome)):
                 continue
-            for phase in PHASES:
-                value = phases.get(phase)
+            values = list(_task_samples(doc.get("results")))
+            try:
+                timing = json.loads(path.with_name("timings.json").read_text(encoding="utf-8"))
+                if isinstance(timing, dict) and timing.get("schema") == 1 and isinstance(timing.get("phases_ms"), dict):
+                    values.extend((phase, timing["phases_ms"].get(phase)) for phase in PHASES)
+            except (OSError, ValueError, RecursionError):
+                pass
+            for phase, value in values:
                 if type(value) in (float, int) and 0 <= value <= 1e12 and math.isfinite(value):
                     samples[kind, tuple(keys), desktop, outcome, phase].append(value)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
     rows = []
     for (kind, keys, desktop, outcome, phase), values in sorted(samples.items()):

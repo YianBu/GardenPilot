@@ -213,6 +213,11 @@ NTE_TEST_SPECS: tuple[TestSpec, ...] = (
 
 
 class NteModule(BaseGameModule):
+    legacy_screenshots = (
+        "nte_wait_world", "gift_count_unreadable", "gift_count_unchanged",
+        "gift_panel_missing", "gift_not_found", "map_travel_missing", "map_travel_stuck", "f1_domain_missing",
+    )
+
     key = "nte"
     profile = NTE
     plan_lane = "client"
@@ -232,6 +237,11 @@ class NteModule(BaseGameModule):
             ("nte_routine", "异环每日", "异环每日：自动登录后执行异象、领取、咖舍、商店等配置。"),
         )
 
+    def validate_run_settings(self) -> None:
+        from ..nte.settings import load_settings
+
+        load_settings(create_missing=False, strict=True)
+
     def daily_entry(self) -> str:
         return "nte_routine"
 
@@ -245,14 +255,9 @@ class NteModule(BaseGameModule):
         """异环每日按 config/nte.json 的附加任务配置展开子任务。"""
         if key != "nte_routine":
             return []
-        try:
-            from ..nte.settings import load_settings
+        from ..nte.settings import active_nte_extras, load_settings
 
-            extras = list(load_settings(create_missing=False).extra_tasks)
-        except Exception:
-            extras = []
-        from ..nte.settings import active_nte_extras
-
+        extras = load_settings(create_missing=False, strict=True).extra_tasks
         return list(active_nte_extras(extras))
 
     def defer_blocked(self, key, week, *, launch_failed=False):
@@ -312,7 +317,7 @@ class NteModule(BaseGameModule):
             ctx.input,
             ocr=ctx.ocr,
             templates=ctx.templates,
-            settings=load_settings(),
+            settings=load_settings(strict=True),
             on_log=ctx.on_log,
             on_status=ctx.on_status,
             on_frame=ctx.on_frame,
@@ -397,15 +402,26 @@ class NteModule(BaseGameModule):
         except Exception:  # noqa: BLE001 - saving page settings must not block plans
             pass
 
+    def legacy_screenshot_files(self, root):
+        import re
+
+        for path in sorted(root.glob("*.png")):
+            match = re.fullmatch(r"(.+)_[0-9]{8}_[0-9]{6}\.png", path.name)
+            if match and match[1] in self.legacy_screenshots and not path.is_symlink() and path.is_file():
+                yield path
+
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
-        from ..paths import TEMPLATE_DIR
+        from ..paths import LOG_DIR, TEMPLATE_DIR
+
+        old = [path.name for path in self.legacy_screenshot_files(LOG_DIR)]
+        notes = [CheckResult("异环旧版自动截图", "ok", "日志根目录保留：" + "、".join(old))] if old else []
 
         folder = TEMPLATE_DIR / "nte"
         count = sum(1 for _ in folder.rglob("*.png")) if folder.is_dir() else 0
         if count:
-            return [CheckResult("异环模板", "ok", f"{folder} · {count} 个 PNG")]
-        return [CheckResult("异环模板", "warn", f"未找到异环模板目录 {folder}")]
+            return notes + [CheckResult("异环模板", "ok", f"{folder} · {count} 个 PNG")]
+        return notes + [CheckResult("异环模板", "warn", f"未找到异环模板目录 {folder}")]
 
     def close_note(self) -> str:
         return "和启动器"

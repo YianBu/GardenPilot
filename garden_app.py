@@ -913,6 +913,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
 
         try:
             location = child_session.resolve_location(spec.game)
+            REGISTRY.get(spec.game).validate_run_settings()
             if location.remote:
                 child_session.get_manager()  # GUI 线程创建
         except Exception as exc:
@@ -1240,7 +1241,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         today = today_text or datetime.now().date().isoformat()
         # 当天及之后的一次性计划也要唤起托盘实例，过期后随签名变化自动清理。
         entries.extend(
-            item.time_text
+            f"{item.date_text}T{item.time_text}"
             for item in (one_offs or [])
             if str(item.date_text) >= today
         )
@@ -1282,14 +1283,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         if signature == self._wake_signature:
             return
         need_legacy = not self._legacy_tasks_checked
-        synced_times = [
-            plan.time_text for plan in plans if plan.enabled and plan.task_keys
-        ]
-        synced_times.extend(
-            item.time_text
-            for item in one_offs
-            if str(item.date_text) >= today_text
-        )
+        synced_times = [entry.replace("T", " ") for entry in entries]
 
         def work(_log):
             synced = self.scheduler.sync_wake_task(
@@ -1411,7 +1405,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         if snapshot is None:
             return
         self.plans = list(snapshot.plans)
-        markers = PlanMarkers(LOG_DIR, snapshot.now, snapshot.reset_hour)
+        markers = PlanMarkers(LOG_DIR, snapshot.now, snapshot.reset_hour, snapshot.one_offs)
         self._schedule_dispatcher().scan(
             snapshot.plans, snapshot.one_offs, snapshot.now,
             reset_hour=snapshot.reset_hour,
@@ -1421,11 +1415,9 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             marked=lambda item: self._skip_marked_plan(item, markers), log=self._append_schedule_log,
         )
         self._pump_schedule_queue(snapshot)
-        if (
-            self._wake_signature is None
-            and time.time() - self._wake_sync_failed_at >= 300.0
-        ):
-            self._sync_schedule_bootstrap()
+        if self._wake_signature is None:
+            if not self._wake_sync_failed_at or time.time() - self._wake_sync_failed_at >= 300.0:
+                self._sync_schedule_bootstrap()
         else:
             signature = (
                 bool(self.app_settings.background_schedule),
@@ -1475,7 +1467,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
                     return
                 queue.revalidate(snapshot.plans, snapshot.one_offs, snapshot.now,
                                  snapshot.reset_hour, self._append_schedule_log)
-            markers = PlanMarkers(LOG_DIR, snapshot.now, snapshot.reset_hour)
+            markers = PlanMarkers(LOG_DIR, snapshot.now, snapshot.reset_hour, snapshot.one_offs)
             if queue.dispatch(
                 snapshot, marked=lambda item: self._skip_marked_plan(item, markers),
                 selected=self._log_plan_selection,

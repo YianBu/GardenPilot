@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import traceback
 from datetime import datetime
 
@@ -79,12 +80,13 @@ class Worker(QObject):
         self.runner = runner
         self.current_key = key
         started = datetime.now()
+        tick = time.monotonic()
         runner.following_client = self.following_client
         runner.scheduled = self.scheduled
         runner.run_week = self.week
 
         def elapsed() -> int:
-            return max(0, int((datetime.now() - started).total_seconds()))
+            return max(0, int(time.monotonic() - tick))
 
         self.log.emit(f"开始任务：{spec.name}")
         try:
@@ -142,6 +144,9 @@ class Worker(QObject):
             self.failures.append(message)
             return safe
         finally:
+            samples = getattr(runner, "timings", None)
+            if isinstance(samples, list) and samples and self.results and self.results[-1].get("key") == key:
+                self.results[-1]["timings"] = samples
             self.runner = None
 
     def _skip(self, keys, state, reason):

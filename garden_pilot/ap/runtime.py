@@ -88,7 +88,7 @@ def run_ap_task(
     if task_key not in engine_config.TASK_CLASSES:
         on_log(f"未知的蓝色星原任务：{task_key}")
         return {"ok": False, "stopped": False, "error": f"未知任务 {task_key}", "info": {}}
-    settings = settings or load_settings()
+    settings = settings or load_settings(strict=True)
     if stop_requested is None:
         stop_requested = lambda: False  # noqa: E731
     if task_key == "ap_daily" and "ap_commission_daily" not in settings.daily_tasks:
@@ -107,6 +107,7 @@ def run_ap_task(
         engine_config.apply_task_config(app, configs)
         target = engine_config.TASK_CLASSES[task_key][1]
         vendor_engine.require_task_config(task, target, configs[target])
+        task._garden_preview_only = test_mode
 
     result = vendor_engine.run_headless_task(
         label=f"蓝色星原-{label}",
@@ -133,7 +134,8 @@ def _task_outcome(task_key: str, result: dict, *, test_mode: bool = False) -> di
         }
         key, receipt = expected.get(task_key, ("", ""))
         text = str(info.get(key) or "")
-        if not receipt or not text.startswith("测试模式：") or receipt not in text:
+        if (result.get("preview_receipt") != task_key or not receipt
+                or not text.startswith("测试模式：") or receipt not in text):
             result.update(ok=False, error="未确认免消耗测试通过：" + (text or "缺少预览回执"))
         result["evidence"] = text
         return result

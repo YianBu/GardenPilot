@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..paths import CONFIG_DIR
+from ..settings_io import SettingsError, read_object, save_object
 
 SETTINGS_PATH = CONFIG_DIR / "ap.json"
 
@@ -134,24 +134,25 @@ def _as_bool(value: object, default: bool) -> bool:
     return default
 
 
-def load_settings(path: Path | None = None, *, create_missing: bool = True) -> ApSettings:
+def load_settings(path: Path | None = None, *, create_missing: bool = True, strict: bool = False) -> ApSettings:
     """Read config/ap.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
     defaults = ApSettings()
-    if not target.exists():
-        if not create_missing:
-            return defaults
-        try:
-            save_settings(defaults, target)
-        except OSError:
-            pass
+    raw = read_object(target, strict=strict, defaults=vars(defaults))
+    if raw is None:
+        if create_missing:
+            try:
+                save_settings(defaults, target)
+            except OSError:
+                if strict:
+                    raise
         return defaults
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    if not raw:
         return defaults
-    if not isinstance(raw, dict):
-        return defaults
+    if strict and "daily_tasks" not in raw:
+        raise SettingsError(f"{target.name} 缺少每日任务选择。")
+    if strict and "ap_commission_daily" in raw.get("daily_tasks", []) and raw.get("commission_target") not in COMMISSION_TARGETS:
+        raise SettingsError(f"{target.name} 委托目标缺失或失效。")
     values: dict = {}
     for item in fields(ApSettings):
         if item.name not in raw:
@@ -206,9 +207,5 @@ def daily_actions(selected) -> list[str]:
 
 def save_settings(settings: ApSettings, path: Path | None = None) -> Path:
     target = Path(path) if path else SETTINGS_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(asdict(settings), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    save_object(target, asdict(settings), defaults=vars(ApSettings()))
     return target

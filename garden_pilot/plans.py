@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from .modules.registry import REGISTRY
 from .paths import CONFIG_DIR
+from .settings_io import atomic_json
 from .tasks.registry import get_spec, group_task_keys, schedule_plan_name
 
 
@@ -54,7 +55,7 @@ def normalize_plan_keys(task_keys) -> list[str]:
 
 def _parse_time(text: str) -> tuple[int, int]:
     parts = str(text or "").strip().split(":")
-    if len(parts) != 2 or len(parts[1]) != 2:
+    if len(parts) != 2 or len(parts[0]) not in (1, 2) or len(parts[1]) != 2:
         raise ValueError("时间格式应为 HH:MM。")
     if not parts[0].isdigit() or not parts[1].isdigit():
         raise ValueError("时间格式应为 HH:MM。")
@@ -62,6 +63,32 @@ def _parse_time(text: str) -> tuple[int, int]:
     if not (0 <= hour < 24 and 0 <= minute < 60):
         raise ValueError("时间超出有效范围。")
     return hour, minute
+
+
+def _validate_row(raw, *, daily, require_id=True):
+    if not isinstance(raw, dict):
+        raise ValueError("计划应为对象")
+    if require_id or "id" in raw:
+        identity = raw.get("id")
+        if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
+            raise ValueError("计划 ID 缺失或无效")
+    for key in ("enabled", "exit_after", "logoff_child_session", "wait_previous", "windows_trigger"):
+        if type(raw.get(key, False)) is not bool:
+            raise ValueError(f"{key} 应为布尔值")
+    hours = raw.get("timeout_hours", 0)
+    if type(hours) is not int or not 0 <= hours <= 24:
+        raise ValueError("超时应为 0 至 24 的整数")
+    if daily:
+        for key in ("task_keys", "disabled_task_keys"):
+            keys = raw.get(key, [] if key == "disabled_task_keys" else None)
+            if not isinstance(keys, list) or any(
+                not isinstance(k, str) or not k.strip() or k != k.strip() for k in keys
+            ):
+                raise ValueError(f"{key} 应为任务键列表")
+    else:
+        day = raw.get("date_text")
+        if not isinstance(day, str) or datetime.strptime(day, "%Y-%m-%d").date().isoformat() != day:
+            raise ValueError("日期格式应为 YYYY-MM-DD。")
 
 
 @dataclass
@@ -148,6 +175,7 @@ class Plan:
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Plan":
+        _validate_row(raw, daily=True, require_id=False)
         keys = group_task_keys(
             [str(key) for key in raw.get("task_keys", []) if key]
         )
@@ -183,48 +211,55 @@ def new_plan_id() -> str:
     return time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:6]
 
 
-def _load_rows(path, key, parse, *, strict):
-    """兼容旧列表格式。调度和读改写必须取得完整数据，缺少文件视作尚未创建。"""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        items = raw.get(key) if isinstance(raw, dict) else raw
-        if not isinstance(items, list):
-            raise ValueError(f"{key} 应为列表")
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as exc:
-        if strict:
-            raise ValueError(f"{path.name} 读取失败：{exc}") from exc
-        return []
+def parse_rows(raw, key, *, strict=True):
+    version = raw.get("version", 1) if isinstance(raw, dict) else 1
+    if type(version) is not int or version != 1:
+        raise ValueError("不支持的计划版本")
+    items = raw.get(key) if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        raise ValueError(f"{key} 应为列表")
+    parse = Plan.from_dict if key == "plans" else OneOffPlan.from_dict
+    ids = set()
     rows = []
     for index, item in enumerate(items, 1):
         try:
-            if not isinstance(item, dict):
-                raise ValueError("计划应为对象")
-            rows.append(parse(item))
+            if not isinstance(item, dict) or "id" not in item:
+                raise ValueError("缺少计划 ID")
+            row = parse(item)
+            if row.id in ids:
+                raise ValueError("计划 ID 重复")
+            ids.add(row.id)
+            rows.append(row)
         except (TypeError, ValueError, OverflowError) as exc:
             if strict:
-                raise ValueError(f"{path.name} 第 {index} 条计划无效：{exc}") from exc
+                raise ValueError(f"第 {index} 条计划无效：{exc}") from exc
     return rows
 
 
+def _load_rows(path, key, *, strict):
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        return parse_rows(raw, key, strict=strict)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError) as exc:
+        if strict:
+            raise ValueError(f"{path.name} 读取失败：{exc}") from exc
+        return []
+
+
+def _save_rows(path, key, items):
+    data = {"version": 1, key: [item.to_dict() for item in items]}
+    parse_rows(data, key)
+    atomic_json(path, data)
+
+
 def load_plans(*, strict: bool = False) -> list[Plan]:
-    return _load_rows(PLANS_PATH, "plans", Plan.from_dict, strict=strict)
+    return _load_rows(PLANS_PATH, "plans", strict=strict)
 
 
 def save_plans(plans: list[Plan]) -> None:
-    PLANS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    target = PLANS_PATH.with_suffix(".json.tmp")
-    target.write_text(
-        json.dumps(
-            {"version": 1, "plans": [plan.to_dict() for plan in plans]},
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    target.replace(PLANS_PATH)
+    _save_rows(PLANS_PATH, "plans", plans)
 
 
 def upsert_plan(plan: Plan) -> None:
@@ -358,8 +393,9 @@ class OneOffPlan:
 
     @classmethod
     def from_dict(cls, raw: dict) -> "OneOffPlan":
+        _validate_row(raw, daily=False)
         return cls(
-            id=str(raw.get("id") or "") or new_one_off_id(),
+            id=raw["id"],
             game=str(raw.get("game") or "").strip(),
             date_text=str(raw.get("date_text") or "").strip(),
             time_text=str(raw.get("time_text") or "").strip(),
@@ -390,23 +426,12 @@ def queue_expired(item, now: datetime, reset_hour: int) -> bool:
 
 
 def load_one_off_plans(*, strict: bool = False) -> list[OneOffPlan]:
-    rows = _load_rows(ONE_OFF_PLANS_PATH, "one_off_plans", OneOffPlan.from_dict, strict=strict)
+    rows = _load_rows(ONE_OFF_PLANS_PATH, "one_off_plans", strict=strict)
     return sorted(rows, key=lambda row: (row.date_text, row.time_text, row.game))
 
 
 def save_one_off_plans(items: list[OneOffPlan]) -> None:
-    ONE_OFF_PLANS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    target = ONE_OFF_PLANS_PATH.with_suffix(".json.tmp")
-    target.write_text(
-        json.dumps(
-            {"version": 1, "one_off_plans": [item.to_dict() for item in items]},
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    target.replace(ONE_OFF_PLANS_PATH)
+    _save_rows(ONE_OFF_PLANS_PATH, "one_off_plans", items)
 
 
 def upsert_one_off_plan(item: OneOffPlan) -> None:

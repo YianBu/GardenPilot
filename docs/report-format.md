@@ -27,6 +27,14 @@
 
 上述阶段覆盖的时间区间与主报告的起止时间不同，不能将各项相加替代 `duration_seconds`。对比两批结果时，应另行确认机器、任务设置、游戏版本与网络条件相同。
 
+### 任务内阶段与历史记录
+
+分析工具也会读取 `results[].seconds` 和子步骤，阶段名称为 `task:<任务键>`。旧报告只要有完整的分组字段和任务秒数，即使没有 `timings.json` 也能统计。任务内阶段保存在 `results[].timings`，每条记录含 `phase` 和毫秒数 `ms`。同一任务多次战斗、扣费核验或返回会分别计入样本。样本数可以多于运行次数。
+
+结束画面的来源和采样时刻同时写入 `artifacts` 和历史索引。字段 `final_source` 取 `capture`、`child_preview`、`preview` 或 `saved_frame`，`final_at` 是实际采样时间，`final_fresh` 只表示结束时重新采集。旧帧、来源不明或另选的备用图均显示为“最后可用画面”。判断领取结果请看任务回执。
+
+`check_history(details=True)` 会列出无法重建索引的目录及原因。默认只读，界面修复只补全有完整文件的记录。
+
 ## report.json
 
 | 字段 | 说明 |
@@ -38,7 +46,7 @@
 | `outcome` / `outcome_label` | `success` / `failed` / `stopped`；标签可能是「部分完成」 |
 | `error` | 顶层失败原因（字符串，可为空） |
 | `cleanup_error` | 游戏退出未确认时的警告，独立于任务结果，旧版可缺省 |
-| `run_location` | 记录执行位置、子会话进程标识和缺帧说明，旧版可缺省 |
+| `run_location` | 记录执行位置、子会话进程标识、缺帧说明及双方版本和构建标识（`host_version`、`runner_version`、`host_build`、`runner_build`），旧版可缺省 |
 | `started_at` / `ended_at` / `duration_seconds` | 开始、结束、总用时 |
 | `task_keys` / `game_keys` | 参与的任务与游戏 key |
 | `failure` | 首选失败项的结论：`category`（失败分类）、`recovery`/`next_step`（下一步建议）、`needs_agent`、`retryable`、`source`、`message`；无失败时为 `null` |

@@ -158,6 +158,10 @@ class NteGiftTask(NteDailyStep):
         self._try_current_profile(remaining)
         self._scan_roster(remaining)
         self.ensure_main()
+        if self._sent >= MAX_TOTAL_GIFTS and (remaining or self._failed_profiles):
+            names = "、".join([*self._failed_profiles, *(p["display_name"] for p in remaining.values())])
+            self.log_warning(f"羁遇赠礼未完成：本次已达 {MAX_TOTAL_GIFTS} 次上限，未达标或未核验：{names}")
+            return False
         if self._failed_profiles:
             names = "、".join(self._failed_profiles)
             self.log_warning(f"羁遇赠礼未完成：{names} 送礼失败")
@@ -168,7 +172,7 @@ class NteGiftTask(NteDailyStep):
             # one must fail the task instead of silently reporting success.
             names = "、".join(item["display_name"] for item in remaining.values())
             self.log_warning(f"未在角色列表中找到：{names}")
-            self.log_warning(f"羁遇赠礼未完成：已启用档案未匹配（{'、'.join(names)}）")
+            self.log_warning(f"羁遇赠礼未完成：已启用档案未匹配（{names}）")
             self.log_info(f"羁遇赠礼结束，共赠送 {self._sent} 次")
             return False
         self.log_info(f"羁遇赠礼结束，共赠送 {self._sent} 次")
@@ -1036,4 +1040,7 @@ class NteGiftTask(NteDailyStep):
             sent += 1
             self._sent += 1
             self.log_info(f"{profile['display_name']} 已赠送 {sent}/{requested}")
+        if sent < requested:
+            self.log_warning(f"{profile['display_name']} 赠送 {sent}/{requested}，还差 {requested - sent} 次")
+            return False
         return True

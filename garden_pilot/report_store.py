@@ -60,8 +60,10 @@ def _from_document(folder):
         report_path=str(html_path), report_json=str(path), log_path=str(folder / "run.log"),
         task_results=doc.get("results") or [], timeline_count=len(doc.get("timeline") or []),
         frame_count=len(artifacts.get("frames") or []), final_frame=final,
-        final_at=str(doc.get("ended_at") or "")[-8:] if final else "",
-        final_game=next(iter(doc.get("game_keys") or []), "") if final else "",
+        final_at=str(artifacts.get("final_at") or "") if final else "",
+        final_fresh=bool(final and artifacts.get("final_fresh") is True),
+        final_source=str(artifacts.get("final_source") or "") if final else "",
+        final_game=str(artifacts.get("final_game") or next(iter(doc.get("game_keys") or []), "")) if final else "",
         evidence=(doc.get("evidence") or {}).get("events") or [],
     )
     return row
@@ -145,9 +147,10 @@ class ReportStore(ReportIndex):
                 self._cache["key"] = None
                 self._cache["entries"] = []
 
-    def check(self, *, repair=False):
+    def check(self, *, repair=False, details=False):
         """Merge complete orphan reports without overwriting concurrently appended or legacy entries."""
         found, damaged, legacy = {}, 0, 0
+        problems = []
         with self._lock:
             active = {rec.folder for rec in self._active}
             indexed = {(str(row.get("id")), Path(str(row.get("report_path") or "")))
@@ -162,12 +165,22 @@ class ReportStore(ReportIndex):
                         and (report_id, html_path) in indexed):
                     legacy += 1
                     continue
+                present = [(folder / name).is_file() for name in ("report.json", "report.html")]
+                if not all(present):
+                    if not any(present):
+                        reason = "未写完，缺少报告文件"
+                    else:
+                        reason = "缺少 " + ("report.html" if present[0] else "report.json")
+                    problems.append({"folder": folder.name, "reason": reason})
+                    damaged += 1
+                    continue
                 row = _from_document(folder)
                 if row["id"] in found:
                     raise ValueError("报告编号重复")
                 found[row["id"]] = row
             except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
                 damaged += 1
+                problems.append({"folder": folder.name, "reason": "文件无法读取或报告格式损坏"})
         with self._lock:
             entries = self.load()
             valid = {str(row.get("id")) for row in entries
@@ -178,7 +191,10 @@ class ReportStore(ReportIndex):
                 entries.extend(missing.values())
                 entries.sort(key=lambda item: str(item.get("started_at", "")))
                 self.save(entries)
-        return {"missing": len(missing), "repaired": len(missing) if repair else 0, "damaged": damaged, "legacy": legacy}
+        stats = {"missing": len(missing), "repaired": len(missing) if repair else 0, "damaged": damaged, "legacy": legacy}
+        if details:
+            stats["details"] = sorted(problems, key=lambda item: item["folder"])
+        return stats
 
 
     def prune(self, days: int = REPORT_DAYS, *, snapshot=None) -> list[dict]:

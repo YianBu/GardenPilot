@@ -71,6 +71,7 @@ def _training_all_plan(dungeon: str) -> str:
 def _daily_base_config(settings: SpSettings) -> dict:
     """一键日常：默认全部模块关闭，只开启本次模式对应的模块。"""
     return {
+        "测试模式（不消耗精力）": False,
         "城市地产": False,
         "地产协助": False,
         "邮件": False,
@@ -447,7 +448,7 @@ def run_sp_task(
     if task_key not in engine_config.TASK_CLASSES:
         on_log(f"未知的白银之城任务：{task_key}")
         return {"ok": False, "stopped": False, "error": f"未知任务 {task_key}", "info": {}}
-    settings = settings or load_settings()
+    settings = settings or load_settings(strict=True)
     if stop_requested is None:
         stop_requested = lambda: False  # noqa: E731
     mode = engine_config.task_mode(task_key)
@@ -504,6 +505,8 @@ def run_sp_task(
         "HotelTask": hotel_config(settings),
         "WeeklyReviewTask": weekly_review_config(settings),
     }
+    # 清除上次旅馆补跑可能留在引擎中的入场下限。
+    configs["DailyUnifiedTask"].setdefault(TRAINING_MIN_ENTRY_KEY, 0)
     previous_prepare = None
 
     def prepare(task, app) -> None:
@@ -511,6 +514,7 @@ def run_sp_task(
         engine_config.apply_task_config(app, configs)
         target = engine_config.TASK_CLASSES[task_key][1]
         vendor_engine.require_task_config(task, target, configs[target])
+        task._garden_preview_only = test_mode
         try:
             # 复用上游命令行入口：首个任务开始前确认标题页并点击进入大世界/主菜单。
             from gpcore.task.TaskExecutor import TaskExecutor
@@ -557,15 +561,15 @@ def run_sp_task(
     info = result.get("info") or {}
     if test_mode and mode == "coffee":
         text = str(info.get("结果") or "")
-        if "到达结算页，未领取" in text:
-            result["evidence"] = "测试模式：" + text
+        if result.get("preview_receipt") == "sp_coffee":
+            result["evidence"] = "测试模式：到达结算页，未领取。本轮核验消耗 0 点空闲行程"
             return result
         result["ok"] = False
         result["error"] = text or "咖啡工坊测试未到达结算页"
         return result
     if test_mode and mode in ("daily", "module:training"):
         preview = str(info.get("历练测试") or "")
-        if "停在入场前（未消耗精力）" in preview:
+        if result.get("preview_receipt") == "sp_training" and "停在入场前（未消耗精力）" in preview:
             result["evidence"] = preview
             result["ok"] = True
             result["error"] = ""

@@ -447,6 +447,7 @@ class VendorTestModeTests(unittest.TestCase):
         task = PreviewReplay()
         task.run()
         summary = task.info["委托每日结算"]
+        self.assertEqual(task._garden_preview_receipt, "ap_commission_daily")
         self.assertIn("测试模式", summary)
         self.assertIn("体力 129/300", summary)
         self.assertIn("单次消耗 30", summary)
@@ -477,6 +478,7 @@ class VendorTestModeTests(unittest.TestCase):
             orders, "check_terminal_account"
         ):
             self.assertTrue(orders._preview_orders(task, ledger))
+        self.assertEqual(task._garden_preview_receipt, "ap_home_order")
         detail = task.info_set.call_args_list[0].args[1]
         self.assertIn("测试模式", detail)
         self.assertIn("订单 2 张", detail)
@@ -567,7 +569,7 @@ class VendorTestModeTests(unittest.TestCase):
         self.assertTrue(config["测试模式（不消耗精力）"])
         self.assertEqual(config["日常筹备"], "实战锻炼")
         self.assertTrue(config["允许消耗精力领奖"])  # 仅用于通过入口核对，引擎在入场前停手
-        self.assertNotIn("测试模式（不消耗精力）", daily_unified_config(settings, "module:training"))
+        self.assertIs(daily_unified_config(settings, "module:training")["测试模式（不消耗精力）"], False)
         coffee = coffee_config(settings, test_mode=True)
         self.assertEqual(coffee["领取次数"], 0)
         self.assertFalse(coffee["通关后进入下一关"])

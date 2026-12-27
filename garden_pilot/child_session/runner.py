@@ -341,6 +341,7 @@ class RunnerServer:
                 "session": self.session,
                 "elevated": self.elevated,
                 "version": AGENT_VERSION,
+                "build": protocol.BUILD_ID,
                 "started": time.time(),
                 "project": self.project_dir,
             },
@@ -397,6 +398,7 @@ class RunnerServer:
                             "id": rid,
                             "ok": True,
                             "version": AGENT_VERSION,
+                            "build": protocol.BUILD_ID,
                             "pid": os.getpid(),
                             "session": self.session,
                             "elevated": self.elevated,
@@ -412,6 +414,7 @@ class RunnerServer:
                             "id": rid,
                             "ok": True,
                             "version": AGENT_VERSION,
+                            "build": protocol.BUILD_ID,
                             "pid": os.getpid(),
                             "session": self.session,
                             "elevated": self.elevated,
@@ -582,6 +585,7 @@ class RunnerServer:
         except Exception:  # noqa: BLE001 - 未知 key 交给 Worker 走原有的失败事件
             game_keys = []
         for game_key in game_keys:
+            REGISTRY.get(game_key).validate_run_settings()
             try:
                 REGISTRY.get(game_key).prepare_run(keys, auto=auto_run)
             except Exception as exc:  # noqa: BLE001 - 与宿主机启动前钩子保持一致
@@ -648,6 +652,7 @@ class RunnerServer:
 
     def _run_test(self, req, stop_event, conn):
         from garden_pilot.test_center import get_test_spec, run_test_spec
+        from garden_pilot.modules import REGISTRY
 
         spec = get_test_spec(req.get("test_key"))
         if spec.game != req.get("game_key"):
@@ -655,6 +660,7 @@ class RunnerServer:
         log, status = self._event_sender(conn, req["job_id"])
         if stop_event.is_set():
             return {"ok": False, "stopped": True}
+        REGISTRY.get(spec.game).validate_run_settings()
         with self._sampling(req, conn, spec.game, 0.4):
             result = run_test_spec(spec, on_log=log, on_status=status, stop_check=stop_event.is_set)
         # 只传宿主构造测试报告所需的可序列化字段。
@@ -683,6 +689,7 @@ class RunnerServer:
                         self._send_preview(conn, req["job_id"], frame)
                     finished.wait(interval)
             except Exception as exc:
+                log(f"子会话预览异常：{type(exc).__name__}")
                 self.log(f"engine preview: {exc}")
             finally:
                 source.close()

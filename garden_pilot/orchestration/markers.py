@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..plans import OneOffPlan
+from .plan import select_plan
 
 
 def _token(keys) -> str:
@@ -20,6 +21,7 @@ class PlanMarkers:
     root: Path
     moment: datetime
     reset_hour: int
+    one_offs: tuple[OneOffPlan, ...] = ()
 
     def path(self, keys) -> Path:
         token = "".join(c if c.isalnum() or c in "_-" else "_" for c in _token(keys))[:140]
@@ -39,7 +41,9 @@ class PlanMarkers:
     def skip_reason(self, item) -> str:
         checks = [(item.id, "计划 ID")]
         if not isinstance(item, OneOffPlan):
-            checks.append((item.task_keys, "相同任务组合"))
+            keys = select_plan(item, self.moment.date().isoformat(), self.one_offs).keys
+            if keys:
+                checks.append((keys, "相同任务组合"))
         for key, source in checks:
             path = self.path(key)
             if path.is_file():

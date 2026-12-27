@@ -171,6 +171,7 @@ def run_ap_vendor_test(
     def stop() -> bool:
         return bool(stop_check and stop_check())
 
+    settings = load_settings(strict=True)
     if find_game_window(get_game("ap")) is None:
         from .ap.launcher import launch_ap
 
@@ -188,7 +189,7 @@ def run_ap_vendor_test(
     test_mode = spec.task_key in ("ap_commission_daily", "ap_home_order")
     result_dict = run_ap_task(
         spec.task_key,
-        load_settings(),
+        settings,
         on_log=on_log,
         on_status=on_status,
         stop_requested=stop,
@@ -217,7 +218,7 @@ def run_sp_vendor_test(
     test_mode = spec.task_key in ("sp_training", "sp_coffee")
     result_dict = run_sp_task(
         spec.task_key,
-        load_settings(),
+        load_settings(strict=True),
         on_log=on_log,
         on_status=on_status,
         stop_requested=stop,
@@ -245,7 +246,7 @@ def run_nte_energy_probe(
     on_log("排球清活力探测：只读取地图活力余额，不进入球场、不开赛（不消耗活力）")
     on_status("只读活力余额")
     result_dict = run_volleyball_energy_task(
-        load_settings(), on_log, stop, probe_only=True
+        load_settings(strict=True), on_log, stop, probe_only=True
     )
     balance = result_dict.get("balance")
     reason = str(result_dict.get("reason") or "")
@@ -409,10 +410,10 @@ class TestRunWorker(QObject):
         try:
             from . import child_session
 
-            location = self.location
-            if location is not None and location.game_key != spec.game:
+            location = self.location or child_session.resolve_location(spec.game)
+            if location.game_key != spec.game:
                 raise ValueError("测试项与运行位置不匹配")
-            if location is not None and location.remote:
+            if location.remote:
                 manager = child_session.get_manager()
                 response = manager.run_step(
                     "run_test", {"test_key": spec.key, "game_key": spec.game},

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ..modules import REGISTRY
+from ..settings_io import SettingsError
 from ..modules.base import TaskCatalog
 from ..plans import OneOffPlan, Plan, normalize_plan_keys, one_off_games_on, strip_one_off_games
 from ..tasks import get_spec, group_by_game
@@ -57,9 +58,9 @@ class CompiledPlan:
         return [(step.kind, list(step.keys)) for step in self.steps]
 
 
-def compile_plan(selection: Selection, *, nte_extras=None) -> CompiledPlan:
+def compile_plan(selection: Selection, *, nte_extras=None, issues=None) -> CompiledPlan:
     """读取模块声明并展开操作，执行位置由步骤开始时的会话绑定决定。"""
-    groups = _expand(normalize_plan_keys(selection.keys), nte_extras=nte_extras)
+    groups = _expand(normalize_plan_keys(selection.keys), nte_extras=nte_extras, issues=issues)
     return CompiledPlan(selection, tuple(
         CompiledStep(kind, plan_target_game(kind, keys), tuple(keys)) for kind, keys in groups
     ))
@@ -130,11 +131,11 @@ def has_following_client(keys, groups) -> bool:
     )
 
 
-def build_plan_groups(keys: list[str], *, nte_extras: list[str] | None = None) -> list[Step]:
-    return compile_plan(Selection(tuple(keys)), nte_extras=nte_extras).groups()
+def build_plan_groups(keys: list[str], *, nte_extras: list[str] | None = None, issues=None) -> list[Step]:
+    return compile_plan(Selection(tuple(keys)), nte_extras=nte_extras, issues=issues).groups()
 
 
-def _expand(keys: list[str], *, nte_extras=None) -> list[Step]:
+def _expand(keys: list[str], *, nte_extras=None, issues=None) -> list[Step]:
     """Turn the ordered schedule keys into executable plan groups.
 
     - 模块每日入口（``daily_entry()``）单独成组：引擎类每日（如鸣潮每日）编译为
@@ -147,6 +148,8 @@ def _expand(keys: list[str], *, nte_extras=None) -> list[Step]:
     # 兼容旧计划同时含每日入口和同一主任务的独立卡片。
     pending = set(ordered)
     seen: set[str] = set()
+    invalid_games = set()
+    checked_games = set()
     for key in ordered:
         if not key or key in seen:
             continue
@@ -154,16 +157,33 @@ def _expand(keys: list[str], *, nte_extras=None) -> list[Step]:
             spec = get_spec(key)
             module = REGISTRY.get(spec.game)
         except KeyError:
-            spec = None
-            module = None
-        if module is not None and module.daily_alias == key and module.daily_entry() in pending:
+            if issues is None:
+                raise
+            issues.append(f"未识别的计划任务：{key}")
             continue
-        if module is not None and module.daily_entry() == key:
+        if issues is not None and module.key not in checked_games:
+            checked_games.add(module.key)
+            try:
+                module.validate_run_settings()
+            except SettingsError as exc:
+                invalid_games.add(module.key)
+                issues.append(f"{module.profile.name}未启动：{exc}")
+        if module.key in invalid_games:
+            continue
+        if module.daily_alias == key and module.daily_entry() in pending:
+            continue
+        if module.daily_entry() == key:
             if spec.kind == "engine":
                 plans.append((ENGINE_STEP, [key]))
                 seen.add(key)
                 continue
-            actions = module.daily_actions()
+            try:
+                actions = module.daily_actions()
+            except SettingsError as exc:
+                if issues is None:
+                    raise
+                issues.append(f"{spec.name}未启动：{exc}")
+                continue
             if nte_extras is not None and not module.daily_alias:
                 actions = [key, *nte_extras]
             group = []
@@ -180,8 +200,10 @@ def _expand(keys: list[str], *, nte_extras=None) -> list[Step]:
             seen.add(key)
             if group:
                 plans.append((WORKER_STEP, group))
+            elif not actions and issues is not None:
+                issues.append(f"{spec.name}无可执行项，请检查每日设置。")
             continue
-        game = get_spec(key).game
+        game = spec.game
         previous = plans[-1] if plans else None
         if (
             previous is not None

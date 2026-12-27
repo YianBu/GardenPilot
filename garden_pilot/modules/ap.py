@@ -149,6 +149,11 @@ class ApModule(BaseGameModule):
             ),
         )
 
+    def validate_run_settings(self) -> None:
+        from ..ap.settings import load_settings
+
+        load_settings(create_missing=False, strict=True)
+
     def daily_entry(self) -> str:
         return "ap_daily"
 
@@ -163,7 +168,7 @@ class ApModule(BaseGameModule):
     def daily_actions(self) -> list[str]:
         from ..ap.settings import daily_actions, load_settings
 
-        settings = load_settings(create_missing=False)
+        settings = load_settings(create_missing=False, strict=True)
         selected = list(settings.extra_tasks)
         selected.extend(settings.daily_tasks)
         return daily_actions(selected)

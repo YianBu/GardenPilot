@@ -58,6 +58,17 @@ class DnaModule(BaseGameModule):
             ("dna_daily", "二重螺旋每日", "二重螺旋每日：自动完成夜航手册 3 轮与每日领奖。"),
         )
 
+    def validate_run_settings(self) -> None:
+        from ..dna.settings import (
+            DAILY_COMBAT_CONFIGS, DAILY_COMBAT_DEFAULTS, load_mijin_task_config, load_settings, load_task_config,
+        )
+
+        settings = load_settings(strict=True)
+        for name in DAILY_COMBAT_CONFIGS:
+            load_task_config(name, DAILY_COMBAT_DEFAULTS, strict=True)
+        if "mijin" in settings.extra_tasks:
+            load_mijin_task_config(strict=True)
+
     def daily_entry(self) -> str:
         return "dna_daily"
 

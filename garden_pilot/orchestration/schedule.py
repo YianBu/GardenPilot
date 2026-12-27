@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from copy import copy
+from enum import Enum
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
@@ -12,6 +13,14 @@ from ..plans import OneOffPlan, Plan, occurrence_key, queue_expired
 from .plan import Selection, select_plan
 
 Item = Plan | OneOffPlan
+
+
+class StartResult(Enum):
+    FAILED = "failed"
+    EMPTY = "empty"
+
+    def __bool__(self):
+        return False
 
 
 def _identity(item: Item):
@@ -64,8 +73,12 @@ class ScheduleQueue:
         today = now.date().isoformat()
         self.seen.intersection_update(key for key in self.seen if key.startswith(today + "|"))
         queued = {(type(item), item.id) for item in self.waiting}
-        ordered = sorted(plans, key=lambda item: (item.time_text, item.name))
-        for item in [*ordered, *one_offs]:
+        # 同刻沿用常规计划优先，跨类型补跑按实际触发时刻排序。
+        ordered = sorted((*plans, *one_offs), key=lambda item: (
+            (item.scheduled_at() if isinstance(item, OneOffPlan) else item.scheduled_today(now)) or datetime.max,
+            isinstance(item, OneOffPlan), item.name,
+        ))
+        for item in ordered:
             single = isinstance(item, OneOffPlan)
             if not single and (not item.enabled or not item.active_task_keys):
                 continue
@@ -105,7 +118,7 @@ class ScheduleQueue:
         return None
 
     def dispatch(self, snapshot: ScheduleSnapshot, *, marked, selected, mark_done, start, log) -> bool:
-        """一次最多尝试启动一项。返回 False 表示队列已耗尽，可以处理延后任务。"""
+        """跳过无法启动的计划，一次最多启动一项。返回 False 表示队列已耗尽，可以处理延后任务。"""
         day = snapshot.now.date().isoformat()
         while request := self.next_request(snapshot.one_offs, day, marked):
             item = request.item
@@ -115,15 +128,23 @@ class ScheduleQueue:
                 log(f"一次性计划接管：主计划「{item.name}」今日由一次性计划执行，跳过本次运行。")
                 continue
             started = start(list(request.selection.keys), item.name, marker=item.id, plan=item)
+            if isinstance(started, StartResult):
+                reason = "无可执行项" if started is StartResult.EMPTY else "启动失败"
+                log(f"{_label(item)}「{item.name}」{reason}，继续检查下一项。")
+                continue
             self.after_attempt(item, started, log)
             return True
         return False
 
     def after_attempt(self, item: Item, started: bool, log: Callable):
-        """锁冲突时等待项回队首。同一批中不等待的其余项按原规则跳过。"""
+        """补跑不同时刻的任务不互相挤掉。同刻冲突或运行锁被占用时才应用等待选项。"""
         if not started:
             self.waiting.insert(0, item)
+        kept = []
         for pending in self.waiting:
-            if not pending.wait_previous:
+            conflict = not started or getattr(pending, "_queued_for", None) == getattr(item, "_queued_for", None)
+            if conflict and not pending.wait_previous:
                 log(f"{_label(pending)}「{pending.name}」不等待前序任务，本次跳过。")
-        self.waiting[:] = [pending for pending in self.waiting if pending.wait_previous]
+            else:
+                kept.append(pending)
+        self.waiting[:] = kept

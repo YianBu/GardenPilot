@@ -258,7 +258,7 @@ def main() -> int:
         print("首次运行若停在登录页，请在弹出的 Edge 里登录一次；登录状态会保存在本机。", flush=True)
 
         def run_mijin(weekly):
-            started = datetime.now()
+            started, tick = datetime.now(), time.monotonic()
             task_holder["task"] = weekly
             weekly.weekly_progress_check = True
             set_state("检查迷津进度")
@@ -271,10 +271,10 @@ def main() -> int:
                     raise RuntimeError(error or "迷津周进度或奖励未确认")
             except Exception as exc:
                 rows.append(result("dna_mijin", "迷津", "uncertain", exc,
-                                   game="dna", weekly=True, started=started))
+                                   game="dna", weekly=True, started=started, seconds=time.monotonic() - tick))
                 raise
             rows.append(result("dna_mijin", "迷津", "success", "36000/36000，行迹奖励已核验",
-                               game="dna", weekly=True, started=started))
+                               game="dna", weekly=True, started=started, seconds=time.monotonic() - tick))
 
         if args.task == "dna_daily":
             from garden_pilot.dna.engine.daily import (
@@ -291,7 +291,7 @@ def main() -> int:
             from garden_pilot.dna.settings import HEDGE as DNA_HEDGE
             from garden_pilot.dna.settings import load_settings as load_dna_settings
 
-            dna_settings = load_dna_settings()
+            dna_settings = load_dna_settings(strict=True)
             force_close = bool(dna_settings.exit_after)
             target_modes = [
                 MODE_HEDGE if target == DNA_HEDGE else MODE_DEFENCE
@@ -312,11 +312,12 @@ def main() -> int:
             mijin_pending = mijin_scheduled and "mijin" not in skip_steps
             if battle_skip:
                 print("夜航手册今日已完成，跳过战斗。", flush=True)
-                rows.append(result("battle", "夜航手册", "already", "今日已完成，已跳过", game="dna"))
+                rows.append(result("battle", "夜航手册", "already", "今日已完成，已跳过", game="dna", seconds=0))
                 target_modes = []
 
             entry = task
             for target_mode in target_modes:
+                started, tick = datetime.now(), time.monotonic()
                 completed = False
                 rounds = 0
                 counted = False
@@ -388,7 +389,8 @@ def main() -> int:
                     rounds = max(rounds, int(getattr(combat, "daily_rounds", 0)))
                     counted = getattr(combat, "_daily_settlement_counted", False)
                     if getattr(combat, "daily_done", False) and not (combat_error or _task_error(combat)):
-                        rows.append(result("battle", label, "success", "已完成 3 轮", game="dna", attempts=attempt))
+                        rows.append(result("battle", label, "success", "已完成 3 轮", game="dna", attempts=attempt,
+                                           started=started, seconds=time.monotonic() - tick))
                         completed = True
                         break
                     print(f"每日战斗第 {attempt} 次未打满 3 轮，重试", flush=True)
@@ -398,7 +400,8 @@ def main() -> int:
                         pass
 
                 if not completed:
-                    rows.append(result("battle", label, "failed", "重试后未确认 3 轮", game="dna", attempts=5))
+                    rows.append(result("battle", label, "failed", "重试后未确认 3 轮", game="dna", attempts=5,
+                                       started=started, seconds=time.monotonic() - tick))
                     raise RuntimeError(f"每日{label}重试 5 次仍未完成")
 
             claims_pending = [
@@ -420,8 +423,9 @@ def main() -> int:
             for index, (key, name, cls, flag) in enumerate(claims):
                 if key in skip_steps:
                     print(f"{name}今日已完成，跳过领奖。", flush=True)
-                    rows.append(result(key, name, "already", "今日已完成，已跳过", game="dna"))
+                    rows.append(result(key, name, "already", "今日已完成，已跳过", game="dna", seconds=0))
                     continue
+                started, tick = datetime.now(), time.monotonic()
                 claim = app.get_onetime_task(cls)
                 task_holder["task"] = claim
                 set_state("每日领奖" if key == "claim" else name + "领奖")
@@ -442,11 +446,13 @@ def main() -> int:
                         print(f"{name}第 {attempt} 次未确认：{exc}", flush=True)
                         if attempt < 3 and not claim.info.get(flag) and not getattr(claim, "claim_pending", False):
                             continue
-                        rows.append(result(key, name, "uncertain", exc, game="dna", attempts=attempt))
-                        rows.extend(result(k, n, "blocked", "上一项未核验", game="dna", attempts=0)
+                        rows.append(result(key, name, "uncertain", exc, game="dna", attempts=attempt,
+                                           started=started, seconds=time.monotonic() - tick))
+                        rows.extend(result(k, n, "blocked", "上一项未核验", game="dna", attempts=0, seconds=0)
                                     for k, n, _, _ in claims[index+1:] if k not in skip_steps)
                         raise
-                    rows.append(result(key, name, "success", "领奖流程已核验", game="dna", attempts=attempt))
+                    rows.append(result(key, name, "success", "领奖流程已核验", game="dna", attempts=attempt,
+                                       started=started, seconds=time.monotonic() - tick))
                     break
 
             if mijin_scheduled:
@@ -454,7 +460,7 @@ def main() -> int:
                     print("迷津今日已完成，跳过。", flush=True)
                     rows.append(result(
                         "dna_mijin", "迷津", "already", "今日已完成，已跳过",
-                        game="dna", weekly=True,
+                        game="dna", weekly=True, seconds=0,
                     ))
                 else:
                     from garden_pilot.dna.engine.mijin import DnaMijinWeeklyTask
@@ -464,11 +470,10 @@ def main() -> int:
                     # 周常任务是 AutoMijinTask 的子类，gpcore 会读它自己那份旧配置
                     # （DnaMijinWeeklyTask.json）。设置页改的是 AutoMijinTask.json，
                     # 这里以设置页那份为准覆盖，轮次/超时/手法才跟界面一致。
-                    try:
-                        for key, value in load_mijin_task_config().items():
-                            weekly.config[key] = value
-                    except Exception as error:  # noqa: BLE001 - keep the task defaults
-                        print(f"迷津周常检查读取设置失败：{error}", flush=True)
+                    for key, value in load_mijin_task_config(strict=True).items():
+                        weekly.config[key] = value
+                        if weekly.config.get(key) != value:
+                            raise RuntimeError(f"迷津设置未生效：{key}")
                     run_mijin(weekly)
             success = True
         elif args.task == "dna_mijin":

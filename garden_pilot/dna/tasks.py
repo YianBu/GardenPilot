@@ -14,6 +14,10 @@ class DnaEngineTask(PilotTask):
     requires_foreground = False
 
     def run(self) -> None:
+        from .settings import load_settings
+
+        if self.task_key == "dna_daily":
+            load_settings(strict=True)
         self.log_info(f"开始{self.name}")
         self.step_results = []
         self.failure_state = "uncertain"

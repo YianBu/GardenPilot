@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..paths import CONFIG_DIR
+from ..settings_io import read_object, save_object
 from .assets import nte_asset
 
 SETTINGS_PATH = CONFIG_DIR / "nte.json"
@@ -259,23 +260,20 @@ def _coerce(value, default):
         return default
 
 
-def load_settings(path: Path | None = None, *, create_missing: bool = True) -> NteSettings:
+def load_settings(path: Path | None = None, *, create_missing: bool = True, strict: bool = False) -> NteSettings:
     """Read config/nte.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
     defaults = NteSettings()
-    if not target.exists():
-        if not create_missing:
-            return defaults
-        try:
-            save_settings(defaults, target)
-        except OSError:
-            pass
+    raw = read_object(target, strict=strict, defaults=vars(defaults))
+    if raw is None:
+        if create_missing:
+            try:
+                save_settings(defaults, target)
+            except OSError:
+                if strict:
+                    raise
         return defaults
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return defaults
-    if not isinstance(raw, dict):
+    if not raw:
         return defaults
     values = {}
     for item in fields(NteSettings):
@@ -348,7 +346,5 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True) -> N
 
 def save_settings(settings: NteSettings, path: Path | None = None) -> Path:
     target = Path(path) if path else SETTINGS_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(asdict(settings), ensure_ascii=False, indent=2) + "\n"
-    target.write_text(text, encoding="utf-8")
+    save_object(target, asdict(settings), defaults=vars(NteSettings()))
     return target

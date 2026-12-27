@@ -492,7 +492,13 @@ class CommissionDailyTask(BaseGameTask):
                 self.sleep(0.1)
                 continue
 
+    def _record_phase(self, name):
+        callback = getattr(getattr(self, "executor", None), "_garden_phase", None)
+        if callable(callback):
+            callback(name)
+
     def run_once(self, previous: EventStage | None = None):
+        self._record_phase("委托导航与入场")
         stage = self.commission_name
         use_game_auto = self._sub_task_cfg("使用游戏内自动战斗")
         group = self.commission_types[stage]
@@ -509,6 +515,7 @@ class CommissionDailyTask(BaseGameTask):
             initial_auto = self._enter_daily(COMMISSION_PAGES[group], names)
             cost = COMMISSION_COSTS[group]
 
+        self._record_phase("委托战斗")
         if not use_game_auto:
             self._fight_commission(EVENT_OBJECTIVE_BOX if event else COMMISSION_OBJECTIVE_BOX)
 
@@ -542,6 +549,7 @@ class CommissionDailyTask(BaseGameTask):
                 frame=frame,
                 thresholds=COMMISSION_RETURN_BUTTON,
             ):
+                self._record_phase("委托返回")
                 settled = True
                 if ctx:
                     ctx.pending_review = ""
@@ -554,6 +562,7 @@ class CommissionDailyTask(BaseGameTask):
                 frame=frame,
                 thresholds=CHEST_CLAIM_BUTTON,
             ):
+                self._record_phase("委托结算")
                 power = self._read_power(frame, power_box)
                 # 入场至开箱尚未扣费。若少读高位会降低倍率，先等体力刷新，不能直接按低倍领取。
                 if (not settled and submitted_power is None and power is not None
@@ -617,6 +626,8 @@ class CommissionDailyTask(BaseGameTask):
             f"{'已识别' if button is not None else '未识别'} · 停在开战前（未消耗体力）"
         )
         self.daily_summary = summary
+        if button is not None:
+            self._garden_preview_receipt = "ap_commission_daily"
         self.info["委托每日结算"] = "测试模式：" + summary
         self.log_info("委托每日测试：" + summary)
         self.ui_ensure(page_main)
@@ -627,7 +638,7 @@ class CommissionDailyTask(BaseGameTask):
         self._entry_power = 0
         self._multipliers = []
         self._pending_claim = None
-        if (self.config or {}).get(TEST_MODE_KEY) is True:
+        if getattr(self, "_garden_preview_only", False) is True or (self.config or {}).get(TEST_MODE_KEY) is True:
             self._run_preview()
             return
         if self.commission_type == "event":
@@ -636,6 +647,7 @@ class CommissionDailyTask(BaseGameTask):
                 previous = self.run_once(previous)
                 if previous is None:
                     return
+        self._record_phase("委托导航与入场")
         self.ui_ensure(COMMISSION_PAGES[self.commission_type])
         while self._get_power() >= COMMISSION_COSTS[self.commission_type]:
             self.run_once()

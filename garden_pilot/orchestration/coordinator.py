@@ -42,10 +42,10 @@ class RunCoordinator:
         state._run_location = None
         state._active_auto_game = ""
         state._active_auto_label = state._active_auto_step = None
-        state._auto_run_failed = False
+        state._auto_run_failed = not bool(self.run.pending)
         state._auto_summaries = []
         state._auto_started_at = started_at
-        state._auto_error = ""
+        state._auto_error = "" if self.run.pending else "没有可执行的计划模块"
         state._auto_plans = self.run.pending
         state._auto_sequence_active = bool(self.run.pending)
         return self.run.pending

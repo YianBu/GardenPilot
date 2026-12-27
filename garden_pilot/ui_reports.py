@@ -288,7 +288,7 @@ class ReportsPage(QWidget):
 
     def _repair_reports(self) -> None:
         try:
-            stats = check_history(repair=True)
+            stats = check_history(repair=True, details=True)
         except OSError as exc:
             QMessageBox.warning(self, "运行报告", f"无法保存报告索引：{exc}")
             return
@@ -296,7 +296,8 @@ class ReportsPage(QWidget):
         QMessageBox.information(
             self, "运行报告",
             f"已补全 {stats['repaired']} 条记录，保留 {stats['legacy']} 份旧版报告，"
-            f"跳过 {stats['damaged']} 个不完整目录。",
+            f"跳过 {stats['damaged']} 个不完整目录。"
+            + "".join(f"\n{row['folder']} · {row['reason']}" for row in stats.get("details", [])),
         )
 
     def _cleanup_reports(self) -> None:

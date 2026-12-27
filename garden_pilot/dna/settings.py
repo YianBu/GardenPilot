@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..paths import CONFIG_DIR
+from ..settings_io import read_object, save_object, SettingsError
 
 SETTINGS_PATH = CONFIG_DIR / "dna_daily.json"
 
@@ -42,14 +42,11 @@ def dna_task_config_path(name: str) -> Path:
     return CONFIG_DIR / "dna" / f"{name}.json"
 
 
-def load_task_config(name: str, defaults: dict | None = None) -> dict:
+def load_task_config(name: str, defaults: dict | None = None, *, strict=False) -> dict:
     """Read one DNA engine task config, overlaying it on *defaults*."""
     values = dict(defaults or {})
-    try:
-        raw = json.loads(dna_task_config_path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return values
-    if isinstance(raw, dict):
+    raw = read_object(dna_task_config_path(name), strict=strict, defaults=defaults or None)
+    if raw:
         values.update(raw)
     return values
 
@@ -57,13 +54,9 @@ def load_task_config(name: str, defaults: dict | None = None) -> dict:
 def save_task_config(name: str, values: dict) -> Path:
     """Merge *values* into an existing task config and write it back."""
     target = dna_task_config_path(name)
-    cfg = load_task_config(name, {})
+    cfg = read_object(target) or {}
     cfg.update(values)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    save_object(target, cfg)
     return target
 
 
@@ -78,8 +71,8 @@ def save_daily_combat_config(values: dict) -> None:
         save_task_config(name, payload)
 
 
-def load_mijin_task_config() -> dict:
-    return load_task_config(MIJIN_TASK_CONFIG, MIJIN_TASK_DEFAULTS)
+def load_mijin_task_config(*, strict=False) -> dict:
+    return load_task_config(MIJIN_TASK_CONFIG, MIJIN_TASK_DEFAULTS, strict=strict)
 
 
 def save_mijin_task_config(values: dict) -> None:
@@ -94,14 +87,16 @@ class DnaDailySettings:
     exit_after: bool = False
 
 
-def load_settings(path: Path | None = None) -> DnaDailySettings:
+def load_settings(path: Path | None = None, *, strict=False) -> DnaDailySettings:
     target = Path(path) if path else SETTINGS_PATH
     defaults = DnaDailySettings()
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    raw = read_object(target, strict=strict, defaults=vars(defaults))
+    if not raw:
         return defaults
-    if not isinstance(raw, dict):
+    if strict and (not raw.get("targets") or any(
+            target not in (HEDGE, DEFENCE) for target in raw["targets"])):
+        raise SettingsError(f"{target.name} 战斗目标无效，请重新选择。")
+    if not isinstance(raw.get("targets", []), list) or not isinstance(raw.get("extra_tasks", []), list):
         return defaults
     targets = [str(item) for item in raw.get("targets", defaults.targets)]
     targets = [item for item in targets if item in (HEDGE, DEFENCE)]
@@ -116,9 +111,5 @@ def load_settings(path: Path | None = None) -> DnaDailySettings:
 
 def save_settings(settings: DnaDailySettings, path: Path | None = None) -> Path:
     target = Path(path) if path else SETTINGS_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(asdict(settings), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    save_object(target, asdict(settings), defaults=vars(DnaDailySettings()))
     return target

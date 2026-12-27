@@ -26,6 +26,7 @@ from ..tasks import (
 )
 from .plan import ENGINE_STEP, build_plan_groups, current_actions, pending_group, plan_target_game
 from .coordinator import RunCoordinator
+from .schedule import StartResult
 from .serial import Advance
 from .state import GameReleaseWait, ReleaseDecision, any_run_active, execution_busy
 
@@ -41,6 +42,7 @@ class AutoSequence(RunCoordinator):
         self.timing = None
         self._wait_token = None
         self._startup_error = False
+        self._compile_issues = []
 
     def _later(self, delay, callback):
         def invoke():
@@ -53,13 +55,15 @@ class AutoSequence(RunCoordinator):
         QTimer.singleShot(delay, self.guarded(invoke))
 
     def build_auto_plans(self, keys: list[str]):
-        return build_plan_groups(keys)
+        self._compile_issues = []
+        return build_plan_groups(keys, issues=self._compile_issues)
 
     def try_auto_lock(self, quiet: bool = False) -> bool:
         """Acquire the cross-process lock or schedule a retry when waiting."""
         try:
             acquired = self.lease.acquire(self.win._auto_lock)
         except Exception as exc:
+            self._startup_error = True
             self.win.append_log(f"自动模式：运行锁初始化失败，未启动：{exc}")
             if not quiet:
                 self._skip_auto_start()
@@ -300,7 +304,8 @@ class AutoSequence(RunCoordinator):
             return
         if self.drain(time.monotonic()):
             self._waiting_since = time.monotonic()
-            self._later(1200, self.win._auto_advance_when_idle)
+            # 下一轮事件循环即检查，poll 仍会等待执行器和会话释放。
+            self._later(0, self.win._auto_advance_when_idle)
 
     def advance_when_idle(self) -> None:
         if not self.state._auto_sequence_active or self.run is None:
@@ -430,7 +435,16 @@ class AutoSequence(RunCoordinator):
         self.timing = None
         self.begin_run(keys, self.build_auto_plans(list(keys)),
                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"), exit_after=exit_after)
+        if self._compile_issues:
+            self.state._auto_run_failed = True
+            self.state._auto_error = "；".join(self._compile_issues)
+            self.win.append_log(self.state._auto_error)
+            self.win._append_schedule_log(self.state._auto_error)
         if not self.state._auto_plans:
+            self._empty_plan = True
+            limits = getattr(self.state, "_plan_limits", None)
+            if limits is not None:
+                limits.cancel()
             self.win.append_log("自动模式：没有可执行的每日任务，跳过。")
             self.win._append_schedule_log("没有可执行的计划模块，跳过。")
             self.win._finish_auto_sequence()
@@ -538,7 +552,7 @@ class AutoSequence(RunCoordinator):
             self.startup_failed(exc)
             return False
 
-    def dispatch(self, keys, name, marker=None, plan=None) -> bool:
+    def dispatch(self, keys, name, marker=None, plan=None) -> bool | StartResult:
         """为这次派发固定超时和完成选项，启动失败时撤销其定时器。"""
         from .plan_limits import PlanLimits
 
@@ -550,10 +564,13 @@ class AutoSequence(RunCoordinator):
         queued_at = getattr(plan, "_queued_at", None)
         self._waiting_since = queued_at if isinstance(queued_at, (int, float)) else None
         limits = self.state._plan_limits = PlanLimits(self.win, plan)
+        self._startup_error = self._empty_plan = False
         started = False
         try:
             started = self.start_background_plan(keys, name, marker=marker)
-            return started
+            if self._empty_plan:
+                return StartResult.EMPTY
+            return StartResult.FAILED if self._startup_error else started
         finally:
             if not started:
                 self._waiting_since = None
@@ -569,6 +586,8 @@ class AutoSequence(RunCoordinator):
             return False
         keys = normalize_plan_keys(keys)
         if not self.win._try_auto_lock(quiet=True):
+            if self._startup_error:
+                return False
             now = time.time()
             if now - self.win._schedule_skip_logged_at >= 60.0:
                 self.win._schedule_skip_logged_at = now

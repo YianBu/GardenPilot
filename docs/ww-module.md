@@ -8,7 +8,7 @@
 | --- | --- |
 | `garden_pilot/ww/__init__.py` | 对外导出设置、桥接与路径入口 |
 | `garden_pilot/ww/paths.py` | `ENGINE_DIR`、`RUNTIME_DIR`、`ROOT`、配置与日志路径 |
-| `garden_pilot/ww/settings.py` | 每日任务默认设置、`config/daily_settings.json` 读写、引擎 JSON 配置生成 |
+| `garden_pilot/ww/settings.py` | 每日任务默认设置、`config/daily_settings.json` 读写、引擎 JSON 配置生成。运行时使用 `config/ww/`，从 `ww/engine/configs/` 补齐缺少的文件，保留已有本机配置 |
 | `garden_pilot/ww/bridge.py` | 启动引擎、日志跟踪、进度监控、启动等待提示与引擎错误转换 |
 | `garden_pilot/ww/runtime.py` | `WwEngineWorker`、`WwEngineController` 与线程启动辅助 |
 | `garden_pilot/ww/runner.py` | 周常乐园状态机 `GardenRunner` |

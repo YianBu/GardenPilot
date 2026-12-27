@@ -40,7 +40,7 @@ class OfflineRunner(RunnerServer):
     def _unsupported(self, *args):
         raise RuntimeError("Offline probe only supports simulated worker tasks")
 
-    _windows = _run_launch = _run_engine = _run_close = _unsupported
+    _windows = _run_test = _run_launch = _run_engine = _run_close = _unsupported
 
 
 class _LoopbackClient(RunnerClient):

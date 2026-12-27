@@ -150,6 +150,9 @@ class BaseGameModule:
         return resolve_task_factory(spec.factory)
 
     # -------------------------------------------------------------- 每日入口
+    def validate_run_settings(self) -> None:
+        """启动前核对持久化设置，未创建配置的游戏可采用初始值。"""
+
     def daily_entry(self) -> str:
         """该游戏的每日计划模块 key；没有每日模块时返回空字符串。"""
         entries = self.schedule_modules()

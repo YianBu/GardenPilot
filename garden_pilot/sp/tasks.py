@@ -29,7 +29,7 @@ class SpEngineTask(PilotTask):
         return getattr(self, "_safe", False)
 
     def run(self) -> None:
-        settings = load_settings()
+        settings = load_settings(strict=True)
         self.log_info(f"开始{self.name}")
         self.status("启动引擎")
         if self.key == "sp_coffee":
@@ -47,6 +47,7 @@ class SpEngineTask(PilotTask):
             on_status=self.status,
             stop_requested=self.stopped,
         )
+        self.timings = list(result.get("timings") or ())
         if self.stopped() or result.get("stopped"):
             self.status("已停止")
             raise StopRequested()
@@ -143,7 +144,7 @@ class SpHotelTask(SpEngineTask):
     group = "周常任务"
 
     def run(self) -> None:
-        settings = load_settings()
+        settings = load_settings(strict=True)
         self.log_info(f"开始{self.name}")
         self.status(self.name)
         result = run_sp_task(
@@ -153,6 +154,7 @@ class SpHotelTask(SpEngineTask):
             on_status=self.status,
             stop_requested=self.stopped,
         )
+        self.timings = list(result.get("timings") or ())
         if self.stopped() or result.get("stopped"):
             self.status("已停止")
             raise StopRequested()
@@ -204,6 +206,7 @@ class SpHotelTask(SpEngineTask):
             stop_requested=self.stopped,
             min_entry_energy=minimum,
         )
+        self.timings.extend(daily.get("timings") or ())
         if self.stopped() or daily.get("stopped"):
             return False, "补跑历练已停止", False
         dinfo = daily.get("info") or {}

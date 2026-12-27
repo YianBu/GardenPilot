@@ -110,7 +110,7 @@ class RunnerClient:
                     info,
                     **{
                         key: reply.get(key)
-                        for key in ("pid", "session", "elevated", "version")
+                        for key in ("pid", "session", "elevated", "version", "build")
                         if key in reply
                     },
                 )

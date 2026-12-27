@@ -186,10 +186,14 @@ class PilotTask:
     def screenshot(self, name: str) -> None:
         if self.frame is None:
             return
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        output = LOG_DIR / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        folder = LOG_DIR / "screenshots"
+        output = folder / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns() % 1000000000:09d}.png"
         try:
-            cv2.imwrite(str(output), self.frame)
+            folder.mkdir(parents=True, exist_ok=True)
+            ok, encoded = cv2.imencode(".png", self.frame)
+            if not ok:
+                raise OSError("PNG 编码失败")
+            output.write_bytes(encoded.tobytes())
             self.log_info(f"已保存截图：{output}")
         except Exception as exc:  # noqa: BLE001 - diagnostics only
             self.log_warning(f"保存截图失败：{exc}")

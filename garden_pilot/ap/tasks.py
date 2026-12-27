@@ -44,7 +44,7 @@ class ApEngineTask(PilotTask):
             self.status("已完成")
 
     def run(self) -> None:
-        settings = load_settings()
+        settings = load_settings(strict=True)
         self.log_info(f"开始{self.name}")
         self.status("启动引擎")
         if self.key != "ap_daily":
@@ -57,6 +57,7 @@ class ApEngineTask(PilotTask):
             on_status=self.status,
             stop_requested=self.stopped,
         )
+        self.timings = list(result.get("timings") or ())
         if self.stopped() or result.get("stopped"):
             self.status("已停止")
             raise StopRequested()

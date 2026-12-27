@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 
-from .paths import CONFIG_DIR, SETTINGS_PATH
+from .paths import CONFIG_DIR, DEFAULT_CONFIG_DIR, SETTINGS_PATH
+from ..settings_io import SettingsError, read_object, save_object
 
 
 FARM_CULTIVATION = "Cultivation Target"
@@ -46,43 +46,36 @@ DEFAULT_SETTINGS = {
 }
 
 
-def load_settings() -> dict:
+def load_settings(*, strict=False) -> dict:
     settings = dict(DEFAULT_SETTINGS)
-    try:
-        if SETTINGS_PATH.is_file():
-            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                settings.update({key: data[key] for key in settings if key in data})
-    except Exception:
-        pass
+    data = read_object(SETTINGS_PATH, strict=strict, defaults=settings) or {}
+    settings.update({key: data[key] for key in settings if key in data})
+    if strict and data and data.get("farm") not in (FARM_CULTIVATION, FARM_TACET, FARM_FORGERY, FARM_SIMULATION):
+        raise SettingsError("鸣潮每日目标无效，已取消执行。")
     return settings
 
 
 def save_settings(settings: dict) -> None:
-    try:
-        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_PATH.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    save_object(SETTINGS_PATH, settings, defaults=DEFAULT_SETTINGS)
 
 
 def _read_json(name: str) -> dict:
-    path = CONFIG_DIR / name
-    try:
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        pass
-    return {}
+    return read_object(CONFIG_DIR / name) or {}
 
 
 def _write_json(name: str, data: dict) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    (CONFIG_DIR / name).write_text(
-        json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8"
-    )
+    save_object(CONFIG_DIR / name, data, indent=4)
+
+
+def seed_engine_configs() -> None:
+    """只在首次使用时从随附引擎导入配置，保留已有的本机设置。"""
+    for source in DEFAULT_CONFIG_DIR.glob("*.json"):
+        target = CONFIG_DIR / source.name
+        if target.exists():
+            continue
+        data = read_object(source)
+        if data is not None:
+            _write_json(source.name, data)
 
 
 def prepare_configs(settings: dict) -> None:

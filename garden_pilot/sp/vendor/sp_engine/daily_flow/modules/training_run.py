@@ -665,6 +665,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             direct_only=False, turn_probe=None, measure_turn=None, expected_energy=None, from_restart=False,
             retry_next=False, reserve=0, on_entry=None, remaining_authorization=None, auto_rate=False, single_only=False,
             charge_limit=None, reentered=False):
+    phase = getattr(task, "_garden_phase", lambda name: None)
+    phase("历练导航与入场")
     if target not in TARGETS:
         raise RuntimeError('未选择可执行的历练目标')
     if receipt is None:
@@ -1461,7 +1463,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         receipt.energy_before = baseline
         if on_entry is not None:
             on_entry(baseline, confirmed)
-        if task.config.get(PREVIEW_ONLY) is True:
+        if getattr(task, "_garden_preview_only", False) is True or task.config.get(PREVIEW_ONLY) is True:
+            task._garden_preview_receipt = "sp_training"
             raise TrainingPreview(
                 f'测试模式：{target} · 入场前精力 {baseline} · 本场计划消耗 {limit}'
                 f' · 最高难度 第 {getattr(view, "level", "?")} 阶 · 停在入场前（未消耗精力）'
@@ -1471,11 +1474,15 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         view = wait({'battle'}, 32)
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
+    if getattr(task, "_garden_preview_only", False) is True or task.config.get(PREVIEW_ONLY) is True:
+        raise RuntimeError("预览不接管已开始的战斗")
+    phase("历练战斗")
     receipt.entered = True
     task.info_set('历练', combat.run_combat(task, native, lease, journal, wait_reason=wait_for_clock,
                                           resume_wait=12, watch=training_combat_nav.recorder(task)))
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
+    phase("历练寻找奖励")
     reward = True
     reward_routes = {'reward_walk','reward_adjacent','reward_prompt',*TURNS}
     view = wait(reward_routes | search_pages, 14,
@@ -1564,10 +1571,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             receipt.charged = limit
         native.click_client('training_confirm', view.point, confirm_guard)
 
+    phase("历练扣费核验")
     result = _confirm_reward(
         journal, receipt, plan, label, check_budget=check_budget, wait=wait, hold=hold, charge=charge,
         submit=submit_reward,
     )
+    phase("历练返回或续战")
     # 结算页读不到余额：独立历练只在预计余额还够下一场最低单倍 30 时原地续战；全部消耗允许按下一场实际门槛 30 继续。
     next_floor = 30 if auto_rate else limit
     retry_price_ok = result.retry_label_cost == 30
@@ -1927,6 +1936,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
             # 全部消耗按本场可能领取的最高倍率授权。次数消耗和旧预算只减去已核验的费用。
             remaining = limits[index] if auto_rate else (policy.budget or 0) - spent
             try:
+                round_start = monotonic()
                 message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
                                   direct_only=direct_only, auto_rate=flexible, single_only=single_only,
                                   charge_limit=this_limit, expected_energy=expected, turn_probe=turn_probe,
@@ -1943,6 +1953,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                 if isinstance(error, LimitReached) and receipt is not None:
                     receipt.limit_reached = True  # 核实余额后的预留停止与预计值停止同样是正常上限
                 break
+            task.info_set(f'历练第{index+1}场用时', f'{monotonic()-round_start:.1f} 秒')
             done = current.submitted and current.verified and current.exited and current.energy_before is not None
             if policy.runs == 1:
                 return message

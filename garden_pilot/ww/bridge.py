@@ -14,13 +14,14 @@ from ..engine_scope import engine_entry
 from ..game_paths import find_wuthering_kuro_launcher, find_wuthering_launcher
 from ..window import find_game_window
 from .launcher_start import launch_ww_via_launcher
-from .paths import ENGINE_DIR, LOG_PATH, ROOT, RUNTIME_DIR
+from .paths import CONFIG_DIR, ENGINE_DIR, LOG_PATH, ROOT, RUNTIME_DIR
 from .settings import (
     FARM_CULTIVATION,
     FARM_FORGERY,
     FARM_SIMULATION,
     FARM_TACET,
     prepare_configs,
+    seed_engine_configs,
 )
 
 
@@ -319,6 +320,7 @@ def _engine_config() -> dict:
     import config  # noqa: PLC0415 - engine module
 
     cfg = dict(config.config)
+    cfg["config_folder"] = str(CONFIG_DIR)
     windows = dict(cfg.get("windows") or {})
     original_calculate = windows.get("calculate_pc_exe_path")
 
@@ -375,6 +377,7 @@ def run_engine(
         if path not in sys.path:
             sys.path.insert(0, path)
     # 本周乐园已完成时 prepare_configs 不会把它加入引擎附加任务，后续几天直接跳过。
+    seed_engine_configs()
     prepare_configs(settings)
     tail_stop = threading.Event()
     watch_done = threading.Event()

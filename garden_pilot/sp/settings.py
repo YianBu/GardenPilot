@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..paths import CONFIG_DIR
+from ..settings_io import SettingsError, read_object, save_object
 
 SETTINGS_PATH = CONFIG_DIR / "sp.json"
 SETTINGS_VERSION = 2
@@ -272,33 +272,38 @@ def daily_actions(settings: SpSettings | None = None, moment=None) -> list[str]:
 
 def save_settings(settings: SpSettings, path: Path | None = None) -> Path:
     target = Path(path) if path else SETTINGS_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(asdict(settings), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    save_object(target, asdict(settings), defaults=vars(SpSettings()))
     return target
 
 
-def load_settings(path: Path | None = None, *, create_missing: bool = True) -> SpSettings:
+def load_settings(path: Path | None = None, *, create_missing: bool = True, strict: bool = False) -> SpSettings:
     """Read config/sp.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
     defaults = SpSettings()
-    if not target.exists():
-        if not create_missing:
-            return defaults
-        try:
-            save_settings(defaults, target)
-        except OSError:
-            pass
+    raw = read_object(target, strict=strict, defaults=vars(defaults))
+    if raw is None:
+        if create_missing:
+            try:
+                save_settings(defaults, target)
+            except OSError:
+                if strict:
+                    raise
         return defaults
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    if not raw:
         return defaults
-    if not isinstance(raw, dict):
-        return defaults
+    if strict:
+        if raw.get("schema_version", 1) not in range(1, SETTINGS_VERSION + 1):
+            raise SettingsError(f"{target.name} 不支持的设置版本。")
+        if "daily_tasks" not in raw and "weekly_review_enabled" not in raw:
+            raise SettingsError(f"{target.name} 缺少每日任务选择。")
+        for key, (low, high) in _INT_BOUNDS.items():
+            if key in raw and not low <= raw[key] <= high:
+                raise SettingsError(f"{target.name} 的 {key} 超出范围。")
+        if "weekly_review_dungeon" in raw and raw["weekly_review_dungeon"] not in WEEKLY_REVIEW_DUNGEONS:
+            raise SettingsError(f"{target.name} 重案回顾副本无效。")
     values: dict = {}
+    if raw.get("schema_version") == SETTINGS_VERSION and "daily_tasks" in raw and "weekly_review_enabled" not in raw:
+        values["weekly_review_enabled"] = "sp_weekly_review" in raw["daily_tasks"]
     for item in fields(SpSettings):
         if item.name not in raw:
             continue
