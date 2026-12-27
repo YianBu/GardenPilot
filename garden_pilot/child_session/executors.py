@@ -43,13 +43,25 @@ class ChildPilotWorker(QObject):
 
     @Slot()
     def run(self) -> None:
+        try:
+            self._run_remote()
+        except Exception as exc:
+            if not self.stop_requested:
+                message = f"子会话任务异常：{exc}"
+                self.failures.append(message)
+                self.failed.emit(message)
+        finally:
+            self.finished.emit()
+
+    def _task_started(self, key):
+        self.current_key = key
+
+    def _run_remote(self) -> None:
         from . import get_manager
 
         manager = get_manager()
         if manager is None:
-            self.failed.emit("子会话管理器不可用")
-            self.finished.emit()
-            return
+            raise RuntimeError("子会话管理器不可用")
         failed_messages: list[str] = []
         params = {
             "keys": self.task_keys,
@@ -65,6 +77,7 @@ class ChildPilotWorker(QObject):
             on_log=self.log.emit,
             location=getattr(self, "location", None),
             on_status=self.status.emit,
+            on_task=self._task_started,
             on_failed=failed_messages.append,
             on_frame=self.preview.emit,
             stop_requested=lambda: self.stop_requested,
@@ -96,7 +109,6 @@ class ChildPilotWorker(QObject):
                     self.failed.emit(message)
             else:
                 self.log.emit("子会话：" + error)
-        self.finished.emit()
 
 
 class ChildLaunchWorker(QObject):
@@ -114,36 +126,37 @@ class ChildLaunchWorker(QObject):
         self.stop_event = threading.Event()
         self.ok = False
         self.cancelled = False
+        self.error = ""
 
     def stop(self) -> None:
         self.stop_event.set()
 
     @Slot()
     def run(self) -> None:
-        from . import get_manager
+        try:
+            from . import get_manager
 
-        manager = get_manager()
-        if manager is None:
-            self.log.emit("子会话：子会话管理器不可用")
-            self.finished.emit(False)
-            return
-        payload = manager.run_step(
-            "launch",
-            {"game_key": self.game_key},
-            on_log=self.log.emit,
-            location=getattr(self, "location", None),
-            stop_requested=lambda: self.stop_event.is_set(),
-        )
-        self.cancelled = bool(
-            payload.get("cancelled")
-            or payload.get("stopped")
-            or self.stop_event.is_set()
-        )
-        self.ok = bool(payload.get("ok")) and not self.cancelled
-        error = str(payload.get("error") or "")
-        if error and not self.cancelled:
-            self.log.emit("子会话：" + error)
-        self.finished.emit(self.ok)
+            manager = get_manager()
+            if manager is None:
+                raise RuntimeError("子会话管理器不可用")
+            payload = manager.run_step(
+                "launch",
+                {"game_key": self.game_key},
+                on_log=self.log.emit,
+                location=getattr(self, "location", None),
+                stop_requested=self.stop_event.is_set,
+            )
+            self.cancelled = bool(payload.get("cancelled") or payload.get("stopped"))
+            self.error = str(payload.get("error") or "")
+            self.ok = bool(payload.get("ok"))
+        except Exception as exc:
+            self.error = f"启动异常：{exc}"
+        finally:
+            self.cancelled = self.cancelled or self.stop_event.is_set()
+            self.ok = self.ok and not self.cancelled and not self.error
+            if self.error and not self.cancelled:
+                self.log.emit("子会话：" + self.error)
+            self.finished.emit(self.ok)
 
 
 class ChildLaunchExecutor(LauncherStepExecutor):

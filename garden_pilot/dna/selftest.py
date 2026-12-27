@@ -206,5 +206,8 @@ def check_dna_ui() -> None:
 
 
 def run() -> None:
-    check_dna_ui()
-    check_dna()
+    from ..selftest_kit import isolated_daily_progress
+
+    with isolated_daily_progress():
+        check_dna_ui()
+        check_dna()

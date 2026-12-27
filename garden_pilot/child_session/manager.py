@@ -69,6 +69,7 @@ class ChildSessionManager(QObject):
         self._launching_runner = False
         self._shutdown_done = False
         self._cancel_gui_calls = False
+        self._cancel_epoch = object()
 
     # ------------------------------------------------------------ GUI 线程调度
     def _is_gui_thread(self) -> bool:
@@ -77,6 +78,7 @@ class ChildSessionManager(QObject):
     def cancel_pending(self) -> None:
         """退出/强制停止时取消仍在等待界面线程的子会话调用。"""
         self._cancel_gui_calls = True
+        self._cancel_epoch = object()
         self.stop_active()
 
     def _call_gui(self, fn, timeout: float = 30.0, *, cancelled=None):
@@ -185,7 +187,9 @@ class ChildSessionManager(QObject):
         if self._runner_info.get("pid"):
             role = "管理员" if self._runner_info.get("elevated") else "普通权限"
             parts.append(f"运行器 PID {self._runner_info['pid']}（{role}）")
-        if self._busy and self._active_command:
+        if self._client.release_pending:
+            parts.append("上一步结束待确认，暂不派发新任务")
+        elif self._busy and self._active_command:
             label = _COMMAND_LABELS.get(self._active_command, self._active_command)
             parts.append(f"正在执行：{label}")
         if self._last_error:
@@ -400,6 +404,7 @@ class ChildSessionManager(QObject):
         *,
         on_log=None,
         on_status=None,
+        on_task=None,
         on_failed=None,
         stop_requested=None,
         elevate=None,
@@ -411,15 +416,21 @@ class ChildSessionManager(QObject):
             return {"ok": False, "error": "已在子会话中运行", "stopped": False, "results": [], "failures": []}
         from .client import command_failure
 
-        if stop_requested and stop_requested():
+        # 下一次连接会清除界面取消标志。旧批次的等待者仍须保持取消。
+        epoch = self._cancel_epoch
+
+        def cancelled():
+            return epoch is not self._cancel_epoch or bool(stop_requested and stop_requested())
+
+        if cancelled():
             return command_failure(stopped=True)
         try:
             if location is not None and location.identity is not None:
                 ok = self._ping_runner()
                 err = "" if ok else "已绑定的子会话运行器断开，已阻止派发"
             else:
-                ok, err = self.ensure_ready(on_log=on_log, elevate=elevate, cancelled=stop_requested)
-            if stop_requested and stop_requested():
+                ok, err = self.ensure_ready(on_log=on_log, elevate=elevate, cancelled=cancelled)
+            if cancelled():
                 return command_failure(stopped=True)
             if not ok:
                 self._last_error = err
@@ -445,8 +456,9 @@ class ChildSessionManager(QObject):
                 dict(params or {}),
                 on_log=on_log,
                 on_status=on_status,
+                on_task=on_task,
                 on_failed=on_failed,
-                stop_requested=stop_requested,
+                stop_requested=cancelled,
                 location=location,
                 on_frame=on_frame,
                 on_active=active_changed,
@@ -464,10 +476,7 @@ class ChildSessionManager(QObject):
         return result
 
     def stop_active(self) -> None:
-        try:
-            self._client.fire("stop")
-        except Exception:
-            pass
+        self._client.stop_active()
 
     # ------------------------------------------------------------ 界面操作
     def connect_preview(self, show: bool = True, password: str | None = None) -> None:
@@ -690,6 +699,8 @@ class ChildSessionManager(QObject):
             and not self._runner_info
         ):
             return False, "子会话未连接，无需注销。"
+        if self._busy or self._client.release_pending:
+            return False, "子会话仍有任务或结束待确认，已跳过计划注销。"
         self._last_error = ""
         self._disconnect_gui(logoff=True)
         if self._last_error:
@@ -769,7 +780,8 @@ class ChildSessionManager(QObject):
             "close_on_exit": bool(settings.get("close_on_exit", True)),
             "has_saved_password": saved is not None,
             "saved_user": saved[0] if saved else "",
-            "busy": bool(self._busy),
+            "busy": bool(self._busy or self._client.release_pending),
+            "release_pending": self._client.release_pending,
             "active_command": self._active_command,
         }
 

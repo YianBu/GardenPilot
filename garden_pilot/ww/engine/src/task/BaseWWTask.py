@@ -769,6 +769,7 @@ class BaseWWTask(BaseTask):
         self.info_set('current task', f'wait main esc={esc}')
         self.login_screen_visible = False
         self._update_hwnd = None
+        self._remote_config_retries = 0
         if not self.logged_in:
             time_out = LOGIN_TIMEOUT
         # 遇到更新画面就结束本轮等待并重新计时, 更新结束后登录仍有完整时限。
@@ -829,6 +830,23 @@ class BaseWWTask(BaseTask):
                         settle_time=1)
         return True
 
+    def _retry_remote_config(self, texts):
+        message = ''.join(''.join(box.name.split()) for box in texts)
+        if '获取远程配置失败' not in message:
+            return False
+        self.login_screen_visible = True
+        retries = getattr(self, '_remote_config_retries', 0)
+        buttons = [box for box in texts if box.name.strip() == '重试'
+                   and .52 < box.center()[0] / self.width < .82
+                   and .50 < box.center()[1] / self.height < .78]
+        if retries >= 2 or len(buttons) != 1:
+            self.screenshot('remote_config_failed')
+            raise CannotFindException('获取远程配置失败，请检查网络连接后重启鸣潮客户端')
+        self._remote_config_retries = retries + 1
+        self.log_info(f'获取远程配置失败，重试连接（{retries + 1}/2）')
+        self.click(buttons[0], after_sleep=5)
+        return True
+
     def wait_login(self):
         self.login_screen_visible = False
         if not self.logged_in:
@@ -852,6 +870,8 @@ class BaseWWTask(BaseTask):
                 self.log_info(self.tr('Close the notice!'))
                 return False
             texts = self.ocr(log=self.debug)
+            if self._retry_remote_config(texts):
+                return False
             if close := self.find_boxes(texts, match=re.compile(r'^(关闭|取消|知道了)$')):
                 self.click(close[0], after_sleep=1)
                 self.log_info(self.tr('关闭登录弹窗'))

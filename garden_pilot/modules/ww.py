@@ -147,6 +147,20 @@ class WwModule(BaseGameModule):
         else:
             window._hotkey_start_board(window.boards.get(self.key))
 
+    def daily_complete(self, window, keys):
+        if list(keys) != ["daily"]:
+            return None
+        daily = getattr(getattr(window, "ww_page", None), "daily", None)
+        check = getattr(daily, "all_work_done_note", None)
+        note = check() if callable(check) else ""
+        if not note:
+            return None
+        try:
+            daily.set_status("已完成")
+        except Exception:  # noqa: BLE001 - status refresh is optional
+            pass
+        return note, daily
+
     def engine_executor(self, window, keys):
         """鸣潮每日引擎步骤：读取并保存每日页设置，返回 WwEngineExecutor。"""
         from ..ui_common import is_admin
@@ -168,9 +182,11 @@ class WwModule(BaseGameModule):
                 save_daily_settings(settings)
             except Exception:  # noqa: BLE001 - saving settings must not block runs
                 pass
+            skip = getattr(daily, "skip_steps_for_engine", None)
+            settings["_skip_steps"] = list(skip()) if callable(skip) else []
         from .. import child_session
 
-        location = getattr(window, "_run_location", None)
+        location = child_session.bound_location() or getattr(window, "_run_location", None)
         remote = location.remote if location else child_session.enabled_for(self.key)
         launching = not remote and find_game_window(self.profile) is None
         return WwEngineExecutor(

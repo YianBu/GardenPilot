@@ -13,8 +13,25 @@ ROLES = {
 }
 
 
+# OCR 常把减号读成其他横线，统一为 '-'。中文「一」只在规则线索的减号位置按减号接受（见 _cue）。
+_DASHES = str.maketrans({c: '-' for c in '−－–—‐‑'})
+
+
 def _compact(text):
-    return ''.join(normalize('NFKC', text).split()).replace('−', '-').replace('－', '-')
+    return ''.join(normalize('NFKC', text).split()).translate(_DASHES)
+
+
+def _cue(cue, text):
+    """规则线索匹配。
+
+    带减号的线索（阿芙「出牌次数-1」、尔阁「数量上限-1」）允许 OCR 把减号读成「一」或整个漏读
+    （#61），所以「出牌次数1」也算命中；这是有意保留的容差，角色仍须在全部角色中唯一。
+    不接受加号、等号、重复符号、多位数（-11、21）或小数（-1.5）；也不接受前面带「剩余」的写法，
+    那是牌局内的剩余次数读数，不是角色规则。句末标点不算小数。"""
+    if '-' not in cue:
+        return cue in text
+    pattern = '[-一]?'.join(re.escape(part) for part in cue.split('-'))
+    return re.search('(?<!剩余)' + pattern + r'(?![0-9]|[.,][0-9])', text) is not None
 
 
 LOCKED_HINTS = ('知名度', '通关红蔷薇', '未解锁', '解锁条件', '解锁后')
@@ -30,7 +47,7 @@ def is_locked_hint(text):
 def role_from_rules(rules):
     text = _compact(rules)
     found = [role for role, (_, _, cues) in ROLES.items()
-             if all(s in text for s in cues)
+             if all(_cue(s, text) for s in cues)
              and (role != 1 or re.search(r'10(?:条|则)秘密线索', text))]
     return found[0] if len(found) == 1 else None
 
@@ -42,9 +59,12 @@ def role_from_name(text):
 
 
 def carousel_progress(text):
-    m = re.fullmatch(r'已通关([0-8])/([1-8])', _compact(text))
+    # 已通关数为 0 时 OCR 可能读成字母 O 或「〇」（#61）；分母仍须是数字并与角色关卡总数一致。
+    # 真实的 3/3 若被读成 O/3 会得到 0/3。单帧不足以操作：切角色要连续两帧同一读数，
+    # 进入挑战要稳定帧加点击前复核帧读到同一进度（same_entry_action 比较 chapter_progress）。
+    m = re.fullmatch(r'已通关([0-8Oo〇])/([1-8])', _compact(text))
     if m:
-        won, total = map(int, m.groups())
+        won, total = (0 if g in 'Oo〇' else int(g) for g in m.groups())
         if won <= total:
             return won, total
     return None
@@ -195,6 +215,11 @@ def next_role_arrow(frame):
     return None
 
 
+def same_arrow(before, after):
+    """两眼看到的是不是同一个右箭头。落点按亮度定，画面稍亮稍暗就差一个像素，相差 3 个像素以内算同一处。"""
+    return bool(before and after and max(abs(before[0]-after[0]), abs(before[1]-after[1])) <= 3)
+
+
 def same_entry_action(before, after):
     if any(before.get(key) != after.get(key)
            for key in ('page', 'label', 'chapter', 'chapter_progress', 'resuming')):
@@ -237,7 +262,7 @@ class RoleAdvance:
             self.since=now
         candidate=(chapter,point)
         previous,self.arm=self.arm,candidate
-        return candidate if previous == candidate else None
+        return candidate if previous and previous[0] == chapter and same_arrow(previous[1], point) else None
 
     def dispatch(self, chapter, now):
         self.visited.add(chapter[0])

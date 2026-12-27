@@ -513,52 +513,97 @@
     },
     "sp_coffee_config_default": {
       "Exit After Task": false,
+      "当前关为末关": false,
       "总超时（秒）": 1800,
+      "末关额外次数": 0,
+      "通关后进入下一关": false,
       "领取次数": "自动（剩余行程≥单笔消耗）"
     },
     "sp_daily_unified_custom": {
       "Exit After Task": false,
       "Shift 闪避（时缓中央闪避提示）": false,
-      "仅显示当前危情等级所需材料": false,
+      "_历练全部消耗清单": "[{\"target\":\"动机分析\"}]",
+      "_历练次数消耗清单": "[]",
+      "_执行顺序": [],
+      "仅显示当前危情等级所需材料": true,
+      "体力药上限（每次运行，0不用）": 0,
       "侦探行令": false,
       "保存执行报告": false,
       "允许消耗精力领奖": true,
+      "共享空闲行程上限": 0,
+      "共享空闲行程预留": 0,
+      "共享精力上限": 0,
+      "共享精力预留": 0,
       "历练目标": "日常筹备",
+      "历练精力消耗": "全部消耗",
       "右键格挡（时缓中央化解提示）": true,
+      "咖啡工坊": false,
+      "地产协助": false,
       "城中漫游/足迹": false,
       "城市地产": false,
+      "培养目标无回退": false,
+      "声望奖励": false,
       "左键长按普攻": true,
+      "希尔伯特旅馆": false,
       "总超时（秒）": 600,
+      "成就奖励": false,
       "按培养目标选副本": false,
       "日常筹备": "动机分析",
-      "本轮精力预算（0仅单场）": 480,
-      "连续挑战上限（场）": 8,
+      "每日送礼": false,
+      "红藤秘弈": false,
+      "自动刷狼人": false,
+      "自动历练": true,
+      "自动悬赏": false,
+      "自动重案回顾": false,
+      "跨任务共享预算": false,
+      "速清空闲行程": false,
       "邮件": false,
-      "预留精力（0不预留）": 0,
-      "领取倍率": "自动（按实时精力）"
+      "重案回顾精力消耗": "未选择",
+      "重案回顾自动一键装配": false,
+      "重案回顾阶段": "最高已解锁",
+      "预留精力（0不预留）": 0
     },
     "sp_daily_unified_default": {
       "Exit After Task": false,
       "Shift 闪避（时缓中央闪避提示）": true,
-      "仅显示当前危情等级所需材料": false,
+      "_执行顺序": [],
+      "仅显示当前危情等级所需材料": true,
+      "体力药上限（每次运行，0不用）": 0,
       "侦探行令": false,
       "保存执行报告": false,
-      "允许消耗精力领奖": true,
-      "历练目标": "不刷",
+      "允许消耗精力领奖": false,
+      "共享空闲行程上限": 0,
+      "共享空闲行程预留": 0,
+      "共享精力上限": 0,
+      "共享精力预留": 0,
       "右键格挡（时缓中央化解提示）": false,
+      "咖啡工坊": false,
+      "地产协助": false,
       "城中漫游/足迹": false,
       "城市地产": false,
+      "声望奖励": false,
       "左键长按普攻": true,
+      "希尔伯特旅馆": false,
       "总超时（秒）": 600,
+      "成就奖励": false,
       "按培养目标选副本": false,
-      "本轮精力预算（0仅单场）": 480,
-      "连续挑战上限（场）": 8,
+      "每日送礼": false,
+      "红藤秘弈": false,
+      "自动刷狼人": false,
+      "自动历练": false,
+      "自动悬赏": false,
+      "自动重案回顾": false,
+      "跨任务共享预算": false,
+      "速清空闲行程": false,
       "邮件": false,
-      "预留精力（0不预留）": 0,
-      "领取倍率": "自动（按实时精力）"
+      "重案回顾精力消耗": "未选择",
+      "重案回顾自动一键装配": false,
+      "重案回顾阶段": "最高已解锁",
+      "预留精力（0不预留）": 0
     },
     "sp_engine_config": {
       "about": "GardenPilot 白银之城引擎",
+      "blur_area": "<callable sp_engine.config.blur_area>",
       "check_mutex": false,
       "config_folder": "{GARDEN_DIR}/config/sp/engine/configs",
       "custom_tasks": false,
@@ -597,12 +642,19 @@
           "CoffeeTask"
         ],
         [
+          "sp_engine.tasks.HotelTask",
+          "HotelTask"
+        ],
+        [
+          "sp_engine.tasks.WeeklyReviewTask",
+          "WeeklyReviewTask"
+        ],
+        [
           "sp_engine.tasks.TrainingTask",
           "TrainingTask"
         ]
       ],
       "plugin": false,
-      "screenshot_processor": "<callable sp_engine.vision.private_screenshot>",
       "screenshots_folder": "{GARDEN_DIR}/config/sp/engine/screenshots",
       "supported_resolution": {
         "min_size": [
@@ -617,7 +669,7 @@
       },
       "trigger_tasks": [],
       "use_gui": false,
-      "version": "v0.0.33",
+      "version": "v0.0.39",
       "windows": {
         "capture_method": [
           "WGC",
@@ -636,105 +688,271 @@
       }
     },
     "sp_module_configs_default": {
+      "module:achievement": {
+        "Exit After Task": false,
+        "Shift 闪避（时缓中央闪避提示）": true,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
+        "侦探行令": false,
+        "保存执行报告": false,
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
+        "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
+        "城中漫游/足迹": false,
+        "城市地产": false,
+        "声望奖励": false,
+        "左键长按普攻": true,
+        "希尔伯特旅馆": false,
+        "总超时（秒）": 600,
+        "成就奖励": true,
+        "按培养目标选副本": false,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
+        "邮件": false,
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
+      },
       "module:detective": {
         "Exit After Task": false,
         "Shift 闪避（时缓中央闪避提示）": true,
-        "仅显示当前危情等级所需材料": false,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
         "侦探行令": true,
         "保存执行报告": false,
-        "允许消耗精力领奖": true,
-        "历练目标": "不刷",
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
         "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
         "城中漫游/足迹": false,
         "城市地产": false,
+        "声望奖励": false,
         "左键长按普攻": true,
+        "希尔伯特旅馆": false,
         "总超时（秒）": 600,
+        "成就奖励": false,
         "按培养目标选副本": false,
-        "本轮精力预算（0仅单场）": 480,
-        "连续挑战上限（场）": 8,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
         "邮件": false,
-        "预留精力（0不预留）": 0,
-        "领取倍率": "自动（按实时精力）"
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
       },
       "module:estate": {
         "Exit After Task": false,
         "Shift 闪避（时缓中央闪避提示）": true,
-        "仅显示当前危情等级所需材料": false,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
         "侦探行令": false,
         "保存执行报告": false,
-        "允许消耗精力领奖": true,
-        "历练目标": "不刷",
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
         "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
         "城中漫游/足迹": false,
         "城市地产": true,
+        "声望奖励": false,
         "左键长按普攻": true,
+        "希尔伯特旅馆": false,
         "总超时（秒）": 600,
+        "成就奖励": false,
         "按培养目标选副本": false,
-        "本轮精力预算（0仅单场）": 480,
-        "连续挑战上限（场）": 8,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
         "邮件": false,
-        "预留精力（0不预留）": 0,
-        "领取倍率": "自动（按实时精力）"
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
       },
       "module:mail": {
         "Exit After Task": false,
         "Shift 闪避（时缓中央闪避提示）": true,
-        "仅显示当前危情等级所需材料": false,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
         "侦探行令": false,
         "保存执行报告": false,
-        "允许消耗精力领奖": true,
-        "历练目标": "不刷",
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
         "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
         "城中漫游/足迹": false,
         "城市地产": false,
+        "声望奖励": false,
         "左键长按普攻": true,
+        "希尔伯特旅馆": false,
         "总超时（秒）": 600,
+        "成就奖励": false,
         "按培养目标选副本": false,
-        "本轮精力预算（0仅单场）": 480,
-        "连续挑战上限（场）": 8,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
         "邮件": true,
-        "预留精力（0不预留）": 0,
-        "领取倍率": "自动（按实时精力）"
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
+      },
+      "module:reputation": {
+        "Exit After Task": false,
+        "Shift 闪避（时缓中央闪避提示）": true,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
+        "侦探行令": false,
+        "保存执行报告": false,
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
+        "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
+        "城中漫游/足迹": false,
+        "城市地产": false,
+        "声望奖励": true,
+        "左键长按普攻": true,
+        "希尔伯特旅馆": false,
+        "总超时（秒）": 600,
+        "成就奖励": false,
+        "按培养目标选副本": false,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
+        "邮件": false,
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
       },
       "module:roam": {
         "Exit After Task": false,
         "Shift 闪避（时缓中央闪避提示）": true,
-        "仅显示当前危情等级所需材料": false,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
         "侦探行令": false,
         "保存执行报告": false,
-        "允许消耗精力领奖": true,
-        "历练目标": "不刷",
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
         "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
         "城中漫游/足迹": true,
         "城市地产": false,
+        "声望奖励": false,
         "左键长按普攻": true,
+        "希尔伯特旅馆": false,
         "总超时（秒）": 600,
+        "成就奖励": false,
         "按培养目标选副本": false,
-        "本轮精力预算（0仅单场）": 480,
-        "连续挑战上限（场）": 8,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
         "邮件": false,
-        "预留精力（0不预留）": 0,
-        "领取倍率": "自动（按实时精力）"
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
       },
       "module:training": {
         "Exit After Task": false,
         "Shift 闪避（时缓中央闪避提示）": true,
-        "仅显示当前危情等级所需材料": false,
+        "_执行顺序": [],
+        "仅显示当前危情等级所需材料": true,
+        "体力药上限（每次运行，0不用）": 0,
         "侦探行令": false,
         "保存执行报告": false,
-        "允许消耗精力领奖": true,
-        "历练目标": "不刷",
+        "允许消耗精力领奖": false,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
         "右键格挡（时缓中央化解提示）": false,
+        "咖啡工坊": false,
+        "地产协助": false,
         "城中漫游/足迹": false,
         "城市地产": false,
+        "声望奖励": false,
         "左键长按普攻": true,
+        "希尔伯特旅馆": false,
         "总超时（秒）": 600,
+        "成就奖励": false,
         "按培养目标选副本": false,
-        "本轮精力预算（0仅单场）": 480,
-        "连续挑战上限（场）": 8,
+        "每日送礼": false,
+        "红藤秘弈": false,
+        "自动刷狼人": false,
+        "自动历练": false,
+        "自动悬赏": false,
+        "自动重案回顾": false,
+        "跨任务共享预算": false,
+        "速清空闲行程": false,
         "邮件": false,
-        "预留精力（0不预留）": 0,
-        "领取倍率": "自动（按实时精力）"
+        "重案回顾精力消耗": "未选择",
+        "重案回顾自动一键装配": false,
+        "重案回顾阶段": "最高已解锁",
+        "预留精力（0不预留）": 0
       }
     },
     "sp_training_ready_custom": true,
@@ -742,11 +960,11 @@
   },
   "frozen_trees": {
     "ap/vendor": "898:2e2fe76fa123e939fd8a70d7d4d9545378a706877e2d62f3833c6c96bff4c56d",
-    "dna/engine": "24:6dbb04023e860ab2ea00dd3e775ddc6ae6a38fdc6e9b10f39e6aaffd65bc35da",
+    "dna/engine": "24:2876faf0d7258273422222b1011aea910f956ee3b09320be28b8ac76ba15f17f",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
     "nte/combat_vendor": "203:292f39a9fc3605ed67e8dcd42660a139088231bfe4316c306ca6831da8daf6a3",
-    "sp/vendor": "617:774304b39085c3ac910788ae9c2ccef2ff542d930455c8684a893801e0c9a3ff",
-    "ww/engine": "435:c674926ac11e21876195405c01e64ed895ae5b8099b47e1aaeca0e589db7d4fb"
+    "sp/vendor": "739:eb45d561e531f0eb219e512dda3922d2d226bacb7bb25c4d240476406a5e4d1b",
+    "ww/engine": "435:be97ed42f6c5b8d74676fd6bba06a824099cbafc35ba4950f837777a57e9e145"
   },
   "log_translation": {
     "dna_engine_runner": [
@@ -5035,8 +5253,14 @@
             true
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "0 / 7 完成",
             "rows": [
+              {
+                "detail": "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，否则打所选副本；本周次数打完即标记完成、每日跳过",
+                "hidden": false,
+                "state": "running",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5044,9 +5268,9 @@
                 "title": ""
               },
               {
-                "detail": "进入城中动向 → 地产，按核验流程领取普通收益",
+                "detail": "",
                 "hidden": false,
-                "state": "running",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -5071,7 +5295,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5092,8 +5334,14 @@
             "当前模块：城市地产"
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5128,7 +5376,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5149,8 +5415,14 @@
             "当前模块：邮件"
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "2 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5185,7 +5457,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5206,8 +5496,14 @@
             "失败：邮件核验超时"
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "2 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5242,7 +5538,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5263,8 +5577,14 @@
             false
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "2 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5299,7 +5619,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5322,8 +5660,14 @@
             true
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "0 / 7 完成",
             "rows": [
+              {
+                "detail": "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，否则打所选副本；本周次数打完即标记完成、每日跳过",
+                "hidden": false,
+                "state": "running",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5331,9 +5675,9 @@
                 "title": ""
               },
               {
-                "detail": "进入城中动向 → 地产，按核验流程领取普通收益",
+                "detail": "",
                 "hidden": false,
-                "state": "running",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -5358,7 +5702,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5379,8 +5741,14 @@
             "当前模块：城市地产"
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5415,7 +5783,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5436,8 +5822,14 @@
             "已停止"
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5472,7 +5864,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5493,8 +5903,14 @@
             false
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5529,7 +5945,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5552,8 +5986,14 @@
             true
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "0 / 7 完成",
             "rows": [
+              {
+                "detail": "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，否则打所选副本；本周次数打完即标记完成、每日跳过",
+                "hidden": false,
+                "state": "running",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5561,9 +6001,9 @@
                 "title": ""
               },
               {
-                "detail": "进入城中动向 → 地产，按核验流程领取普通收益",
+                "detail": "",
                 "hidden": false,
-                "state": "running",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -5588,7 +6028,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5609,8 +6067,14 @@
             "启动引擎"
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "0 / 7 完成",
             "rows": [
+              {
+                "detail": "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，否则打所选副本；本周次数打完即标记完成、每日跳过",
+                "hidden": false,
+                "state": "running",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5618,9 +6082,9 @@
                 "title": ""
               },
               {
-                "detail": "进入城中动向 → 地产，按核验流程领取普通收益",
+                "detail": "",
                 "hidden": false,
-                "state": "running",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -5645,7 +6109,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5666,8 +6148,14 @@
             "当前模块：城市地产"
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5702,7 +6190,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5723,8 +6229,14 @@
             "已完成"
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "2 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5759,7 +6271,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5780,8 +6310,14 @@
             "当前模块：邮件"
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "2 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5816,7 +6352,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5837,8 +6391,14 @@
             "已完成"
           ],
           "state": {
-            "flow_count": "2 / 4 完成",
+            "flow_count": "3 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5873,7 +6433,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5894,8 +6472,14 @@
             "当前模块：城中漫游/足迹"
           ],
           "state": {
-            "flow_count": "2 / 4 完成",
+            "flow_count": "3 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5930,7 +6514,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -5951,8 +6553,14 @@
             "已完成"
           ],
           "state": {
-            "flow_count": "3 / 4 完成",
+            "flow_count": "4 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -5987,7 +6595,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -6008,8 +6634,14 @@
             "已完成"
           ],
           "state": {
-            "flow_count": "3 / 4 完成",
+            "flow_count": "4 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -6044,7 +6676,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -6065,8 +6715,14 @@
             false
           ],
           "state": {
-            "flow_count": "3 / 4 完成",
+            "flow_count": "4 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -6101,7 +6757,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -6124,8 +6798,14 @@
             true
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "0 / 7 完成",
             "rows": [
+              {
+                "detail": "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，否则打所选副本；本周次数打完即标记完成、每日跳过",
+                "hidden": false,
+                "state": "running",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -6133,9 +6813,9 @@
                 "title": ""
               },
               {
-                "detail": "进入城中动向 → 地产，按核验流程领取普通收益",
+                "detail": "",
                 "hidden": false,
-                "state": "running",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -6160,7 +6840,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -6181,8 +6879,14 @@
             "当前模块：历练（日常筹备 · 实战锻炼）"
           ],
           "state": {
-            "flow_count": "0 / 4 完成",
+            "flow_count": "0 / 7 完成",
             "rows": [
+              {
+                "detail": "历练（日常筹备 · 实战锻炼）",
+                "hidden": false,
+                "state": "running",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -6190,9 +6894,9 @@
                 "title": ""
               },
               {
-                "detail": "历练（日常筹备 · 实战锻炼）",
+                "detail": "",
                 "hidden": false,
-                "state": "running",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -6217,7 +6921,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -6238,8 +6960,14 @@
             "已完成"
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -6249,7 +6977,7 @@
               {
                 "detail": "",
                 "hidden": false,
-                "state": "done",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -6274,7 +7002,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -6295,8 +7041,14 @@
             false
           ],
           "state": {
-            "flow_count": "1 / 4 完成",
+            "flow_count": "1 / 7 完成",
             "rows": [
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "done",
+                "title": "重案回顾（每周）"
+              },
               {
                 "detail": "",
                 "hidden": true,
@@ -6306,7 +7058,7 @@
               {
                 "detail": "",
                 "hidden": false,
-                "state": "done",
+                "state": "pending",
                 "title": "城市地产"
               },
               {
@@ -6331,7 +7083,25 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
+                "title": "声望奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
+                "title": "成就奖励"
+              },
+              {
+                "detail": "",
+                "hidden": false,
+                "state": "pending",
                 "title": "咖啡工坊"
+              },
+              {
+                "detail": "",
+                "hidden": true,
+                "state": "pending",
+                "title": ""
               }
             ],
             "run_button": {
@@ -7956,9 +8726,12 @@
         [
           "worker",
           [
+            "sp_weekly_review",
             "sp_estate",
             "sp_mail",
             "sp_roam",
+            "sp_reputation",
+            "sp_achievement",
             "sp_coffee"
           ]
         ]
@@ -8065,9 +8838,12 @@
         [
           "worker",
           [
+            "sp_weekly_review",
             "sp_estate",
             "sp_mail",
             "sp_roam",
+            "sp_reputation",
+            "sp_achievement",
             "sp_coffee"
           ]
         ]
@@ -8088,9 +8864,12 @@
         [
           "worker",
           [
+            "sp_weekly_review",
             "sp_estate",
             "sp_mail",
             "sp_roam",
+            "sp_reputation",
+            "sp_achievement",
             "sp_coffee"
           ]
         ]
@@ -8214,13 +8993,17 @@
         "nte_volleyball_energy"
       ],
       "sp": [
+        "sp_achievement",
         "sp_coffee",
         "sp_daily",
         "sp_detective",
         "sp_estate",
+        "sp_hotel",
         "sp_mail",
+        "sp_reputation",
         "sp_roam",
-        "sp_training"
+        "sp_training",
+        "sp_weekly_review"
       ],
       "wuthering": [
         "daily"
@@ -8308,7 +9091,7 @@
         [
           "sp_daily",
           "白银之城每日",
-          "白银之城每日：先执行历练（体力刷本，可选按培养目标选副本），之后按勾选执行城市地产、邮件、城中漫游/足迹、侦探行令附加任务。"
+          "白银之城每日：先跑重案回顾（每周最多 3 次，本周打完即跳过），再按培养目标或所选分类副本刷本，之后按勾选执行城市地产、邮件、城中漫游/足迹、侦探行令附加任务。"
         ]
       ],
       "wuthering": [
@@ -8396,11 +9179,15 @@
       },
       "sp": {
         "auto_authorized": true,
+        "claim_achievement": true,
+        "claim_reputation": true,
         "coffee_timeout": 1800,
         "combat_dodge": true,
         "combat_hold_attack": true,
         "combat_parry": false,
-        "daily_tasks": [],
+        "daily_tasks": [
+          "sp_weekly_review"
+        ],
         "daily_timeout": 600,
         "exit_after_task": true,
         "extra_tasks": [
@@ -8408,10 +9195,28 @@
           "sp_mail",
           "sp_roam"
         ],
+        "hotel_auto_register": true,
+        "hotel_auto_roster": false,
+        "hotel_claim_reward": false,
+        "hotel_difficulty": "最低",
+        "hotel_difficulty_offset": 1,
+        "hotel_four_floor": false,
+        "hotel_free": true,
+        "hotel_level": "辉煌岁月",
+        "hotel_lineup": "",
+        "hotel_mode": "off",
+        "hotel_perks": true,
+        "hotel_policy_mode": "生存优先",
+        "hotel_run_count": 1,
+        "hotel_timeout": 1800,
+        "schema_version": 2,
         "training_by_goal": false,
         "training_dungeons": {},
-        "training_goal_only": false,
-        "training_target": "不刷"
+        "training_goal_only": true,
+        "training_target": "不刷",
+        "weekly_review_dungeon": "永恒与瞬息",
+        "weekly_review_enabled": true,
+        "weekly_review_timeout": 600
       },
       "ww": {
         "auto_target": true,
@@ -8626,11 +9431,14 @@
       "sp": {
         "loaded": {
           "auto_authorized": true,
+          "claim_achievement": true,
+          "claim_reputation": true,
           "coffee_timeout": 1800,
           "combat_dodge": false,
           "combat_hold_attack": true,
           "combat_parry": false,
           "daily_tasks": [
+            "sp_weekly_review",
             "sp_training"
           ],
           "daily_timeout": 600,
@@ -8638,20 +9446,41 @@
           "extra_tasks": [
             "sp_estate"
           ],
+          "hotel_auto_register": true,
+          "hotel_auto_roster": false,
+          "hotel_claim_reward": false,
+          "hotel_difficulty": "最低",
+          "hotel_difficulty_offset": 1,
+          "hotel_four_floor": false,
+          "hotel_free": true,
+          "hotel_level": "辉煌岁月",
+          "hotel_lineup": "",
+          "hotel_mode": "off",
+          "hotel_perks": true,
+          "hotel_policy_mode": "生存优先",
+          "hotel_run_count": 1,
+          "hotel_timeout": 1800,
+          "schema_version": 2,
           "training_by_goal": false,
           "training_dungeons": {
             "日常筹备": "动机分析"
           },
-          "training_goal_only": false,
-          "training_target": "日常筹备"
+          "training_goal_only": true,
+          "training_target": "日常筹备",
+          "weekly_review_dungeon": "永恒与瞬息",
+          "weekly_review_enabled": true,
+          "weekly_review_timeout": 600
         },
         "reloaded": {
           "auto_authorized": true,
+          "claim_achievement": true,
+          "claim_reputation": true,
           "coffee_timeout": 1800,
           "combat_dodge": false,
           "combat_hold_attack": true,
           "combat_parry": false,
           "daily_tasks": [
+            "sp_weekly_review",
             "sp_training"
           ],
           "daily_timeout": 600,
@@ -8659,20 +9488,41 @@
           "extra_tasks": [
             "sp_estate"
           ],
+          "hotel_auto_register": true,
+          "hotel_auto_roster": false,
+          "hotel_claim_reward": false,
+          "hotel_difficulty": "最低",
+          "hotel_difficulty_offset": 1,
+          "hotel_four_floor": false,
+          "hotel_free": true,
+          "hotel_level": "辉煌岁月",
+          "hotel_lineup": "",
+          "hotel_mode": "off",
+          "hotel_perks": true,
+          "hotel_policy_mode": "生存优先",
+          "hotel_run_count": 1,
+          "hotel_timeout": 1800,
+          "schema_version": 2,
           "training_by_goal": false,
           "training_dungeons": {
             "日常筹备": "动机分析"
           },
-          "training_goal_only": false,
-          "training_target": "日常筹备"
+          "training_goal_only": true,
+          "training_target": "日常筹备",
+          "weekly_review_dungeon": "永恒与瞬息",
+          "weekly_review_enabled": true,
+          "weekly_review_timeout": 600
         },
         "saved_json": {
           "auto_authorized": true,
+          "claim_achievement": true,
+          "claim_reputation": true,
           "coffee_timeout": 1800,
           "combat_dodge": false,
           "combat_hold_attack": true,
           "combat_parry": false,
           "daily_tasks": [
+            "sp_weekly_review",
             "sp_training"
           ],
           "daily_timeout": 600,
@@ -8680,12 +9530,30 @@
           "extra_tasks": [
             "sp_estate"
           ],
+          "hotel_auto_register": true,
+          "hotel_auto_roster": false,
+          "hotel_claim_reward": false,
+          "hotel_difficulty": "最低",
+          "hotel_difficulty_offset": 1,
+          "hotel_four_floor": false,
+          "hotel_free": true,
+          "hotel_level": "辉煌岁月",
+          "hotel_lineup": "",
+          "hotel_mode": "off",
+          "hotel_perks": true,
+          "hotel_policy_mode": "生存优先",
+          "hotel_run_count": 1,
+          "hotel_timeout": 1800,
+          "schema_version": 2,
           "training_by_goal": false,
           "training_dungeons": {
             "日常筹备": "动机分析"
           },
-          "training_goal_only": false,
-          "training_target": "日常筹备"
+          "training_goal_only": true,
+          "training_target": "日常筹备",
+          "weekly_review_dungeon": "永恒与瞬息",
+          "weekly_review_enabled": true,
+          "weekly_review_timeout": 600
         }
       },
       "ww": {
@@ -9120,7 +9988,7 @@
     },
     {
       "badge": "日常",
-      "description": "一键日常：先执行历练（体力刷本，优先），完成后按勾选依次执行城市地产、邮件、城中漫游/足迹与侦探行令附加任务；不保存执行报告。",
+      "description": "一键日常：每日主任务先跑重案回顾（每周最多 3 次，本周做完即跳过），再跑培养目标 / 所选分类副本，最后按勾选依次执行城市地产、邮件、城中漫游/足迹与侦探行令附加任务；不保存执行报告。",
       "factory": "garden_pilot.sp.tasks:SpDailyTask",
       "game": "sp",
       "group": "每日任务",
@@ -9168,7 +10036,7 @@
     },
     {
       "badge": "体力",
-      "description": "每日主任务（体力刷本，优先执行）：按所选分类与副本直达历练、自动战斗，按实时精力自动选择倍率并消耗领奖；可勾选按游戏内培养目标列表选副本（无可用目标时回退所选副本，不使用稳定剂）。",
+      "description": "每日主任务（体力刷本）：按培养目标列表优先选副本（重案回顾行优先），没有时回退到所选分类与副本；自动战斗，按实时精力自动选择倍率并消耗领奖；不使用稳定剂。",
       "factory": "garden_pilot.sp.tasks:SpTrainingTask",
       "game": "sp",
       "group": "每日任务",
@@ -9215,8 +10083,40 @@
       "weekly_day": null
     },
     {
+      "badge": "日常",
+      "description": "主菜单 → 履迹：按等级逐档领取可领的免费声望奖励（每日免费奖励，可关闭）。",
+      "factory": "garden_pilot.sp.tasks:SpReputationTask",
+      "game": "sp",
+      "group": "每日任务",
+      "key": "sp_reputation",
+      "kind": "task",
+      "module": "sp",
+      "name": "声望奖励",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.sp.tasks.SpReputationTask",
+      "weekly": false,
+      "weekly_day": null
+    },
+    {
+      "badge": "日常",
+      "description": "主菜单第二页 → 成就总览：点「全部领取」领取免费成就奖励（每日免费奖励，可关闭）。",
+      "factory": "garden_pilot.sp.tasks:SpAchievementTask",
+      "game": "sp",
+      "group": "每日任务",
+      "key": "sp_achievement",
+      "kind": "task",
+      "module": "sp",
+      "name": "成就奖励",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.sp.tasks.SpAchievementTask",
+      "weekly": false,
+      "weekly_day": null
+    },
+    {
       "badge": "周常",
-      "description": "周一起随每日检查，从咖啡机、营业列表或制作中启动，按订单选料、布粉与打发，自动领取直至剩余行程不足 20。",
+      "description": "周一起随每日检查，从咖啡机、营业列表或制作中启动，按订单选料、布粉与打发，按当前关实际标价自动领取直至剩余行程不足单笔消耗。",
       "factory": "garden_pilot.sp.tasks:SpCoffeeTask",
       "game": "sp",
       "group": "周常任务",
@@ -9229,6 +10129,38 @@
       "resolved_class": "garden_pilot.sp.tasks.SpCoffeeTask",
       "weekly": true,
       "weekly_day": 0
+    },
+    {
+      "badge": "周常",
+      "description": "希尔伯特旅馆（周常）：按所选层级、难度与选牌策略刷取，退房结算后退出；住宿激励宝箱按实时精力自动选倍率（≥120 双倍 120、60~119 单倍 60、<60 放弃）。「旅馆模式」可选关闭（手动运行）/ 周常（达标前替代每日历练）/ 周常+日常（达标后每天继续跑旅馆）。",
+      "factory": "garden_pilot.sp.tasks:SpHotelTask",
+      "game": "sp",
+      "group": "周常任务",
+      "key": "sp_hotel",
+      "kind": "task",
+      "module": "sp",
+      "name": "白银之城-旅馆",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.sp.tasks.SpHotelTask",
+      "weekly": true,
+      "weekly_day": null
+    },
+    {
+      "badge": "周常",
+      "description": "重案回顾（每日主任务第一步，每周最多 3 次、每次 60 精力，两个周本共用次数）：勾了培养目标且其列表里有重案回顾行时优先打该行副本，否则打所选副本；阶段固定最高已解锁；3 次结算（或读到 0/3）后本周标记完成，之后每日跳过。",
+      "factory": "garden_pilot.sp.tasks:SpWeeklyReviewTask",
+      "game": "sp",
+      "group": "每日任务",
+      "key": "sp_weekly_review",
+      "kind": "task",
+      "module": "sp",
+      "name": "白银之城-重案回顾（每周）",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.sp.tasks.SpWeeklyReviewTask",
+      "weekly": true,
+      "weekly_day": null
     }
   ]
 }

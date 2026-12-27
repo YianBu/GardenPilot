@@ -10,6 +10,7 @@ import sys
 import threading
 from pathlib import Path
 
+from ..engine_scope import preparing_imports
 from ..paths import CONFIG_DIR, LOG_DIR
 from .assets import ASSETS_DIR, VENDOR_DIR
 
@@ -67,11 +68,37 @@ TASK_CLASSES: dict[str, tuple[str, str, str, str]] = {
         "咖啡工坊",
         "coffee",
     ),
+    "sp_reputation": (
+        "sp_engine.tasks.DailyUnifiedTask",
+        "DailyUnifiedTask",
+        "声望奖励",
+        "module:reputation",
+    ),
+    "sp_achievement": (
+        "sp_engine.tasks.DailyUnifiedTask",
+        "DailyUnifiedTask",
+        "成就奖励",
+        "module:achievement",
+    ),
+    "sp_hotel": (
+        "sp_engine.tasks.HotelTask",
+        "HotelTask",
+        "希尔伯特旅馆",
+        "hotel",
+    ),
+    "sp_weekly_review": (
+        "sp_engine.tasks.WeeklyReviewTask",
+        "WeeklyReviewTask",
+        "重案回顾（每周）",
+        "weekly_review",
+    ),
 }
 
 ONETIME_TASKS: tuple[tuple[str, str], ...] = (
     ("sp_engine.tasks.DailyUnifiedTask", "DailyUnifiedTask"),
     ("sp_engine.tasks.ActivityTask", "CoffeeTask"),
+    ("sp_engine.tasks.HotelTask", "HotelTask"),
+    ("sp_engine.tasks.WeeklyReviewTask", "WeeklyReviewTask"),
     ("sp_engine.tasks.TrainingTask", "TrainingTask"),
 )
 
@@ -80,7 +107,7 @@ _PREPARE_LOCK = threading.Lock()
 
 def prepare_paths() -> None:
     """Make ``gpcore`` and the vendored ``sp_engine`` importable."""
-    with _PREPARE_LOCK:
+    with preparing_imports(), _PREPARE_LOCK:
         for path in (str(RUNTIME_DIR), str(VENDOR_DIR)):
             while path in sys.path:
                 sys.path.remove(path)
@@ -179,5 +206,5 @@ def apply_task_config(app, configs: dict[str, dict]) -> None:
         for key, value in values.items():
             try:
                 task.config[key] = value
-            except Exception:  # noqa: BLE001 - unknown keys are ignored
-                pass
+            except Exception as exc:
+                raise ValueError(f"无法写入任务设置「{key}」，已取消执行") from exc

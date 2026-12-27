@@ -9,16 +9,22 @@ from sp_engine.estate_run import BONUS, ESC, INCOME, button
 
 
 class EstateInput(LiveInput):
+    journal = None
+
     def send(self, action, boxes):
         self.check()
         self.point = None
         if action == ESC:
+            # GardenPilot 后台键鼠：Esc 投递到游戏窗口即可，不要求前台。
             self.send_reward_esc(lambda: None)
             return
         point = button(action, boxes)
         if point is None:
             raise RuntimeError('缺少唯一的目标按钮，未点击。')
-        if action in (BONUS, INCOME):
+        if action in (BONUS, INCOME) and self.journal:
+            self.token = self.journal.begin_estate(action)
+            self.pending = action
+        elif action in (BONUS, INCOME):
             # 必须先取得独占记录。中断、超时、输入失败或异常退出均保留待核验状态。
             LOCK.parent.mkdir(exist_ok=True)
             with LOCK.open('x', encoding='utf8') as f:
@@ -31,5 +37,8 @@ class EstateInput(LiveInput):
     def confirmed(self, action):
         if self.pending != action:
             raise RuntimeError('提交与回执不匹配。')
-        LOCK.unlink()
+        if self.journal:
+            self.journal.confirm(self.token, action)
+        else:
+            LOCK.unlink()
         self.pending = None

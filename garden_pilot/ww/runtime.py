@@ -281,7 +281,6 @@ class WwEngineExecutor(StepExecutor):
         worker.finished.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._on_thread_finished)
-        thread.finished.connect(thread.deleteLater)
         thread.start()
         self.set_ui_running(True)
 
@@ -292,13 +291,10 @@ class WwEngineExecutor(StepExecutor):
 
     @Slot(bool)
     def _on_worker_finished(self, ok: bool) -> None:
+        if self.ok is not None:
+            return
         self.ok = bool(ok)
         self.finished.emit()
-
-    def _on_thread_finished(self) -> None:
-        self.thread = None
-        self.worker = None
-        self.closed.emit(self)
 
     def stop(self) -> None:
         self._stop_requested = True

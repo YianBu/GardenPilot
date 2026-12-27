@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ..modules import REGISTRY
+from ..modules.base import TaskCatalog
 from ..plans import OneOffPlan, Plan, normalize_plan_keys, one_off_games_on, strip_one_off_games
 from ..tasks import get_spec, group_by_game
 
@@ -84,7 +85,7 @@ def report_keys(keys, original=(), board=None):
     """只为报告与页面保留每日入口，不向执行器补回未勾选的主任务。"""
     keys = list(keys)
     if keys:
-        module = REGISTRY.get(get_spec(keys[0]).game)
+        module: TaskCatalog = REGISTRY.get(get_spec(keys[0]).game)
         entry = module.daily_entry()
         if (module.daily_alias and entry not in keys and
                 (entry in original or entry == getattr(board, "daily_entry_key", None))):

@@ -215,7 +215,11 @@ def check_daily_tasks() -> None:
         "sp_training",
         "sp_roam",
         "sp_detective",
+        "sp_reputation",
+        "sp_achievement",
         "sp_coffee",
+        "sp_hotel",
+        "sp_weekly_review",
     ], keys
     spec = get_spec("garden")
     assert spec.name == "鸣潮-周常乐园"
@@ -244,6 +248,15 @@ def check_daily_tasks() -> None:
     assert get_spec("sp_coffee").name == "白银之城-咖啡工坊"
     assert get_spec("sp_coffee").weekly and get_spec("sp_coffee").weekly_day == 0
     assert get_spec("sp_coffee").group == "周常任务"
+    assert get_spec("sp_reputation").name == "声望奖励"
+    assert get_spec("sp_achievement").name == "成就奖励"
+    assert get_spec("sp_hotel").name == "白银之城-旅馆"
+    assert get_spec("sp_hotel").weekly and get_spec("sp_hotel").weekly_day is None
+    assert get_spec("sp_hotel").group == "周常任务"
+    assert get_spec("sp_weekly_review").name == "白银之城-重案回顾（每周）"
+    # 重案回顾（每周最多 3 次）已并入每日主任务；不绑定周常执行日（weekly_day=None），完成由任务自己写标记。
+    assert get_spec("sp_weekly_review").weekly and get_spec("sp_weekly_review").weekly_day is None
+    assert get_spec("sp_weekly_review").group == "每日任务"
 
     assert _parse_time("09:30") == (9, 30)
     assert _start_boundary(9, 30)
@@ -518,6 +531,8 @@ def check_daily_tasks() -> None:
     assert report_task_label(["sp_daily", "sp_estate"]) == "白银之城每日"
     assert report_task_label(["sp_daily", "sp_coffee"]) == "白银之城每日"
     assert notification_task_label(["sp_coffee"]) == "白银之城-咖啡工坊"
+    assert schedule_plan_name(["sp_hotel"]) == "白银之城-旅馆"
+    assert schedule_plan_name(["sp_weekly_review"]) == "白银之城-重案回顾（每周）"
     assert schedule_plan_name(["garden"]) == "鸣潮-周常乐园"
     assert schedule_plan_name(["nte_volleyball"]) == "异环-排球之星"
     assert schedule_plan_name(["nte_volleyball_energy"]) == "异环-排球清活力"
@@ -873,7 +888,6 @@ def check_gui_pages() -> None:
     class _HudStub:
         _hud_short = staticmethod(garden_app.GardenWindow._hud_short)
         _hud_worker_keys = staticmethod(garden_app.GardenWindow._hud_worker_keys)
-        _hud_queued_rows = garden_app.GardenWindow._hud_queued_rows
         _hud_parallel_snapshot = garden_app.GardenWindow._hud_parallel_snapshot
         _hud_running_snapshot = garden_app.GardenWindow._hud_running_snapshot
         _hud_final_snapshot = garden_app.GardenWindow._hud_final_snapshot
@@ -908,17 +922,24 @@ def check_gui_pages() -> None:
 
     auto_snap = _hud_stub(
         _background_plan_name="晚间日常",
+        _schedule_queue=[SimpleNamespace(name="明早计划")],
         _auto_sequence_active=True,
         _active_auto_step=("worker", ["nte_volleyball", "nte_volleyball_energy"]),
         _auto_plans=[("worker", ["nte_fishing"]), ("worker", ["dna_daily"])],
     )._hud_running_snapshot()
-    assert auto_snap["title"] == "晚间日常"
+    assert auto_snap["title"] == "异环"
     assert [(r.title, r.state) for r in auto_snap["rows"]] == [
         ("异环-排球之星", "running"),
         ("异环-排球清活力", "pending"),
-        ("异环-钓鱼", "pending"),
-        ("二重螺旋每日", "pending"),
     ]
+    release_snap = _hud_stub(
+        _auto_sequence_active=True,
+        _auto_release_pending=True,
+        _active_auto_game="nte",
+        _active_auto_step=("worker", ["dna_daily"]),
+    )._hud_running_snapshot()
+    assert release_snap["title"] == "异环"
+    assert [r.title for r in release_snap["rows"]] == ["等待游戏退出…"]
     worker_snap = _hud_stub(
         worker=SimpleNamespace(
             task_keys=["nte_routine", "nte_gift"], current_key="nte_routine"
@@ -926,7 +947,7 @@ def check_gui_pages() -> None:
         _active_run_label="异环每日",
         _last_schedule_status="正在领取奖励",
     )._hud_running_snapshot()
-    assert worker_snap["title"] == ""
+    assert worker_snap["title"] == "异环"
     assert [(r.title, r.detail, r.state, r.action) for r in worker_snap["rows"]] == [
         ("异环每日", "正在领取奖励", "running", "stop")
     ]
@@ -952,11 +973,10 @@ def check_gui_pages() -> None:
         lanes={"client": lane},
     )
     parallel_snap = _hud_stub(_parallel_run=run)._hud_running_snapshot()
-    assert parallel_snap["title"] == "早间日常"
+    assert parallel_snap["title"] == "异环"
     assert [(r.title, r.state) for r in parallel_snap["rows"]] == [
         ("异环-排球之星", "running"),
         ("异环-钓鱼", "pending"),
-        ("二重螺旋每日", "pending"),
     ]
     final_stub = _hud_stub(
         _last_schedule_status="运行失败", _run_failed=True
@@ -1638,6 +1658,7 @@ def check_module_protocol() -> None:
     assert sp_module.daily_label() == "白银之城每日"
     assert "sp_training" in sp_module.daily_group_keys()
     assert "sp_coffee" in sp_module.daily_group_keys()
+    assert {"sp_hotel", "sp_weekly_review", "sp_reputation", "sp_achievement"} <= sp_module.daily_group_keys()
     assert sp_module.collapses_daily_labels() and sp_module.hoists_daily_label()
     assert sp_module.keeps_window_size and sp_module.launchable_without_window
     assert sp_module.profile.screen == (1920, 1080)
@@ -2419,6 +2440,13 @@ def check_shared_layer_guard() -> None:
         "tasks/registry.py",
         "modules/registry.py",
         "orchestration/plan.py",
+        "orchestration/coordinator.py",
+        "orchestration/runtime.py",
+        "orchestration/dispatch.py",
+        "window_start.py",
+        "orchestration/serial.py",
+        "orchestration/schedule.py",
+        "window_execution.py",
         "orchestration/summary.py",
         "orchestration/executor.py",
         "orchestration/sequence.py",
@@ -2443,6 +2471,8 @@ def check_shared_layer_guard() -> None:
         root / "window_schedule.py",
         root / "window_reports.py",
         root / "window_hud.py",
+        root / "window_execution.py",
+        root / "window_start.py",
     ):
         window_src = window_file.read_text(encoding="utf-8")
         for forbidden in (

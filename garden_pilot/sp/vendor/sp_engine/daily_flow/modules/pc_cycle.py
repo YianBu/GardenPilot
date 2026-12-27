@@ -1,14 +1,17 @@
 """国服 PC 路径。取帧、双帧确认、动作前复读和提交都由 RewardModule 提供。"""
+from sp_engine.daily_flow.menu import TODO_LOCKED
 from sp_engine.daily_flow.contracts import ModuleStatus
 from sp_engine.daily_flow.daily_plan import plan_roam
-from sp_engine.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
-from sp_engine.daily_flow.modules.reward_cycle import FlowError, PRESEND_REJECTED, UnstableEvidence
+from sp_engine.daily_flow.modules.reward_types import (
+    HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC, ENTRY, TODO_TRAINING,
+    TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
+)
 from sp_engine.daily_flow.window_retry import INTERRUPTIONS
-from sp_engine.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
-from sp_engine.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
+from sp_engine.daily_flow.modules.detective_reader import verified as pass_verified, weekly_refused
+from sp_engine.daily_flow.modules.pass_xp import WEEKLY_FULL, WEEKLY_LIMIT
 from sp_engine.daily_flow.modules import roam_paging
-from sp_engine.daily_flow.modules.roam import Arrival, ReceiptWatch, recheck_reason, receipt_same
-from sp_engine.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
+from sp_engine.daily_flow.modules.roam_reader import Arrival, ReceiptWatch, recheck_reason, receipt_same
+from sp_engine.daily_flow.modules.signin_reader import readable, recheck, template_loaded, unread_note
 
 
 _RETREAT = {
@@ -219,13 +222,22 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         send(view, key)
         return stable(lambda v: v.page in pages, budget=52)
 
-    def claim(view, key, confirmed, *, overlay=True, watch=None):
+    def move(view, key, arrived):
+        # 声望和成就的翻页、选级也留记录，切页确认不计作领取。
+        receipt = send(view, key, claim=True)
+        after = stable(arrived, budget=52)
+        check()
+        gateway.journal.confirm(receipt.token, '连续新画面确认已切页')
+        return after
+
+    def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False):
         receipt = send(view, key, claim=True)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
         def is_result(v):
             return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
-                    or confirmed(v))
+                    or (key == 'pass_tasks_claim' and weekly_refused(view, v))
+                    or (not require_overlay and confirmed(v)))
         wait_result, wait_confirmed = is_result, confirmed
         equal, last_pair = None, []
         if watch is not None:
@@ -253,12 +265,17 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                           else stable(wait_confirmed, budget=44, equal=equal))
         except UnstableEvidence as error:
             # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
+            if require_overlay:
+                raise FlowError('未确认奖励弹窗或领取后的页面') from error
             if watch is None:
                 raise
             reason = watch.reason()
             task.info_set('漫游复核', reason)
             raise FlowError(reason) from error
         check()
+        if key == 'pass_tasks_claim' and weekly_refused(view, result):
+            gateway.journal.confirm(receipt.token, '游戏提示已达上限，连续新帧数字未变')
+            return result
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1
         task.info_set('已核验领取', counts.verified)
@@ -277,14 +294,17 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         return result
 
     opened_here = False  # 只有从主菜单直接打开的漫游页才当作从列表顶部看起（#169）
-    if current.page in module.resume_pages:
+    if module.collect:
+        current, note, partial = module.collect(current, counts, goto, move, claim)
+        notes.append(note)
+    elif current.page in module.resume_pages:
         notes.append('从已确认的当前页面接手')
     else:
         menu = current if current.page == MENU else goto(current, ESC, {MENU})
         entry = ENTRY[module.mode]
         if not menu.target(entry):
-            partial = True
-            notes.append('菜单入口未匹配，未点击')
+            partial = menu.payload != (TODO_LOCKED,)
+            notes.append('菜单入口未匹配，未点击' if partial else TODO_LOCKED)
             current = menu
         else:
             pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
@@ -368,16 +388,22 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 if any(a is not None and b is not None and a != b for a,b in zip(xp,current.payload[1:4])):
                     raise FlowError('行令切页后等级或经验不一致，未提交行录领取')
             state = current.payload[0]
-            if state == 'done':
+            if kind == TASKS and current.payload[3] == WEEKLY_LIMIT:
+                notes.append(label+WEEKLY_FULL)
+            elif state == 'done':
                 notes.append(label+'当前无待领')
             elif state == 'ready' and current.target(kind+'_claim'):
                 before = current
                 current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
-                if kind == TASKS:
+                if weekly_refused(before, current):
+                    notes.append('纪事'+WEEKLY_FULL)
+                elif kind == TASKS:
                     old_weekly, new_weekly = before.payload[3], current.payload[3]
                     notes.append(f'纪事经验 +{new_weekly-old_weekly}' if
                                  old_weekly is not None and new_weekly is not None and new_weekly > old_weekly
                                  else '纪事一键收取已核验')
+                    if new_weekly == WEEKLY_LIMIT:
+                        notes.append(WEEKLY_FULL)
                 else:
                     notes.append('行录一键收取已核验')
             else:
@@ -394,12 +420,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             raise FlowError('未确认邮件按钮状态')
     elif current.page == ROAM:
         submitted = set()
+        order_conflict = False
         start = current.payload[0]
         attempt, limited = 0, ''
         module._roam_paged = False
         paging = roam_paging.Paging(from_top=opened_here, clock=gateway.clock) if roam_paging.SCROLL_ENABLED else None
         while True:
             total, rows, gifts, done = current.payload[:4]
+            if paging is None and rows:
+                order_conflict |= roam_paging.out_of_order(current)
             plan = plan_roam(total, rows, gifts, done, pending=gateway.journal.has_pending())
             progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
             task.info_set('漫游复核', f'{progress}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领 {len(done)}/5')
@@ -452,7 +481,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             extra = current.payload[0] - total - sum(v for _, v in rows)
             if rows and extra > 0:
                 notes.append(f'列表下方的任务也一起领了（足迹多 {extra}）')
-        covered = roam_paging.coverage(total, done, ended=paging is not None and paging.ended)
+        ended = paging.ended if paging is not None else roam_paging.end_visible(current)
+        covered = roam_paging.UNCONFIRMED if order_conflict else roam_paging.coverage(total, done, ended=ended)
         tail = '' if limited else '，' + covered  # 已知还有可领项时不谈列表覆盖
         if total < 100 and not identity:
             partial = True
@@ -475,9 +505,10 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             current, pressed = leave_with_retry(current, destinations, stable, send, gateway, module)
             if pressed:
                 notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')
-    if current.page == MENU and (not keep_menu or partial):
-        # 主菜单转场期间按下的 Esc 可能被游戏忽略：沿用邮件页的有限补按，仍在主菜单时再按，
-        # 不换目标、不在未知页补按。
+    # 菜单型模块可以停在主菜单交接；未完成（partial）并不等于页面不明。
+    # 后续模块同样支持从主菜单进入时，不为“重开菜单”先 Esc 回大世界。
+    if current.page == MENU and not keep_menu:
+        # GardenPilot：主菜单转场期间按下的 Esc 可能被游戏忽略，沿用邮件页的有限补按。
         current, pressed = leave_with_retry(current, {HOME}, stable, send, gateway, module)
         if pressed:
             notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')

@@ -21,7 +21,7 @@ class SpCoffeeSettings(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        hint = QLabel("自动领取：每笔只消耗 20 点空闲行程并核验到账，直到剩余行程不足 20。")
+        hint = QLabel("自动领取：每笔按当前关实际标价（4/6/15/20 点空闲行程）核验到账，直到剩余行程不足该关单笔消耗。")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)

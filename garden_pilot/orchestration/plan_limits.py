@@ -104,7 +104,7 @@ class PlanLimits:
             return False
         pending = bool(getattr(win, "_child_session_logoff_pending", False))
         logoff = bool(self.logoff_child_session or pending)
-        if win._schedule_queue:
+        if win._schedule_queue or ((logoff or self.exit_after) and _deferred_work_pending()):
             if logoff:
                 win._child_session_logoff_pending = True
                 win._append_schedule_log("仍有排队计划，全部完成后再注销子会话。")
@@ -142,6 +142,10 @@ class PlanLimits:
         if (win._any_run_active() or win._schedule_queue
                 or win._force_quit):
             self.cancel()
+            return
+        if _deferred_work_pending():
+            self.cancel()
+            win._pump_schedule_queue()
             return
         if win._serverchan_pending or win._pending_closes:
             QTimer.singleShot(500, self._try_quit)

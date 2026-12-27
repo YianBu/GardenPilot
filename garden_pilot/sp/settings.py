@@ -9,35 +9,38 @@ from pathlib import Path
 from ..paths import CONFIG_DIR
 
 SETTINGS_PATH = CONFIG_DIR / "sp.json"
+SETTINGS_VERSION = 2
 
-# 每日任务：体力刷本（历练）作为主任务优先执行，其余模块都是「每日任务后运行的附加任务」。
-CORE_TASK_KEYS: tuple[str, ...] = ("sp_training",)
+# 每日主任务：体力刷本。重案回顾（每周最多 3 次）优先，其后是培养目标 / 选定分类副本。
+CORE_TASK_KEYS: tuple[str, ...] = ("sp_weekly_review", "sp_training")
 EXTRA_TASK_KEYS: tuple[str, ...] = (
     "sp_estate",
     "sp_mail",
     "sp_roam",
     "sp_detective",
 )
-# 全部每日子任务的执行顺序：历练第一位，其余按附加任务顺序。
+# 全部每日子任务的执行顺序：重案回顾 → 历练（培养目标/分类副本）→ 附加任务。
 DAILY_TASK_KEYS: tuple[str, ...] = CORE_TASK_KEYS + EXTRA_TASK_KEYS
+# 每日免费奖励（随每日运行，可单独关闭）与仍在周常页的周常任务 key。
+FREE_REWARD_KEYS: tuple[str, ...] = ("sp_reputation", "sp_achievement")
+WEEKLY_TASK_KEYS: tuple[str, ...] = ("sp_coffee", "sp_hotel")
 DAILY_TASK_LABELS: dict[str, str] = {
+    "sp_weekly_review": "重案回顾（每周）",
     "sp_training": "历练",
     "sp_coffee": "咖啡工坊",
     "sp_estate": "城市地产",
     "sp_mail": "邮件",
     "sp_roam": "城中漫游/足迹",
     "sp_detective": "侦探行令",
+    "sp_reputation": "声望奖励",
+    "sp_achievement": "成就奖励",
+    "sp_hotel": "白银之城-旅馆",
 }
 
 TRAINING_OFF = "不刷"
-TRAINING_TARGETS: tuple[str, ...] = (
-    TRAINING_OFF,
-    "日常筹备",
-    "潜质探索",
-    "行装整顿",
-    "手法积累",
-    "重案回顾",
-)
+# 普通历练分类（重案回顾不再是普通历练分类，改为每日主任务里的每周限次项）。
+TRAINING_CATEGORIES: tuple[str, ...] = ("日常筹备", "潜质探索", "行装整顿", "手法积累")
+TRAINING_TARGETS: tuple[str, ...] = (TRAINING_OFF, *TRAINING_CATEGORIES)
 TRAINING_DUNGEON_PLACEHOLDER = "请选择副本"
 TRAINING_DUNGEONS: dict[str, tuple[str, ...]] = {
     "日常筹备": ("实战锻炼", "动机分析", "资金筹集"),
@@ -59,18 +62,53 @@ TRAINING_DUNGEONS: dict[str, tuple[str, ...]] = {
         "救星的援手",
         "证人的裁决",
     ),
-    "重案回顾": ("永恒与瞬息",),
 }
+# 只勾「培养目标」、没选分类与副本时，引擎清单用的合法占位本（「培养目标无回退」开启，不会真去打它）。
+TRAINING_FALLBACK_TARGET = "实战锻炼"
 TRAINING_AUTO_RATE = "自动（按实时精力）"
 COFFEE_AUTO_CLAIMS = "自动（剩余行程≥单笔消耗）"
+
+# 重案回顾（每周）：两个周本共用每周 3 次可收取次数，每次 60 精力；阶段固定「最高已解锁」。
+WEEKLY_REVIEW_DUNGEONS: tuple[str, ...] = ("永恒与瞬息", "告别与焚毁")
+WEEKLY_REVIEW_MAX_COUNT = 3
+WEEKLY_REVIEW_COST = 60
+WEEKLY_REVIEW_STAGE = "最高已解锁"
+
+# 希尔伯特旅馆（周常）设置选项（与内置引擎配置值一致）。
+HOTEL_LEVELS: tuple[str, ...] = ("辉煌岁月", "窃语与秘辛", "摩登时代")
+HOTEL_DIFFICULTIES: tuple[str, ...] = (
+    "最低",
+    "难度 I",
+    "难度 II",
+    "难度 III",
+    "难度 IV",
+    "难度 V",
+    "最高",
+    "最高-X",
+)
+HOTEL_DIFFICULTY_OFFSET_KEY = "X（降低档数）"
+HOTEL_POLICIES: tuple[str, ...] = ("生存优先", "输出优先", "固定中间")
+# 旅馆三档开关：关闭（只在周常页手动运行）/ 周常（达标前替代每日历练）/ 周常+日常（达标后每天继续跑旅馆）。
+HOTEL_MODES: tuple[str, ...] = ("off", "weekly", "daily")
+HOTEL_MODE_LABELS: dict[str, str] = {"off": "关闭", "weekly": "周常", "daily": "周常+日常"}
+
+_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "daily_timeout": (60, 3600),
+    "coffee_timeout": (30, 7200),
+    "hotel_run_count": (1, 99),
+    "hotel_difficulty_offset": (1, 4),
+    "hotel_timeout": (60, 5400),
+    "weekly_review_timeout": (60, 3600),
+}
 
 
 @dataclass
 class SpSettings:
     """白银之城一键日常（各功能模块）与咖啡工坊设置。"""
 
-    # 每日主任务（体力刷本）：历练选中分类/副本时包含 sp_training。
-    daily_tasks: list[str] = field(default_factory=list)
+    schema_version: int = SETTINGS_VERSION
+    # 每日主任务 key（由下方开关推导后写回）：sp_weekly_review、sp_training。
+    daily_tasks: list[str] = field(default_factory=lambda: ["sp_weekly_review"])
     # 每日任务后运行的附加任务：城市地产 / 邮件 / 城中漫游/足迹 / 侦探行令。
     exit_after_task: bool = True
     extra_tasks: list[str] = field(
@@ -78,19 +116,43 @@ class SpSettings:
     )
     auto_authorized: bool = True
     daily_timeout: int = 600
-    # 历练（大模块）：选定副本后按实时精力自动消耗领奖
+    # 重案回顾（每周，每日主任务）：勾选即参与每日主任务；阶段固定最高已解锁。
+    weekly_review_enabled: bool = True
+    weekly_review_dungeon: str = WEEKLY_REVIEW_DUNGEONS[0]
+    weekly_review_timeout: int = 600
+    # 历练（大模块）：选定分类与副本后按实时精力自动消耗领奖。
     training_target: str = TRAINING_OFF
     training_dungeons: dict[str, str] = field(default_factory=dict)
-    # 按培养目标选副本（上游独立历练功能）：优先读游戏内「培养目标」列表选第一个可打的副本，
-    # 没有可用目标时回退到所选分类与副本；不使用稳定剂。
+    # 培养目标：优先读游戏内「培养目标」列表选第一个可打的副本，没有时回退所选分类与副本。
     training_by_goal: bool = False
-    training_goal_only: bool = False
+    # 读培养目标列表前把游戏内「仅显示当前危情等级所需材料」拨到与该设置一致（默认打开）。
+    training_goal_only: bool = True
     # 战斗方式（简化模式）
     combat_hold_attack: bool = True
     combat_parry: bool = False
     combat_dodge: bool = True
     # 咖啡工坊（每周一执行的周常任务）：自动领取直至剩余行程不足单笔消耗
     coffee_timeout: int = 1800
+    # 每日免费奖励：邮件后领取声望与成就奖励（默认开启，可单独关闭）。
+    claim_reputation: bool = True
+    claim_achievement: bool = True
+    # 希尔伯特旅馆：三档模式（off 关闭 / weekly 周常 / daily 周常+日常）。
+    # 关闭时只在周常页手动运行；周常=达标（功绩 3000 且领完每周报酬）前替代每日历练；
+    # 周常+日常=达标后每天继续跑旅馆（达标次日为重案回顾日时不打旅馆）。
+    hotel_mode: str = "off"
+    hotel_level: str = HOTEL_LEVELS[0]
+    hotel_difficulty: str = HOTEL_DIFFICULTIES[0]
+    hotel_difficulty_offset: int = 1
+    hotel_policy_mode: str = HOTEL_POLICIES[0]
+    hotel_auto_roster: bool = False
+    hotel_lineup: str = ""
+    hotel_auto_register: bool = True
+    hotel_run_count: int = 1
+    hotel_perks: bool = True
+    hotel_free: bool = True
+    hotel_claim_reward: bool = False
+    hotel_four_floor: bool = False
+    hotel_timeout: int = 1800
 
 
 def _as_bool(value: object, default: bool) -> bool:
@@ -125,6 +187,99 @@ def training_dungeon_valid(settings: SpSettings) -> bool:
     return dungeon in TRAINING_DUNGEONS[target]
 
 
+def training_selected(settings: SpSettings | None) -> bool:
+    """每日主任务里的「历练」是否参与：勾了培养目标，或选了有效的分类与副本。"""
+    if settings is None:
+        return False
+    return bool(settings.training_by_goal or training_dungeon_valid(settings))
+
+
+def weekly_review_configured(settings: SpSettings | None) -> bool:
+    """「配置了要打重案回顾」：勾了重案回顾，或勾了培养目标（培养目标列表里可能出现重案回顾行）。
+
+    旅馆替代历练的「重案回顾日」也以它为准。
+    """
+    if settings is None:
+        return False
+    return bool(settings.weekly_review_enabled or settings.training_by_goal)
+
+
+def weekly_review_due(settings: SpSettings | None, moment=None) -> bool:
+    """重案回顾今天是否参与：配置了要打且本周还没完成（周一 05:00 换周）。"""
+    from ..weekly import weekly_done
+
+    return weekly_review_configured(settings) and not weekly_done("sp_weekly_review", moment)
+
+
+def _hotel_state_module():
+    try:
+        from importlib import import_module
+
+        return import_module("garden_pilot.sp.hotel_state")
+    except Exception:  # noqa: BLE001 - 旅馆状态模块未就绪（或导入失败）时不接管
+        return None
+
+
+def _hotel_mode(settings: SpSettings) -> str:
+    return str(getattr(settings, "hotel_mode", "off") or "off").strip().lower()
+
+
+def daily_actions(settings: SpSettings | None = None, moment=None) -> list[str]:
+    """今日「白银之城每日」展开的任务 key 顺序（由设置与本周状态推导）。
+
+    - 旅馆替代模式接管日：主任务槽是「sp_hotel」（排最前），不排重案回顾/历练；
+    - 其它日子：重案回顾（配置了且本周未完成）→ sp_daily（培养目标/选定分类副本）→
+      附加任务 → 每日免费奖励 → 到期的咖啡工坊；旧版「旅馆每周一随每日检查」只在
+      旅馆未启用替代模式（hotel_mode 为关闭/未接入旅馆状态模块）时追加在末尾。
+    """
+    from ..weekly import weekly_due
+
+    current = settings if settings is not None else load_settings(create_missing=False)
+    module = _hotel_state_module()
+    takeover_fn = getattr(module, "hotel_takes_over", None) if module is not None else None
+    takes_over = False
+    if callable(takeover_fn):
+        try:
+            takes_over = bool(takeover_fn(current, moment))
+        except Exception:  # noqa: BLE001 - 旅馆状态异常时按不接管处理
+            takes_over = False
+    keys: list[str] = []
+    if takes_over:
+        keys.append("sp_hotel")
+    else:
+        if weekly_review_due(current, moment):
+            keys.append("sp_weekly_review")
+        if training_selected(current):
+            keys.append("sp_daily")
+    enabled_extras = set(current.extra_tasks or [])
+    keys.extend(key for key in EXTRA_TASK_KEYS if key in enabled_extras)
+    if current.claim_reputation:
+        keys.append("sp_reputation")
+    if current.claim_achievement:
+        keys.append("sp_achievement")
+    if weekly_due("sp_coffee", moment):
+        keys.append("sp_coffee")
+    hotel_integrated = callable(takeover_fn)
+    hotel_takeover_mode = hotel_integrated and _hotel_mode(current) in ("weekly", "daily")
+    if (
+        not hotel_takeover_mode
+        and weekly_due("sp_hotel", moment)
+        and bool(getattr(current, "hotel_weekly", False))
+    ):
+        keys.append("sp_hotel")
+    return keys
+
+
+def save_settings(settings: SpSettings, path: Path | None = None) -> Path:
+    target = Path(path) if path else SETTINGS_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(asdict(settings), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
+
 def load_settings(path: Path | None = None, *, create_missing: bool = True) -> SpSettings:
     """Read config/sp.json, creating it with defaults on first run."""
     target = Path(path) if path else SETTINGS_PATH
@@ -152,10 +307,7 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True) -> S
         if isinstance(default, bool):
             values[item.name] = _as_bool(value, default)
         elif isinstance(default, int):
-            bounds = {
-                "daily_timeout": (60, 3600),
-                "coffee_timeout": (30, 7200),
-            }.get(item.name, (0, 10**6))
+            bounds = _INT_BOUNDS.get(item.name, (0, 10**6))
             values[item.name] = _as_int(value, default, *bounds)
         elif isinstance(default, list):
             if isinstance(value, list):
@@ -168,46 +320,64 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True) -> S
         elif isinstance(default, str):
             if isinstance(value, str):
                 values[item.name] = value
-    # 旧版配置只有一个 daily_tasks 列表容纳全部模块，读取时拆成
-    # daily_tasks（主任务历练）与 extra_tasks（每日任务后运行的附加任务）。
-    old_tasks = values.get("daily_tasks")
-    if old_tasks is not None:
-        wanted = set(old_tasks)
-        values["daily_tasks"] = [key for key in CORE_TASK_KEYS if key in wanted]
-        chosen = set(values["extra_tasks"]) if "extra_tasks" in values else wanted
-        values["extra_tasks"] = [key for key in EXTRA_TASK_KEYS if key in chosen]
-    elif "extra_tasks" in values:
+    old_version = _as_int(raw.get("schema_version", 1), 1, 1, 100)
+    # 旧版配置只有一个 daily_tasks 列表容纳全部模块，读取时把非主任务的项拆成 extra_tasks。
+    if "daily_tasks" in raw and "extra_tasks" not in values:
+        wanted = set(str(key) for key in (raw.get("daily_tasks") or []))
+        values["extra_tasks"] = [key for key in EXTRA_TASK_KEYS if key in wanted]
+    if "extra_tasks" in values:
         chosen = set(values["extra_tasks"])
         values["extra_tasks"] = [key for key in EXTRA_TASK_KEYS if key in chosen]
-    if values.get("training_target") not in TRAINING_TARGETS:
-        values["training_target"] = TRAINING_OFF
-    dungeons = values.get("training_dungeons")
-    if dungeons is not None:
+    if old_version < 2:
+        # 旧版「仅显示当前危情等级所需材料」默认关闭；升级后按新默认打开（旧值不沿用）。
+        values["training_goal_only"] = True
+        values["schema_version"] = SETTINGS_VERSION
+    old_dungeons = values.get("training_dungeons")
+    if old_dungeons is not None:
         cleaned: dict[str, str] = {}
         for category, options in TRAINING_DUNGEONS.items():
-            chosen = dungeons.get(category, "")
+            chosen = old_dungeons.get(category, "")
             if chosen in options:
                 cleaned[category] = chosen
         values["training_dungeons"] = cleaned
-    return SpSettings(**values)
-
-
-def daily_actions(selected) -> list[str]:
-    enabled = set(selected)
-    keys = ["sp_daily"] if "sp_training" in enabled else []
-    keys.extend(key for key in EXTRA_TASK_KEYS if key in enabled)
-    from ..weekly import weekly_due
-
-    if weekly_due("sp_coffee"):
-        keys.append("sp_coffee")
-    return keys
-
-
-def save_settings(settings: SpSettings, path: Path | None = None) -> Path:
-    target = Path(path) if path else SETTINGS_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(asdict(settings), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    return target
+        if old_version < 2 and "weekly_review_dungeon" not in raw:
+            # 旧版把「重案回顾」当历练分类，副本只有一个「永恒与瞬息」：带到新的重案回顾副本下拉。
+            legacy = old_dungeons.get("重案回顾", "")
+            if legacy in WEEKLY_REVIEW_DUNGEONS:
+                values["weekly_review_dungeon"] = legacy
+    if values.get("training_target") == "重案回顾":
+        # 旧版的「重案回顾」分类已由每日主任务里的重案回顾取代，不再作为普通历练分类。
+        values["training_target"] = TRAINING_OFF
+    if values.get("training_target") not in TRAINING_TARGETS:
+        values["training_target"] = TRAINING_OFF
+    if old_version < 2 and "weekly_review_dungeon" not in raw:
+        # 旧版周本两项次数（已废弃）只用来延续副本偏好：只填了「告别与焚毁」时选它。
+        eternal = _as_int(raw.get("weekly_review_eternal", 0), 0, 0, WEEKLY_REVIEW_MAX_COUNT)
+        farewell = _as_int(raw.get("weekly_review_farewell", 0), 0, 0, WEEKLY_REVIEW_MAX_COUNT)
+        if farewell > 0 and eternal == 0:
+            values["weekly_review_dungeon"] = "告别与焚毁"
+    if values.get("weekly_review_dungeon") not in WEEKLY_REVIEW_DUNGEONS:
+        values["weekly_review_dungeon"] = WEEKLY_REVIEW_DUNGEONS[0]
+    for name, choices in (
+        ("hotel_level", HOTEL_LEVELS),
+        ("hotel_difficulty", HOTEL_DIFFICULTIES),
+        ("hotel_policy_mode", HOTEL_POLICIES),
+    ):
+        if name in values and values[name] not in choices:
+            values[name] = choices[0]
+    if isinstance(values.get("hotel_mode"), str):
+        values["hotel_mode"] = values["hotel_mode"].strip().lower()
+    if "hotel_mode" not in raw or values.get("hotel_mode") not in HOTEL_MODES:
+        # 旧版「每周随每日检查自动补跑」的旅馆勾选迁移为「周常」模式；其余回落关闭。
+        legacy_weekly = "hotel_mode" not in raw and _as_bool(raw.get("hotel_weekly"), False)
+        values["hotel_mode"] = "weekly" if legacy_weekly else "off"
+    settings = SpSettings(**values)
+    # daily_tasks 由主任务开关推导，保证配置里的列表与开关一致。
+    derived = [
+        key
+        for key in CORE_TASK_KEYS
+        if (key == "sp_weekly_review" and settings.weekly_review_enabled)
+        or (key == "sp_training" and training_selected(settings))
+    ]
+    settings.daily_tasks = derived
+    return settings

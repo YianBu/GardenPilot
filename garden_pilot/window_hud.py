@@ -139,15 +139,11 @@ class HudWindowMixin:
     def _hud_worker_keys(keys) -> list[str]:
         return orch_hud.worker_keys(keys)
 
-    def _hud_queued_rows(self):
-        return orch_hud.queued_rows(getattr(self, "_schedule_queue", []) or [])
-
     def _hud_parallel_snapshot(self, run) -> dict:
         return orch_hud.parallel_snapshot(
             run,
             background_plan_name=str(getattr(self, "_background_plan_name", "") or ""),
             release_pending=getattr(self, "_lane_release_pending", set()),
-            schedule_queue=getattr(self, "_schedule_queue", []) or [],
         )
 
     def _hud_running_snapshot(self) -> dict:

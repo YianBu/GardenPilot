@@ -38,19 +38,49 @@ class NteRoutineTask(NteDailyStep):
     group = "每日任务"
     requires_ocr = False
 
-    def run_step(self) -> bool:
+    def _split_enabled(self):
+        """启用的日常步骤里，区分今日已完成（跳过）与仍需执行的步骤。"""
         enabled = ordered_routine_keys(self.settings.routine_steps)
+        try:
+            from ...daily_progress import done_steps
+
+            done = set(done_steps("nte"))
+        except Exception:  # noqa: BLE001 - progress is optional
+            done = set()
+        pending = [key for key in enabled if key not in done]
+        skipped = [key for key in enabled if key in done]
+        return enabled, pending, skipped
+
+    def run(self) -> None:
+        enabled, pending, skipped = self._split_enabled()
+        if enabled and not pending:
+            if skipped:
+                self.log_info(
+                    "跳过今日已完成：" + "、".join(ROUTINE_NAMES[key] for key in skipped)
+                )
+            self.log_info("今日日常步骤均已完成，无需重复执行")
+            self.step_results = []
+            return
+        super().run()
+
+    def run_step(self) -> bool:
+        enabled, pending, skipped = self._split_enabled()
         if not enabled:
             self.log_warning("config/nte.json 的 routine_steps 为空，跳过日常流程")
             return True
+        if skipped:
+            self.log_info("跳过今日已完成：" + "、".join(ROUTINE_NAMES[key] for key in skipped))
+        if not pending:
+            self.log_info("今日日常步骤均已完成，无需重复执行")
+            return True
 
-        self.log_info("日常任务顺序：" + "、".join(ROUTINE_NAMES[key] for key in enabled))
+        self.log_info("日常任务顺序：" + "、".join(ROUTINE_NAMES[key] for key in pending))
         from ...results import task_result
 
         self.step_results = []
         results: dict[str, bool] = {}
         for key, name, task_class in ROUTINE_STEPS:
-            if key not in enabled:
+            if key not in pending:
                 continue
             self.check_stop()
             self.status(name)
@@ -101,7 +131,7 @@ class NteRoutineTask(NteDailyStep):
             if not safe:
                 self.step_results.extend(
                     task_result(cls.key, "blocked", "未确认返回大世界", attempts=0)
-                    for other, _, cls in ROUTINE_STEPS if other in enabled[enabled.index(key)+1:]
+                    for other, _, cls in ROUTINE_STEPS if other in pending[pending.index(key)+1:]
                 )
                 raise RuntimeError(f"{name}未完成，未确认返回大世界")
             results[name] = ok

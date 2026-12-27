@@ -1,5 +1,5 @@
 """公测活动、邮件与结算的保守识别。只显示状态，不输出信件正文。"""
-from sp_engine.daily import UNKNOWN, Observation
+from sp_engine.daily_observation import UNKNOWN, Observation
 from sp_engine.mail import MAIL, MAIL_FEATURES, inspect_mail
 from sp_engine.signin import SIGNS, inspect_signin
 

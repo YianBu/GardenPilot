@@ -1,7 +1,7 @@
 """Conservative visual status for a manually opened sign-in calendar."""
 import re
 
-from sp_engine.daily import DONE, READY, UNKNOWN, Item, Observation
+from sp_engine.daily_observation import DONE, READY, UNKNOWN, Item, Observation
 
 SIGNS = ('开幕签到', '十四日推演')
 MAX_DAY = {'开幕签到': 7, '十四日推演': 14}

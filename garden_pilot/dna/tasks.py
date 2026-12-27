@@ -6,16 +6,10 @@ from ..errors import StopRequested
 from ..tasks.base import PilotTask
 from .engine_runner import run_dna_task
 
-_CLOSE_ON_FINISH = False
-
-
-def set_close_on_finish(value: bool) -> None:
-    global _CLOSE_ON_FINISH
-    _CLOSE_ON_FINISH = bool(value)
-
 
 class DnaEngineTask(PilotTask):
     task_key = ""
+    scheduled = False
     requires_ocr = False
     requires_foreground = False
 
@@ -23,14 +17,27 @@ class DnaEngineTask(PilotTask):
         self.log_info(f"开始{self.name}")
         self.step_results = []
         self.failure_state = "uncertain"
+        skip_steps: list[str] = []
+        if self.task_key == "dna_daily":
+            try:
+                from ..daily_progress import done_steps
+
+                done = done_steps("dna")
+                skip_steps = [
+                    key for key in ("battle", "claim", "bard", "guild", "mijin")
+                    if key in done
+                ]
+            except Exception:  # noqa: BLE001 - progress is optional
+                skip_steps = []
         ok = run_dna_task(
             self.task_key,
             on_log=self.log_info,
             on_status=self.status,
             on_frame=self.on_frame,
             stop_check=self.stopped,
-            close_on_finish=_CLOSE_ON_FINISH,
+            close_on_finish=bool(self.scheduled),
             results=self.step_results,
+            skip_steps=skip_steps,
         )
         if self.stopped():
             raise StopRequested()

@@ -2,9 +2,10 @@
 import os
 import re
 
-from sp_engine.vision import private_screenshot
+from sp_engine import task_registry as registry
 
-VERSION = 'v0.0.33'
+
+VERSION = 'v0.0.39'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
@@ -12,6 +13,23 @@ MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
 GAME_CLASS = 'UnrealWindow'
 GAME_TITLE_RE = re.compile(r'^\s*SilverPalace\s*\Z')
+
+
+def blur_area(width, height):
+    """屏幕左下 UID 区域的模糊遮挡，供「设置 → 基础选项 → 启用模糊」使用。
+
+    区域取自左下 UID 框，按参考分辨率 1920x1080 等比换算。
+    """
+    from gpcore import Box  # 延迟导入，保持 config 可跨平台加载
+    return Box(width * 30 / 1920, height * 1045 / 1080,
+                to_x=width * 240 / 1920, to_y=height * 1078 / 1080)
+
+
+MANUAL_TASKS = registry.entries(registry.MANUAL)
+PAGE_TASKS = registry.entries(registry.PAGE)
+ASSIST_TASKS = registry.entries(registry.ASSIST)
+TOOL_TASKS = registry.entries(registry.TOOL)
+BACKGROUND_TASKS = registry.entries(registry.BACKGROUND)
 
 
 def game_window(windows, class_name, *, allow_missing=False):
@@ -53,10 +71,11 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'mirrorchyan_rid': MIRRORCHYAN_RID,
         'debug': False,
         'custom_tasks': False,
+        'plugin': not diagnostics,  # 启用原生插件管理，不开启 ok_tasks 脚本目录。
         'mcp': {'enabled': False},
         'config_folder': 'configs',
         'screenshots_folder': 'screenshots',
-        'screenshot_processor': private_screenshot,
+        'blur_area': blur_area,  # 设置 → 基础选项 → 启用模糊（防 OLED 烧屏）
         'windows': windows,
         'my_app': ['sp_engine.preview', 'Preview'],
         'locale': 'zh_CN',
@@ -64,18 +83,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
-        'onetime_tasks': [['sp_engine.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
-                          ['sp_engine.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
-                          ['sp_engine.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
-                          ['sp_engine.tasks.PreviewTask', 'PreviewTask'], ['sp_engine.tasks.ScreenReadTask', 'ScreenReadTask'],
-                          ['sp_engine.tasks.DailyReadTask', 'DailyReadTask'],
-                          ['sp_engine.tasks.DailyRoundTask', 'DailyRoundTask'],
-                          ['sp_engine.tasks.SignInTask', 'SignInTask'],
-                          ['sp_engine.tasks.MailReadTask', 'MailReadTask'],
-                          ['sp_engine.tasks.TrainingReadTask', 'TrainingReadTask'],
-                          ['sp_engine.tasks.DailyInspectionTask', 'DailyInspectionTask'],
-                          ['sp_engine.tasks.EstateTask', 'EstateTask']],
-        'trigger_tasks': [],
+        'onetime_tasks': [list(item) for item in (TOOL_TASKS if diagnostics else MANUAL_TASKS + PAGE_TASKS)],
+        'trigger_tasks': [list(item) for item in (BACKGROUND_TASKS if diagnostics else BACKGROUND_TASKS + ASSIST_TASKS)],
         **({'child_session': child_session} if child_session is not None else {}),
     }
 
@@ -88,9 +97,16 @@ def child_session_config(resolution=(1920, 1080)) -> dict:
     return {'resolution': tuple(resolution)}
 
 
+def child_selected(device_manager) -> bool:
+    """当前截图方式是否为子会话。默认启动没有子会话配置，总是 False。"""
+    return (bool(getattr(device_manager, 'child_session_config', None))
+            and device_manager._active_capture() == 'ChildSession')
+
+
 def host_input_ready(device_manager) -> bool:
-    """GardenPilot 兼容区：未启用上游子会话/截图方式切换，宿主键鼠始终可用。"""
-    return True
+    """宿主键鼠是否可用：没有选中子会话，切换没有失败，也没有切换在排队。默认启动总是 True。"""
+    return (not child_selected(device_manager) and getattr(device_manager, '_ok_switch_failed', False) is not True
+            and getattr(device_manager, '_ok_switch_seq', 0) == getattr(device_manager, '_ok_switch_applied_seq', 0))
 
 
 def config_from_env() -> dict:

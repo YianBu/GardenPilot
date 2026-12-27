@@ -9,6 +9,13 @@ from .runtime import run_sp_task
 from .settings import load_settings
 
 
+def _uncertain(info: dict) -> bool:
+    if info.get("待核验"):
+        return True
+    text = str(info.get("结果") or "") + str(info.get("任务结果") or "")
+    return any(word in text for word in ("待核验", "待验证", "结果不明", "未核验"))
+
+
 class SpEngineTask(PilotTask):
     """Run one vendored 白银之城 task through the headless engine."""
 
@@ -27,6 +34,9 @@ class SpEngineTask(PilotTask):
         self.status("启动引擎")
         if self.key == "sp_coffee":
             self.status("咖啡工坊")
+        elif self.key in ("sp_hotel", "sp_weekly_review"):
+            # 周常任务由每日队列补跑时以任务名推进步骤。
+            self.status(self.name)
         elif self.key != "sp_daily":
             # 附加任务以自身名称作为步骤状态，运行台据此推进执行流程。
             self.status(self.name)
@@ -49,8 +59,21 @@ class SpEngineTask(PilotTask):
         )
         self.evidence = str(info.get("任务结果") or "")
         if self.key == "sp_coffee":
-            self.evidence = f"剩余行程 {info.get('已核验剩余行程')}，不足 20"
-        if info.get("待核验") or self.key == "sp_coffee":
+            self.evidence = f"剩余行程 {info.get('已核验剩余行程')}，不足单笔消耗"
+        if self.key == "sp_weekly_review":
+            progress = str(info.get("重案回顾进度") or "").strip()
+            if progress:
+                self.evidence = progress
+            # 本周完成 = 详情页读到 0/3，或本次核验领取满 3 场（引擎给出的 重案回顾本周完成）。
+            # 精力不足等提前结束不算完成，不写标记；周一 05:00 换周后标记自动失效。
+            if result.get("ok") and str(info.get("重案回顾本周完成") or "") == "是":
+                from ..weekly import mark_weekly_done
+
+                mark_weekly_done(
+                    "sp_weekly_review",
+                    evidence=self.evidence or "重案回顾本周已完成",
+                )
+        if _uncertain(info):
             self.failure_state = "uncertain"
         if not result.get("ok"):
             message = str(result.get("error") or "任务未完成")
@@ -78,6 +101,18 @@ class SpMailTask(SpEngineTask):
     group = "每日任务"
 
 
+class SpReputationTask(SpEngineTask):
+    key = "sp_reputation"
+    name = "声望奖励"
+    group = "每日任务"
+
+
+class SpAchievementTask(SpEngineTask):
+    key = "sp_achievement"
+    name = "成就奖励"
+    group = "每日任务"
+
+
 class SpTrainingTask(SpEngineTask):
     key = "sp_training"
     name = "历练"
@@ -100,3 +135,92 @@ class SpCoffeeTask(SpEngineTask):
     key = "sp_coffee"
     name = "白银之城-咖啡工坊"
     group = "周常任务"
+
+
+class SpHotelTask(SpEngineTask):
+    key = "sp_hotel"
+    name = "白银之城-旅馆"
+    group = "周常任务"
+
+    def run(self) -> None:
+        settings = load_settings()
+        self.log_info(f"开始{self.name}")
+        self.status(self.name)
+        result = run_sp_task(
+            self.key,
+            settings,
+            on_log=self.log_info,
+            on_status=self.status,
+            stop_requested=self.stopped,
+        )
+        if self.stopped() or result.get("stopped"):
+            self.status("已停止")
+            raise StopRequested()
+        info = result.get("info") or {}
+        self._safe = bool(info.get("已安全返回") or info.get("未执行"))
+        self.step_results = (
+            []
+            if info.get("未执行")
+            else engine_step_rows(self.key, self.name, "sp", info)
+        )
+        self.evidence = str(info.get("任务结果") or "")
+        if _uncertain(info):
+            self.failure_state = "uncertain"
+        ok = bool(result.get("ok"))
+        error = str(result.get("error") or "任务未完成")
+        # 旅馆达标日（周常）或保留进度兜底退回大世界后：当天补跑选定/常规的普通历练。
+        if str(info.get("旅馆需补跑历练") or "否") == "是" and not self.stopped():
+            train_ok, train_error, train_safe = self._run_follow_up_training(settings, info)
+            if self.stopped():
+                self.status("已停止")
+                raise StopRequested()
+            if not train_ok:
+                ok = False
+                self._safe = bool(self._safe and train_safe)
+                error = train_error if bool(result.get("ok")) else f"{error}；{train_error}"
+        if not ok:
+            self.status("失败：" + error[:60])
+            raise RuntimeError(f"{self.name}未完成：{error}")
+        self.status("已完成")
+        self.log_info(f"{self.name}结束")
+
+    def _run_follow_up_training(self, settings, info) -> tuple[bool, str, bool]:
+        """补跑今日普通历练；返回 (是否成功, 失败说明, 是否确认可继续)。"""
+        minimum = info.get("补跑历练最低精力")
+        if isinstance(minimum, bool) or not isinstance(minimum, (int, float)):
+            minimum = 0
+        minimum = max(0, int(minimum))
+        note = (
+            f"周常已达标，补跑今日普通历练（入场下限 {minimum} 精力，剩 0~{minimum - 1} 精力时跳过）"
+            if minimum else "旅馆已保留进度并退回大世界，今日改跑普通历练"
+        )
+        self.log_info(note)
+        self.status("补跑历练")
+        daily = run_sp_task(
+            "sp_daily",
+            settings,
+            on_log=self.log_info,
+            on_status=self.status,
+            stop_requested=self.stopped,
+            min_entry_energy=minimum,
+        )
+        if self.stopped() or daily.get("stopped"):
+            return False, "补跑历练已停止", False
+        dinfo = daily.get("info") or {}
+        if dinfo.get("未执行"):
+            reason = str(daily.get("error") or dinfo.get("任务结果") or "未执行")
+            return False, "补跑历练未执行：" + reason, True
+        self.step_results.extend(engine_step_rows("sp_daily", "补跑历练", "sp", dinfo))
+        headline = str(dinfo.get("任务结果") or dinfo.get("结论") or dinfo.get("结果") or "")
+        if headline:
+            self.evidence = (self.evidence + "｜补跑历练：" + headline) if self.evidence else "补跑历练：" + headline
+        if not daily.get("ok"):
+            derr = str(daily.get("error") or headline or "补跑历练未完成")
+            return False, "补跑历练：" + derr, bool(dinfo.get("已安全返回"))
+        return True, "", True
+
+
+class SpWeeklyReviewTask(SpEngineTask):
+    key = "sp_weekly_review"
+    name = "白银之城-重案回顾（每周）"
+    group = "每日任务"

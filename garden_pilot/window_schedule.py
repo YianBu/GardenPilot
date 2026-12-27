@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import wraps
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -56,6 +57,19 @@ from garden_pilot.ui_common import HarvestCard
 from garden_pilot.ui_progress import ProgressPanel
 from garden_pilot.ui_schedule import OneOffDialog, ScheduleCard, ScheduleDialog
 from garden_pilot.ui_theme import game_signal
+
+
+def _plan_edit(action):
+    """读改写失败时恢复磁盘视图，避免留下看似已保存的卡片。"""
+    @wraps(action)
+    def apply(self, *args, **kwargs):
+        try:
+            return action(self, *args, **kwargs)
+        except (OSError, ValueError) as exc:
+            self.append_log(f"修改计划失败：{exc}")
+            self.refresh_schedules()
+            QMessageBox.warning(self, "修改计划失败", str(exc))
+    return apply
 
 
 class ScheduleWindowMixin:
@@ -160,7 +174,7 @@ class ScheduleWindowMixin:
         self.new_one_off_button = QPushButton("新建")
         set_symbol(self.new_one_off_button, "plus")
         self.new_one_off_button.setObjectName("paperLink")
-        self.new_one_off_button.clicked.connect(self.create_one_off)
+        self.new_one_off_button.clicked.connect(lambda: self.create_one_off())
         row.addWidget(self.new_one_off_button)
         box.addLayout(row)
         self.one_off_scroll = QScrollArea()
@@ -225,7 +239,7 @@ class ScheduleWindowMixin:
                     plan_from_windows_task(row) for row in rows if row.task_keys
                 ]
                 save_plans(migrated)
-        plans = load_plans()
+        plans = load_plans(strict=True)
         changed = False
         for plan in plans:
             if not plan.windows_trigger and not plan.windows_task_name:
@@ -249,9 +263,10 @@ class ScheduleWindowMixin:
         self.schedule_rows = plans
         self._rebuild_schedule_cards(plans)
         try:
-            one_offs = load_one_off_plans()
-        except Exception:
+            one_offs = load_one_off_plans(strict=True)
+        except Exception as exc:
             one_offs = []
+            error_text = "\n".join(filter(None, (error_text, str(exc))))
         self.one_off_plans = one_offs
         self._rebuild_one_off_list(one_offs)
         self._refresh_harvest()
@@ -440,11 +455,9 @@ class ScheduleWindowMixin:
             self._one_off_rows.append(row)
         self.one_off_rows_layout.addStretch(1)
 
+    @_plan_edit
     def create_one_off(self) -> None:
-        try:
-            existing = load_one_off_plans()
-        except Exception:
-            existing = []
+        existing = load_one_off_plans(strict=True)
         dialog = OneOffDialog(self, existing=existing)
         if dialog.exec() != QDialog.Accepted:
             return
@@ -465,11 +478,9 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def edit_one_off(self, item: OneOffPlan) -> None:
-        try:
-            existing = load_one_off_plans()
-        except Exception:
-            existing = []
+        existing = load_one_off_plans(strict=True)
         dialog = OneOffDialog(self, one_off=item, existing=existing)
         if dialog.exec() != QDialog.Accepted:
             return
@@ -492,6 +503,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def delete_one_off(self, item: OneOffPlan) -> None:
         confirm = QMessageBox.question(
             self,
@@ -623,7 +635,11 @@ class ScheduleWindowMixin:
         self._refresh_harvest()
         if key != self.progress_panel.retry_key:
             return
-        if not self._apply_one_off_skips([key]):
+        selected = self._apply_one_off_skips([key])
+        if selected is None:
+            self.refresh_schedules()
+            return
+        if not selected:
             QMessageBox.information(self, "计划", "该游戏今天由一次性计划接管。")
             return
         if not self._start_background_plan([key], self.progress_panel.retry.text()):
@@ -639,6 +655,7 @@ class ScheduleWindowMixin:
         label = schedule_plan_name(keys) or "未选择模块"
         return f"{label} {str(time_text).replace(':', '')}"
 
+    @_plan_edit
     def _add_schedule_module(self, plan: Plan, key: str) -> None:
         allowed = {item[0] for item in SCHEDULE_MODULES}
         if key not in allowed or key in plan.task_keys:
@@ -649,7 +666,7 @@ class ScheduleWindowMixin:
             plan.disabled_task_keys.remove(key)
         if plan.name == old_auto:
             plan.name = unique_plan_name(
-                [item for item in load_plans() if item.id != plan.id],
+                [item for item in load_plans(strict=True) if item.id != plan.id],
                 self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
@@ -659,6 +676,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def _remove_schedule_module(self, plan: Plan, key: str) -> None:
         if key not in plan.task_keys:
             return
@@ -669,7 +687,7 @@ class ScheduleWindowMixin:
             plan.disabled_task_keys.remove(key)
         if plan.name == old_auto:
             plan.name = unique_plan_name(
-                [item for item in load_plans() if item.id != plan.id],
+                [item for item in load_plans(strict=True) if item.id != plan.id],
                 self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
@@ -679,6 +697,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def _toggle_schedule_module(self, plan: Plan, key: str) -> None:
         if key not in plan.task_keys:
             return
@@ -692,11 +711,7 @@ class ScheduleWindowMixin:
         plan.disabled_task_keys = [
             item for item in plan.task_keys if item in disabled
         ]
-        try:
-            upsert_plan(plan)
-        except Exception as exc:  # noqa: BLE001 - surfaced in the log
-            self.append_log(f"更新任务状态失败：{exc}")
-            return
+        upsert_plan(plan)
         self._selected_schedule_id = plan.id
         self.append_log(
             f"已{state}计划「{plan.name}」任务："
@@ -707,6 +722,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def _reorder_schedule_modules(
         self, plan: Plan, dragged_key: str, target_key: str, before: bool
     ) -> None:
@@ -735,7 +751,7 @@ class ScheduleWindowMixin:
         plan.task_keys = keys
         if plan.name == old_auto:
             plan.name = unique_plan_name(
-                [item for item in load_plans() if item.id != plan.id],
+                [item for item in load_plans(strict=True) if item.id != plan.id],
                 self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
@@ -775,6 +791,7 @@ class ScheduleWindowMixin:
                 return plan
         return None
 
+    @_plan_edit
     def create_schedule(self) -> None:
         dialog = ScheduleDialog(self)
         if dialog.exec() != QDialog.Accepted:
@@ -788,7 +805,7 @@ class ScheduleWindowMixin:
                     module.sync_page_settings(self)
                 except Exception:  # noqa: BLE001 - saving page settings must not block
                     pass
-        plans = load_plans()
+        plans = load_plans(strict=True)
         values["name"] = unique_plan_name(plans, values["name"])
         plan = Plan(
             id=new_plan_id(),
@@ -808,6 +825,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def edit_schedule(self, plan: Plan | None = None) -> None:
         plan = plan or self.selected_schedule()
         if plan is None:
@@ -816,7 +834,7 @@ class ScheduleWindowMixin:
         if dialog.exec() != QDialog.Accepted:
             return
         values = dialog.values()
-        plans = load_plans()
+        plans = load_plans(strict=True)
         old_auto = self._auto_plan_title(plan.task_keys, plan.time_text)
         new_auto = self._auto_plan_title(values["tasks"], values["time"])
         if values["name"] == old_auto:
@@ -849,6 +867,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def delete_schedule(self, plan: Plan | None = None) -> None:
         plan = plan or self.selected_schedule()
         if plan is None:
@@ -872,6 +891,7 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    @_plan_edit
     def toggle_schedule(self, plan: Plan | None = None) -> None:
         plan = plan or self.selected_schedule()
         if plan is None:
@@ -898,6 +918,9 @@ class ScheduleWindowMixin:
             QMessageBox.warning(self, "计划", "这个计划没有启用的模块。")
             return
         active_keys = self._apply_one_off_skips(active_keys, plan.name)
+        if active_keys is None:
+            self.refresh_schedules()
+            return
         if not active_keys:
             QMessageBox.information(
                 self,

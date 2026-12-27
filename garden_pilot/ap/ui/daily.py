@@ -250,6 +250,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
     run_requested = Signal(object)
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
+    progress_game = "ap"
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -463,14 +464,22 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
 
         return daily_actions(self._enabled_tasks())
 
+    def remaining_daily_keys(self, keys) -> list[str]:
+        """今日已完成的步骤不再派发（委托每日对应 ap_daily）。"""
+        done = self._daily_done()
+        return [
+            key for key in keys
+            if self.result_keys.get(key, key) not in done
+        ]
+
     # ------------------------------------------------------------ 执行流程
     def _reset_flow_to_config(self) -> None:
         self._flow_started = False
         self._flow_finished = False
         self._current_step = None
         self._live_detail = None
-        self._step_states = {}
         self._run_step_keys = self._enabled_tasks()
+        self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
 
     def _render_flow(self) -> None:
@@ -561,13 +570,16 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
             self._run_step_keys = self._enabled_tasks()
-            self._step_states = {}
+            self._step_states = self._restore_daily_states(self._run_step_keys)
             self._current_step = None
             self._live_detail = None
             self._flow_started = True
             self._flow_finished = False
-            if self._run_step_keys:
-                self._advance_to(self._run_step_keys[0])
+            pending = self._pending_step_keys()
+            if pending:
+                self._advance_to(pending[0])
+            else:
+                self._render_flow()
             self._apply_tone("running")
             if not self._timer.isActive():
                 self._timer.start()

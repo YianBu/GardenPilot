@@ -234,7 +234,9 @@ class ChildSessionPanel(QWidget):
         else:
             self.session_label.setText("未连接（运行子会话游戏时自动连接）")
         runner = snap.get("runner") or {}
-        if runner.get("pid"):
+        if snap.get("release_pending"):
+            self.runner_label.setText("上一步结束待确认，暂不派发新任务")
+        elif runner.get("pid"):
             role = "管理员" if runner.get("elevated") else "普通权限"
             self.runner_label.setText(
                 f"运行中 · PID {runner['pid']} · 会话 #{runner.get('session', '?')} · {role}"

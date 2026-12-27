@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 from garden_pilot.orchestration.markers import PlanMarkers
 from garden_pilot.orchestration.plan import compile_plan, select_plan
+from garden_pilot.orchestration.coordinator import RunCoordinator
 from garden_pilot.orchestration.schedule import ScheduleQueue
 from garden_pilot.orchestration.serial import Advance, Phase, RunLease, SerialRun, bind_location
 from garden_pilot.plans import OneOffPlan, Plan
@@ -20,18 +21,90 @@ class DispatchTests(unittest.TestCase):
     def test_headless_preview_and_history(self):
         code = """
 import sys
-from garden_pilot.orchestration.schedule import ScheduleQueue
-from garden_pilot.orchestration.serial import SerialRun
+from types import SimpleNamespace
+from garden_pilot.modules import REGISTRY
+from garden_pilot.orchestration.coordinator import RunCoordinator
+from garden_pilot.orchestration.dispatch import Route, worker_route
+from garden_pilot.orchestration.runtime import flush, start_close, when_idle
+from garden_pilot.orchestration.serial import Advance, bind_location
 from garden_pilot.orchestration.plan import build_plan_groups
-from garden_pilot.report_store import ReportIndex, ReportStore
+from garden_pilot.report_store import ReportIndex
 from garden_pilot.paths import LOG_DIR
-build_plan_groups(['dna_daily','daily','nte_routine','sp_daily','ap_daily'])
+
+keys = ['daily','nte_routine','ap_daily','sp_daily','dna_daily']
+# 本子进程只验证五款游戏的调度和关闭顺序，固定每日选择，避免读取本机勾选项。
+for module in REGISTRY.modules:
+    module.daily_actions = lambda m=module: [m.daily_entry()]
+core = RunCoordinator()
+state = core.state
+core.prepare_background(keys, 'headless', 'p')
+core.begin_run(keys, build_plan_groups(keys), '2026-12-27 06:00:00')
+def unexpected(*args):
+    raise AssertionError(args)
+def resolve(game):
+    return SimpleNamespace(game_key=game, remote=True)
+events, marks = [], []
+while core.run.pending:
+    kind, actions = core.take_ready(busy=False, wait=unexpected, complete=unexpected)
+    state._run_location = location = bind_location(actions, state._run_location, True, resolve)
+    module = REGISTRY.get(location.game_key)
+    assert core.run.launch()
+    if kind == 'worker':
+        route = worker_route(module, location, True, find_window=unexpected,
+                             ensure_size=unexpected, log=unexpected)
+        assert route == (Route.WORKER if module.owns_game_session else Route.LAUNCH)
+    events.append(actions[0])
+    state._auto_summaries.append({'outcome': 'success', 'tasks': actions})
+    assert core.drain(1)
+    callbacks = []
+    start_close(state, lambda ok, fail: callbacks.append(ok), None, unexpected,
+                lambda: flush(state, lambda: None, unexpected))
+    when_idle(state, lambda: events.append('closed'))
+    assert core.poll(2, busy=False, queued=False, pending_group=unexpected) == Advance.WAIT
+    callbacks[0](True)
+    callbacks[0](False)
+    assert state._pending_closes == 0
+    decision = core.poll(3, busy=False, queued=False, pending_group=lambda _: [])
+    assert decision == (Advance.NEXT if core.run.pending else Advance.COMPLETE)
+assert events == [e for key in keys for e in (key, 'closed')], events
+summary, background = core.finalize(mark=marks.append, log=unexpected)
+assert background and summary['outcome'] == 'success'
+assert marks == [keys] and not state._auto_sequence_active
 ReportIndex(LOG_DIR / 'reports').recent()
 forbidden = {'PySide6','cv2','garden_pilot.capture','garden_pilot.window','garden_app'}
 assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modules)
 """
         subprocess.run([sys.executable, "-B", "-c", code], check=True, timeout=30,
                        cwd=Path(__file__).resolve().parents[1])
+
+    def test_callback_is_one_shot_and_expires_with_phase_and_run(self):
+        core = RunCoordinator()
+        keys = ["daily"]
+        steps = [("engine", keys)]
+        core.begin_run(keys, steps, "first")
+        fired = Mock()
+        cb = core.guarded(fired)
+        cb()
+        cb()
+        old = core.guarded(fired)
+        core.take_ready(busy=False, wait=self.fail, complete=self.fail)
+        old()
+        self.assertTrue(core.run.launch())
+        self.assertIsNone(core.poll(0, busy=False, queued=False, pending_group=self.fail))
+        self.assertEqual(core.run.phase, Phase.RUNNING)
+        late = core.guarded(fired)
+        self.assertTrue(core.end_run())
+        self.assertFalse(core.end_run())
+        core.begin_run(keys, steps, "second")
+        late()
+        fired.assert_called_once()
+
+    def test_failed_marker_lookup_keeps_queue_head(self):
+        plan = Plan("p", "A", "06:00", ["daily"])
+        queue = ScheduleQueue([plan])
+        with self.assertRaises(OSError):
+            queue.next_request([], "2026-12-27", Mock(side_effect=OSError("busy")))
+        self.assertIs(queue.waiting[0], plan)
 
     def test_preview_matches_dispatch_without_mutating_plan(self):
         now = datetime(2026, 12, 26, 6)

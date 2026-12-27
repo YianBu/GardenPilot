@@ -61,6 +61,83 @@ class ScheduleTests(unittest.TestCase):
         self.pending = []
         self.enterContext(patch.object(garden_app.orch_plan, "pending_group", return_value=self.pending))
 
+    def test_scan_and_immediate_dispatch_share_snapshot(self):
+        self.plans.append(Plan("p", "A", "12:00", ["daily"]))
+        self.win._check_schedule_times()
+        self.win._load_plans_or_migrate.assert_called_once()
+        self.clock.now.assert_called_once()
+        garden_app.load_plans.assert_not_called()
+        garden_app.load_one_off_plans.assert_called_once_with(strict=True)
+        self.win._start_background_plan.assert_called_once()
+
+    def test_partial_read_neither_consumes_due_time_nor_loses_waiting_plan(self):
+        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        garden_app.load_one_off_plans.side_effect = ValueError("broken")
+        self.win._check_schedule_times()
+        self.assertFalse(self.win._schedule_seen)
+        self.win._start_background_plan.assert_not_called()
+        garden_app.load_one_off_plans.side_effect = None
+        self.win._step = object()
+        self.win._check_schedule_times()
+        self.win._step = None
+        garden_app.load_one_off_plans.side_effect = OSError("busy")
+        self.win._pump_schedule_queue()
+        self.assertEqual(len(self.win._schedule_queue), 1)
+        self.win._start_background_plan.assert_not_called()
+        garden_app.load_one_off_plans.side_effect = None
+        self.win._pump_schedule_queue()
+        self.win._start_background_plan.assert_called_once()
+
+    def test_stop_all_cancels_lock_retry_even_when_no_worker(self):
+        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.win._start_background_plan.return_value = False
+        self.win._check_schedule_times()
+        self.win.sequence = Mock()
+        self.win.sequence.cancel_lock_wait.return_value = False
+        self.win._cancel_pending = Mock()
+        self.win._refresh_run_indicators = Mock()
+        self.win._child_session_logoff_pending = True
+        self.win.stop_all()
+        self.win._check_schedule_times()
+        self.assertFalse(self.win._schedule_queue)
+        self.assertFalse(self.win._child_session_logoff_pending)
+        self.win._start_background_plan.assert_called_once()
+
+    def test_reentrant_dispatch_cannot_take_second_item(self):
+        for name in ("A", "B"):
+            self.plans.append(Plan(name, name, "12:00", ["daily"], wait_previous=True))
+        self.win._start_background_plan.side_effect = lambda *a, **kw: self.win._pump_schedule_queue() or True
+        self.win._check_schedule_times()
+        self.win._start_background_plan.assert_called_once()
+        self.assertEqual([p.id for p in self.win._schedule_queue], ["B"])
+
+    def test_broken_files_block_edits_and_do_not_hide_takeover(self):
+        from garden_pilot import plans
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.json"
+        for attr, load, delete in (
+            ("PLANS_PATH", plans.load_plans, plans.delete_plan),
+            ("ONE_OFF_PLANS_PATH", plans.load_one_off_plans, plans.delete_one_off_plan),
+        ):
+            with patch.object(plans, attr, path):
+                for raw in ("[", "{}", "[null]", "[{}]"):
+                    path.write_text(raw, encoding="utf-8")
+                    self.assertEqual(load(), [])
+                    with self.assertRaises(ValueError):
+                        load(strict=True)
+                    with self.assertRaises(ValueError):
+                        delete("x")
+                    self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
+    def test_background_lock_conflict_does_not_schedule_cli_retry(self):
+        from garden_pilot.orchestration import sequence
+        win = self.win
+        win._auto_lock = Mock()
+        win._auto_lock.try_acquire.return_value = False
+        win.auto_wait_previous = win.auto_exit = True
+        with patch.object(sequence, "QTimer") as timer:
+            self.assertFalse(sequence.AutoSequence(win).try_auto_lock(quiet=True))
+            timer.singleShot.assert_not_called()
+
     def test_deleted_plan(self):
         self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
         self.win._step = object()

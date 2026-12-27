@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -53,6 +54,46 @@ def reward_boxes():
     rights = (469, 637, 805, 974, 1139, 1310, 1479)
     return [Box(right - len(text) * 17, 600, len(text) * 17, 25, name=text)
             for text, right in zip(texts, rights)]
+
+
+class LoginAndEntryTests(unittest.TestCase):
+    def test_retry_only_remote_config_failure_and_bound_attempts(self):
+        task = Replay()
+        retry = Box(1226, 653, 60, 32, name="重试")
+        failure = Box(634, 480, 645, 40, name="获取远程配置失败，请检查网络连接")
+        self.assertFalse(task._retry_remote_config([retry]))
+        for _ in range(2):
+            self.assertTrue(task._retry_remote_config([failure, retry]))
+        from gpcore import CannotFindException
+        with self.assertRaises(CannotFindException):
+            task._retry_remote_config([failure, retry])
+        self.assertEqual(task.click.call_count, 2)
+        self.assertTrue(all(call.args[0] is retry for call in task.click.call_args_list))
+
+    def test_ignored_click_only_retries_named_row(self):
+        task = Replay()
+        other = Box(1674, 266, 110, 38, name="直接挑战")
+        name = Box(882, 879, 230, 36, name="无法地带无音区")
+        first = Box(1676, 885, 110, 36, name="直接挑战")
+        second = Box(1676, 881, 110, 36, name="直接挑战")
+        task.ocr.side_effect = [[other, name, first], [other, name, second]]
+        task.wait_until = Mock(side_effect=[None, ("team", None)])
+        task.is_cultivation_page = Mock(return_value=True)
+        task.enter_echo_row("tacet", name.name)
+        task.open_cultivation.assert_not_called()
+        self.assertEqual([call.args[0] for call in task.click.call_args_list], [first, second])
+
+    def test_changed_target_and_map_never_get_second_click(self):
+        for result in (None, ("map", None)):
+            task = Replay()
+            task.find_echo_row = Mock(side_effect=[
+                SimpleNamespace(name=key, button=Mock()) for key in ("甲无音区", "乙无音区")
+            ])
+            task.wait_until = Mock(return_value=result)
+            task.is_cultivation_page = Mock(return_value=True)
+            with self.assertRaises(CultivationError):
+                task.enter_echo_row("tacet", "甲无音区")
+            task.click.assert_called_once()
 
 
 class HiyukiTests(unittest.TestCase):

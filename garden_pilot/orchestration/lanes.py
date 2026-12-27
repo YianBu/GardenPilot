@@ -26,10 +26,11 @@ from ..runtime_log import append_runtime_log
 from ..tasks import get_spec, report_task_label, schedule_plan_name, task_names
 from ..ui_common import TaskBoard
 from ..window import ensure_game_window_size, find_game_window
-from .plan import ENGINE_STEP, WORKER_STEP, build_plan_groups, continues_same_game, current_actions, has_following_client, pending_group, plan_target_game, report_keys
-from .serial import Advance, Phase
+from .plan import ENGINE_STEP, WORKER_STEP, build_plan_groups, current_actions, pending_group, plan_target_game
+from .serial import Advance, Phase, bind_location
+from .dispatch import Route, make_engine, make_launcher, worker_route
 from .state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision, any_run_active
-from .steps import LAUNCHER_KIND, StepExecutor, WorkerStepExecutor
+from .steps import LAUNCHER_KIND, StepExecutor, WorkerStepExecutor, capture_request
 from .summary import aggregate_parallel_summary
 
 
@@ -157,6 +158,10 @@ class ParallelLanes:
         if old is not None:
             BackgroundTask(self.win).start(lambda _log: old.finish("stopped"))
         lane.recorder = RunReportRecorder(label, list(task_keys), list(game_keys))
+        lane.recorder.location = lane.location
+        if lane.location is not None and lane.location.remote:
+            lane.recorder.start(capture=False)
+            return
         lane.recorder.start()
         attach = getattr(self.win, "_attach_report_evidence", None)
         if callable(attach):
@@ -320,45 +325,36 @@ class ParallelLanes:
             self.schedule_lane_advance(lane_id, 0)
             return
         target = self.win._lane_board_for_keys(keys)
-        if kind != ENGINE_STEP and not getattr(module, "owns_game_session", False):
-            try:
-                from .. import child_session
+        from .. import child_session
 
-                child_route = child_session.enabled_for(first_game)
-            except Exception:  # noqa: BLE001 - child session is optional
-                child_session = None
-                child_route = False
-            if child_route:
-                # 子会话游戏：宿主机看不到窗口，启动交给子会话运行器完成。
-                if allow_launch:
-                    launcher = child_session.launch_executor(self.win, first_game, keys)
-                    if launcher is not None:
-                        self._start_lane_launcher(lane, launcher, target)
-                        return
-            else:
-                window = find_game_window(get_game(first_game))
-                needs_launch_check = window is None or (
-                    allow_launch and getattr(module, "launch_checks_existing_window", False)
+        try:
+            lane.location = bind_location(keys, lane.location, True, child_session.resolve_location)
+            if kind != ENGINE_STEP:
+                if allow_launch or lane.request is None:
+                    lane.request = capture_request(
+                        target, keys, lane.location, scheduled=True, original=lane.task_keys,
+                        pending=lane.groups,
+                    )
+                lane.request.validate(keys, lane.location)
+                route = worker_route(
+                    module, lane.location, allow_launch, find_window=find_game_window,
+                    ensure_size=ensure_game_window_size, log=lambda message: self.win.append_log(message, target),
                 )
-                if needs_launch_check:
-                    if allow_launch:
-                        launcher = module.launch_executor(self.win, keys)
-                        if launcher is not None:
-                            self._start_lane_launcher(lane, launcher, target)
-                            return
-                    if window is None:
-                        self._fail_lane_step(
-                            lane_id,
-                            lane,
-                            f"没有找到{get_game(first_game).name}窗口，请先启动游戏并进入大世界",
-                        )
-                        return
+                if route == Route.LAUNCH:
+                    launcher = make_launcher(self.win, module, keys, lane.location)
+                    self._start_lane_launcher(lane, launcher, target)
+                    return
+                if route == Route.MISSING:
+                    self._fail_lane_step(lane_id, lane, f"没有找到{module.profile.name}窗口，请先启动游戏并进入大世界")
+                    return
+        except Exception as exc:
+            self._fail_lane_step(lane_id, lane, f"准备{module.profile.name}失败：{exc}")
+            return
         if kind == ENGINE_STEP:
-            executor = module.engine_executor(self.win, keys)
-            if executor is None:
-                self._fail_lane_step(
-                    lane_id, lane, f"{module.profile.name}没有可用的引擎执行器"
-                )
+            try:
+                executor = make_engine(self.win, module, keys, lane.location)
+            except Exception as exc:
+                self._fail_lane_step(lane_id, lane, f"引擎准备失败：{exc}")
                 return
             for notice in executor.launch_notices:
                 executor.write_notice(notice)
@@ -370,37 +366,17 @@ class ParallelLanes:
             )
             run_label = lane.active_label
         else:
-            if getattr(module, "keeps_window_size", False) and not child_route:
-                ensure_game_window_size(
-                    get_game(first_game),
-                    lambda message, t=target: self.win.append_log(message, t),
-                )
-            if not getattr(lane, "active_game", ""):
-                lane.active_game = first_game
-            game_keys = list(dict.fromkeys(get_spec(key).game for key in keys))
-            recorded_keys = report_keys(keys, lane.task_keys)
+            request = lane.request
+            recorded_keys = request.recorded_keys(keys)
             run_label = report_task_label(recorded_keys) or task_names(keys)
-            self.begin_lane_report(lane, run_label, recorded_keys, game_keys)
-            for game_key in game_keys:
-                REGISTRY.get(game_key).prepare_run(keys, auto=True)
-            use_ocr = bool(target.ocr_check.isChecked()) if target is not None else True
-            foreground = (
-                bool(target.foreground_check.isChecked())
-                if target is not None
-                else False
-            )
-            executor = WorkerStepExecutor(self.win, keys, use_ocr, foreground)
+            self.begin_lane_report(lane, run_label, recorded_keys, [first_game])
+            module.prepare_run(keys, auto=True)
+            executor = WorkerStepExecutor(self.win, keys, request.use_ocr, request.foreground)
             executor.scheduled = True
-            executor.following_client = has_following_client(keys, lane.groups)
+            executor.following_client = request.following_client
+            lane.run_exit_game = request.exit_game
         lane.recorder.results = getattr(executor, "results", [])
         lane.target = target
-        if kind != ENGINE_STEP:
-            lane.run_exit_game = bool(
-                target is not None
-                and getattr(target, "exit_after_check", None) is not None
-                and target.exit_after_check.isChecked()
-                and not continues_same_game(keys, lane.groups)
-            )
         self._attach_lane_executor(lane, executor)
         executor.start()
         lane.thread = executor.thread
@@ -425,6 +401,7 @@ class ParallelLanes:
         self, lane: AutoLaneState, executor: StepExecutor
     ) -> None:
         callbacks = self.win._lane_callbacks(lane)
+        executor.location = lane.location
         lane.executor = executor
         lane.thread = executor.thread
         lane.worker = executor.worker
@@ -785,8 +762,16 @@ class ParallelLanes:
             f"自动模式（{lane.label}）：关闭{game_name}后再继续下一个模块…"
         )
         self.win._append_schedule_log(f"{lane.label}：等待{game_name}完全退出…")
+        location = lane.location
+
+        def close(log_cb):
+            from ..child_session import use_location
+
+            with use_location(location):
+                return bool(module.close_session(log_cb))
+
         self.win._close_session_async(
-            lambda log_cb: bool(module.close_session(log_cb)),
+            close,
             log,
             done,
             on_error=fail,
@@ -798,7 +783,7 @@ class ParallelLanes:
             if on_done is not None:
                 on_done(False)
             return
-        game_key = str(getattr(target, "game_key", "") or "")
+        game_key = lane.location.game_key if lane.location else str(getattr(target, "game_key", "") or "")
         if not game_key:
             if on_done is not None:
                 on_done(False)
@@ -828,8 +813,13 @@ class ParallelLanes:
         def fail(message: str) -> None:
             self.win.append_log(f"关闭{game_name}游戏失败：{message}", target)
 
+        location = lane.location
+
         def closer(emit) -> bool:
-            return bool(module.close_after_run(emit))
+            from ..child_session import use_location
+
+            with use_location(location):
+                return bool(module.close_after_run(emit))
 
         self.win._close_session_async(closer, log_close, done, on_error=fail)
 

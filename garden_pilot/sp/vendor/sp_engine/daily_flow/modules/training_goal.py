@@ -22,6 +22,9 @@ RESULT = '培养目标'
 TITLE = '培养还需获取资源'
 TAB = '培养目标'
 LIST = (590, 385, 1010, 866)
+# GardenPilot 兼容区：培养目标列表里的重案回顾行（副本名在列表左侧，不受 LIST 左边界限制）。
+WEEKLY_DUNGEONS = ('永恒与瞬息', '告别与焚毁')
+WEEKLY_LIST = (380, 360, 1010, 880)
 PRICES = (1370, 385, 1420, 866)  # 从花形图标右边读，避免把图标当作价格的百位
 ONLY_LABEL = (1240, 298, 1572, 336)
 ONLY_POINT = (1619, 316)
@@ -40,6 +43,7 @@ class Goal:
     rows: tuple = ()        # ((名称, y), ...)，只含同一行标价 30 的可打副本
     texts: tuple = ()       # 列表区全部文字与位置，用来判断是否翻到底
     only: bool | None = None  # 游戏里「仅显示当前危情等级所需材料」是否打开，看不清为 None
+    weekly: tuple = ()      # GardenPilot：列表里出现的重案回顾副本名（自上而下，去重）
 
 
 def _joined(task, frame, box):
@@ -72,12 +76,20 @@ def read_goal(frame, task, hit):
                         key=lambda row: row[1]))
     texts = tuple((text, y) for text, x, y in words if len(re.findall('[\u4e00-\u9fff]', text)) > 2)  # 花纹会被读成字母
     only = read_only(frame) if '当前危情等级' in _joined(task, frame, ONLY_LABEL) else None
-    return Goal('goal', None, rows, texts, only)
+    weekly = []
+    weekly_words = [(w.text.strip().replace(' ', ''), round(w.y * 1080))
+                    for w in _read(task, frame, WEEKLY_LIST)]
+    for text, _y in sorted(weekly_words, key=lambda row: row[1]):
+        name = next((name for name in WEEKLY_DUNGEONS if name in text and len(text) <= len(name) + 2), None)
+        if name and name not in weekly:
+            weekly.append(name)
+    return Goal('goal', None, rows, texts, only, tuple(weekly))
 
 
 def _same(a, b):
     def key(goal):
-        return goal.page, goal.only, [t for t, _ in goal.rows], [t for t, _ in goal.texts]
+        return (goal.page, goal.only, [t for t, _ in goal.rows], [t for t, _ in goal.texts],
+                list(goal.weekly))
     return key(a) == key(b) and all(abs(p[1]-q[1]) <= 6 for p, q in zip(a.texts, b.texts))
 
 
@@ -176,3 +188,78 @@ def choose(task, native, lease, journal, prepare, skipped=()):
     raise NoGoal('培养目标列表里没有能自动打的副本' + (
         f'（{"、".join(skipped)} 还不能快速移动，需先在游戏里走到一次）' if skipped
         else f'（读到：{"、".join(seen)[:80]}）' if seen else ''))
+
+
+def prefer_weekly(task, native, lease, journal, prepare):
+    """GardenPilot：读培养目标列表，返回出现的第一个重案回顾副本名；没有或读不到返回 None。
+
+    只读列表、必要时拨「仅显示当前危情等级所需材料」开关（与 choose 同一流程），不点「前往」；
+    结束时沿已知页面退回大世界或主菜单（不等于确认回到时交给后续周本流程再核对起点）。
+    """
+    def settings():
+        _check(task)
+
+    session = open_session(task, native, lease, target=EXERCISE, settings=settings, navigable=True)
+    pages = []
+    picked = None
+
+    def sample():
+        view = session.sample(leaving=True)
+        pages[:] = [view.page]
+        return view
+
+    try:
+        prepare(task, native, lease, journal, sample, session.guard)
+        if pages and pages[0] in ('battle', 'travel', 'difficulty', 'enter'):
+            raise NoGoal('已在战斗或副本入口页')
+        gate, features = FrameGate(), task.executor.feature_set
+
+        def grab():
+            session.guard()
+            frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+
+            def hit(name, x, y, r, b, threshold=.90):
+                return unique_hit(frame, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+            return frame, hit
+
+        def view():
+            frame, hit = grab()
+            return read_goal(frame, task, hit)
+
+        def stable(allowed):
+            until, last = monotonic()+8, None
+            while monotonic() < until:
+                now = view()
+                if now.page in allowed and last is not None and _same(now, last):
+                    return now
+                last = now
+                task.sleep(.1)
+            raise TrainingSkip('未读到培养目标列表')
+
+        current = stable({'goal', 'other'})
+        for _ in range(2):
+            if current.page == 'goal':
+                break
+            native.click_client('training_goal', current.point, session.guard)
+            task.sleep(1)
+            current = stable({'goal', 'other'})
+        if current.page != 'goal':
+            raise NoGoal('「培养目标」里没有列表')
+        want = task.config.get(ONLY) is True
+        for _ in range(2):
+            if current.only in (want, None):
+                break
+            native.click_client('training_goal', ONLY_POINT, session.guard)
+            task.sleep(.5)
+            current = stable({'goal'})
+        if current.weekly:
+            picked = current.weekly[0]
+            task.info_set('培养目标', f'重案回顾 · {picked}（培养目标列表优先）')
+    except (NoGoal, TrainingSkip):
+        picked = None
+    finally:
+        try:
+            leave(task, native, lease, journal, EXERCISE)
+        except Exception:  # noqa: BLE001 - 返回失败由后续周本流程核对起点
+            pass
+    return picked

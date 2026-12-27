@@ -112,19 +112,21 @@ class ProgressViews(TestCase):
         from garden_pilot.nte.ui.daily import NteDailyPage
         from garden_pilot.sp.ui.daily import SpDailyRunPage
         from garden_pilot.ww.daily_page import WwDailyPage
+        from garden_pilot.selftest_kit import isolated_daily_progress
 
-        for cls in (WwDailyPage, NteDailyPage, DnaDailyRunPage, ApDailyRunPage, SpDailyRunPage):
-            with self.subTest(page=cls.__name__):
-                page = cls()
-                self.addCleanup(page.deleteLater)
-                keys = page._run_step_keys
-                self.assertEqual(len(page.flow_progress.states), len(keys))
-                self.assertTrue(page._step_widgets[keys[-1]]._last)
-                page._flow_started = True
-                page._step_states = {keys[0]: "done", keys[1]: "running"}
-                page._render_flow()
-                self.assertIn(page._step_widgets[keys[1]].title.text(), page.step_caption.text())
-                self.assertEqual(page.flow_progress.states[:2], ("done", "running"))
-                page._step_states[keys[1]] = "failed"
-                page._render_flow()
-                self.assertIn("未完成", page.step_caption.text())
+        with isolated_daily_progress():
+            for cls in (WwDailyPage, NteDailyPage, DnaDailyRunPage, ApDailyRunPage, SpDailyRunPage):
+                with self.subTest(page=cls.__name__):
+                    page = cls()
+                    self.addCleanup(page.deleteLater)
+                    keys = page._run_step_keys
+                    self.assertEqual(len(page.flow_progress.states), len(keys))
+                    self.assertTrue(page._step_widgets[keys[-1]]._last)
+                    page._flow_started = True
+                    page._step_states = {keys[0]: "done", keys[1]: "running"}
+                    page._render_flow()
+                    self.assertIn(page._step_widgets[keys[1]].title.text(), page.step_caption.text())
+                    self.assertEqual(page.flow_progress.states[:2], ("done", "running"))
+                    page._step_states[keys[1]] = "failed"
+                    page._render_flow()
+                    self.assertIn("未完成", page.step_caption.text())

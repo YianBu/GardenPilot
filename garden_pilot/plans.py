@@ -183,23 +183,33 @@ def new_plan_id() -> str:
     return time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:6]
 
 
-def load_plans() -> list[Plan]:
+def _load_rows(path, key, parse, *, strict):
+    """兼容旧列表格式。调度和读改写必须取得完整数据，缺少文件视作尚未创建。"""
     try:
-        raw = json.loads(PLANS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        items = raw.get(key) if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            raise ValueError(f"{key} 应为列表")
+    except FileNotFoundError:
         return []
-    items = raw.get("plans") if isinstance(raw, dict) else raw
-    if not isinstance(items, list):
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ValueError(f"{path.name} 读取失败：{exc}") from exc
         return []
-    plans: list[Plan] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
+    rows = []
+    for index, item in enumerate(items, 1):
         try:
-            plans.append(Plan.from_dict(item))
-        except (TypeError, ValueError):
-            continue
-    return plans
+            if not isinstance(item, dict):
+                raise ValueError("计划应为对象")
+            rows.append(parse(item))
+        except (TypeError, ValueError, OverflowError) as exc:
+            if strict:
+                raise ValueError(f"{path.name} 第 {index} 条计划无效：{exc}") from exc
+    return rows
+
+
+def load_plans(*, strict: bool = False) -> list[Plan]:
+    return _load_rows(PLANS_PATH, "plans", Plan.from_dict, strict=strict)
 
 
 def save_plans(plans: list[Plan]) -> None:
@@ -218,7 +228,7 @@ def save_plans(plans: list[Plan]) -> None:
 
 
 def upsert_plan(plan: Plan) -> None:
-    plans = [item for item in load_plans() if item.id != plan.id]
+    plans = [item for item in load_plans(strict=True) if item.id != plan.id]
     plan.updated_at = datetime.now().isoformat(timespec="seconds")
     if not plan.created_at:
         plan.created_at = plan.updated_at
@@ -227,7 +237,7 @@ def upsert_plan(plan: Plan) -> None:
 
 
 def delete_plan(plan_id: str) -> None:
-    save_plans([item for item in load_plans() if item.id != plan_id])
+    save_plans([item for item in load_plans(strict=True) if item.id != plan_id])
 
 
 def unique_plan_name(plans: list[Plan], base: str) -> str:
@@ -379,23 +389,9 @@ def queue_expired(item, now: datetime, reset_hour: int) -> bool:
             or week_key(scheduled) != week_key(now))
 
 
-def load_one_off_plans() -> list[OneOffPlan]:
-    try:
-        raw = json.loads(ONE_OFF_PLANS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    items = raw.get("one_off_plans") if isinstance(raw, dict) else raw
-    if not isinstance(items, list):
-        return []
-    result: list[OneOffPlan] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        try:
-            result.append(OneOffPlan.from_dict(item))
-        except (TypeError, ValueError):
-            continue
-    return sorted(result, key=lambda row: (row.date_text, row.time_text, row.game))
+def load_one_off_plans(*, strict: bool = False) -> list[OneOffPlan]:
+    rows = _load_rows(ONE_OFF_PLANS_PATH, "one_off_plans", OneOffPlan.from_dict, strict=strict)
+    return sorted(rows, key=lambda row: (row.date_text, row.time_text, row.game))
 
 
 def save_one_off_plans(items: list[OneOffPlan]) -> None:
@@ -414,7 +410,7 @@ def save_one_off_plans(items: list[OneOffPlan]) -> None:
 
 
 def upsert_one_off_plan(item: OneOffPlan) -> None:
-    items = [row for row in load_one_off_plans() if row.id != item.id]
+    items = [row for row in load_one_off_plans(strict=True) if row.id != item.id]
     item.updated_at = datetime.now().isoformat(timespec="seconds")
     if not item.created_at:
         item.created_at = item.updated_at
@@ -423,7 +419,7 @@ def upsert_one_off_plan(item: OneOffPlan) -> None:
 
 
 def delete_one_off_plan(one_off_id: str) -> None:
-    save_one_off_plans([row for row in load_one_off_plans() if row.id != one_off_id])
+    save_one_off_plans([row for row in load_one_off_plans(strict=True) if row.id != one_off_id])
 
 
 def one_off_games_on(date_text: str, one_offs: list[OneOffPlan] | None = None) -> set[str]:

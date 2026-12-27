@@ -6,6 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
+from . import daily_progress
 from .ui_art import glyph
 from .themes import STAMP_COLORS
 from .ui_theme import current_theme, ink
@@ -68,9 +69,59 @@ def status_tone(text: str) -> str:
 
 
 class DailyFlowMixin:
-    """日志只推进当前步骤。执行器返回的逐项结论优先于日志提示。"""
+    """日志只推进当前步骤。执行器返回的逐项结论优先于日志提示。
+
+    已完成的步骤按逻辑日保存在 ``daily_progress``，第二天刷新时间点前一直有效；
+    页面重新打开时恢复为已完成，重跑时由各页面与引擎跳过。
+    """
 
     result_keys = {}
+    # 进度保存使用的游戏 key（"" 表示不保存，供测试占位页面使用）。
+    progress_game = ""
+    # 没有逐项结果、只凭阶段/日志推进的步骤（启动、登录、月卡等），
+    # 被下一步推进过去时同样记为今日完成。
+    daily_live_steps: tuple[str, ...] = ()
+
+    # ------------------------------------------------------------ 每日进度
+    def _daily_done(self) -> dict[str, str]:
+        if not self.progress_game:
+            return {}
+        try:
+            return daily_progress.done_steps(self.progress_game)
+        except Exception:
+            return {}
+
+    def _restore_daily_states(self, keys) -> dict[str, str]:
+        done = self._daily_done()
+        return {str(key): "done" for key in keys if str(key) in done}
+
+    def _persist_done(self, *keys) -> None:
+        if not self.progress_game:
+            return
+        valid = [str(key) for key in keys if key and key in self._run_step_keys]
+        if not valid:
+            return
+        try:
+            daily_progress.mark_done(self.progress_game, valid)
+        except Exception:
+            pass
+
+    def _forget_done(self, *keys) -> None:
+        if not self.progress_game:
+            return
+        valid = [str(key) for key in keys if key]
+        if not valid:
+            return
+        try:
+            daily_progress.unmark_done(self.progress_game, valid)
+        except Exception:
+            pass
+
+    def _pending_step_keys(self) -> list[str]:
+        return [
+            key for key in self._run_step_keys
+            if self._step_states.get(key) != "done"
+        ]
 
     def _setup_run_panel(self, layout, action_bar):
         """Keep controls and live progress above the log even when steps scroll."""
@@ -94,13 +145,18 @@ class DailyFlowMixin:
         self.flow_progress.set_steps(keys, self._step_states)
         states = self.flow_progress.states
         done = states.count("done")
-        self.flow_count.setText(f"{done} / {total} 完成" if self._flow_started else f"共 {total} 步")
+        started = bool(self._flow_started)
+        self.flow_count.setText(
+            f"{done} / {total} 完成" if (started or done) else f"共 {total} 步"
+        )
         if "running" in states:
             index = states.index("running")
             caption = f"第 {index + 1} / {total} 步   {self._step_widgets[keys[index]].title.text()}"
         elif "failed" in states:
             caption = "未完成   " + self._step_widgets[keys[states.index("failed")]].title.text()
-        elif self._flow_started:
+        elif total and done == total and not started:
+            caption = f"今日已完成 {done} / {total} 步"
+        elif started or done:
             caption = f"已完成 {done} / {total} 步"
         elif keys:
             caption = "第一步   " + self._step_widgets[keys[0]].title.text()
@@ -121,12 +177,16 @@ class DailyFlowMixin:
             state = row["outcome"]
             if state in ("blocked", "unstarted", "deferred"):
                 self._step_states[key] = "pending"
+                self._forget_done(key)
             elif state in UNRESOLVED:
                 self._step_states[key] = "failed"
+                self._forget_done(key)
             elif state == "stopped":
                 self._step_states[key] = "stopped"
+                self._forget_done(key)
             else:
                 self._step_states[key] = "done"
+                self._persist_done(key)
         self._render_flow()
 
     def _advance_to(self, key: str) -> None:
@@ -141,7 +201,16 @@ class DailyFlowMixin:
             return
         if self._step_states.get(self._current_step) == "running" and current < target:
             self._step_states[self._current_step] = "done"
-        if self._step_states.get(key) not in ("failed", "stopped", "done"):
+            if self._current_step in self.daily_live_steps:
+                self._persist_done(self._current_step)
+        if self._step_states.get(key) == "done":
+            # 今日已完成并保留的步骤：引擎再次经过时保持完成，不回到运行中。
+            if self._current_step == key or target > current:
+                self._current_step = None
+                self._live_detail = None
+            self._render_flow()
+            return
+        if self._step_states.get(key) not in ("failed", "stopped"):
             self._step_states[key] = "running"
         if key != self._current_step:
             self._live_detail = None
@@ -153,6 +222,7 @@ class DailyFlowMixin:
             return
         if self._current_step in self._run_step_keys:
             self._step_states[self._current_step] = "done"
+            self._persist_done(self._current_step)
             self._current_step = None
             self._live_detail = None
             self._render_flow()
@@ -163,6 +233,7 @@ class DailyFlowMixin:
         keys = self._run_step_keys
         if self._current_step in keys:
             self._step_states[self._current_step] = "failed"
+            self._forget_done(self._current_step)
         else:
             pending = next(
                 (key for key in keys if self._step_states.get(key, "pending") == "pending"),
@@ -170,6 +241,7 @@ class DailyFlowMixin:
             )
             if pending is not None:
                 self._step_states[pending] = "failed"
+                self._forget_done(pending)
         self._current_step = None
         self._live_detail = None
         self._render_flow()
@@ -181,10 +253,12 @@ class DailyFlowMixin:
         if final_state == "done":
             if self._step_states.get(self._current_step) == "running":
                 self._step_states[self._current_step] = "done"
+                self._persist_done(self._current_step)
         else:
             already = any(self._step_states.get(key) == final_state for key in keys)
             if self._current_step in keys:
                 self._step_states[self._current_step] = final_state
+                self._forget_done(self._current_step)
             elif not already:
                 pending = next(
                     (key for key in keys if self._step_states.get(key, "pending") == "pending"),
@@ -192,6 +266,7 @@ class DailyFlowMixin:
                 )
                 if pending is not None:
                     self._step_states[pending] = final_state
+                    self._forget_done(pending)
         self._flow_finished = True
         self._current_step = None
         self._live_detail = None

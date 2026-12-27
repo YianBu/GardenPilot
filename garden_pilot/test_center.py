@@ -381,9 +381,10 @@ class TestRunWorker(QObject):
     preview = Signal(object)
     finished = Signal(dict)
 
-    def __init__(self, spec: TestSpec) -> None:
+    def __init__(self, spec: TestSpec, location=None) -> None:
         super().__init__()
         self.spec = spec
+        self.location = location
         self.stop_event = threading.Event()
         self.runner = None
         self._started = datetime.now()
@@ -406,14 +407,31 @@ class TestRunWorker(QObject):
         self.log.emit(f"开始测试：{spec.name}（{spec.resource or '常规'}）")
         self.status.emit("运行中")
         try:
-            outcome = run_test_spec(
-                spec,
-                on_log=self.log.emit,
-                on_status=self.status.emit,
-                on_frame=self.preview.emit,
-                stop_check=self.stop_event.is_set,
-                set_runner=self._remember,
-            )
+            from . import child_session
+
+            location = self.location
+            if location is not None and location.game_key != spec.game:
+                raise ValueError("测试项与运行位置不匹配")
+            if location is not None and location.remote:
+                manager = child_session.get_manager()
+                response = manager.run_step(
+                    "run_test", {"test_key": spec.key, "game_key": spec.game},
+                    location=location, on_log=self.log.emit, on_status=self.status.emit,
+                    on_frame=self.preview.emit, stop_requested=self.stop_event.is_set,
+                )
+                outcome = dict(response.get("test_result") or {})
+                if response.get("stopped"):
+                    outcome.update(ok=False, stopped=True)
+                elif not response.get("ok") or not outcome.get("ok"):
+                    outcome.update(ok=False, outcome="failed",
+                                   error=response.get("error") or outcome.get("error") or "子会话未确认测试结果")
+            else:
+                with child_session.use_location(location):
+                    outcome = run_test_spec(
+                        spec, on_log=self.log.emit, on_status=self.status.emit,
+                        on_frame=self.preview.emit, stop_check=self.stop_event.is_set,
+                        set_runner=self._remember,
+                    )
         except Exception as exc:  # noqa: BLE001 - a broken runner becomes a failed test
             outcome = {
                 "ok": False,

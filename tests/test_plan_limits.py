@@ -249,6 +249,19 @@ class TestPlanLimits(unittest.TestCase):
         self.win._append_schedule_log.assert_called_with("计划已完成，准备注销子会话。")
         self.qt.singleShot.assert_called_once_with(500, next_limits._try_logoff)
 
+    def test_exit_does_not_skip_deferred_work(self):
+        with patch("garden_pilot.orchestration.plan_limits._deferred_work_pending", return_value=True):
+            self.assertFalse(self.limits.complete())
+            self.qt.singleShot.assert_not_called()
+            self.win._request_quit.assert_not_called()
+
+    def test_deferred_work_appearing_during_exit_delay_is_dispatched(self):
+        self.assertTrue(self.limits.complete())
+        with patch("garden_pilot.orchestration.plan_limits._deferred_work_pending", return_value=True):
+            self.limits._try_quit()
+        self.win._request_quit.assert_not_called()
+        self.win._pump_schedule_queue.assert_called_once()
+
     def test_try_logoff_defers_when_queue_or_deferred_work_pending(self):
         self.win._schedule_queue = [object()]
         self.limits._try_logoff()

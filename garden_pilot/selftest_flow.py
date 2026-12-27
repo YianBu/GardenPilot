@@ -192,7 +192,9 @@ def _partial(root):
     from .ap.settings import ApSettings
     from .sp.settings import SpSettings, TRAINING_OFF
     ap = ApSettings(daily_tasks=[], extra_tasks=["ap_home_order"])
-    sp = SpSettings(training_target=TRAINING_OFF, extra_tasks=["sp_mail"])
+    sp = SpSettings(training_target=TRAINING_OFF, extra_tasks=["sp_mail"],
+                    weekly_review_enabled=False,
+                    claim_reputation=False, claim_achievement=False)
     with (patch("garden_pilot.ap.settings.load_settings", return_value=ap),
           patch("garden_pilot.sp.settings.load_settings", return_value=sp)):
         assert build_plan_groups(["ap_daily", "sp_daily"]) == [

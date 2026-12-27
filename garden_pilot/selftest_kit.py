@@ -2,7 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import tempfile
+from pathlib import Path
+
 _QT_APP = None
+
+
+@contextlib.contextmanager
+def isolated_daily_progress():
+    """把每日执行流程进度指向临时文件，避免自检读写用户真实的当日进度。"""
+    from .daily_progress import ENV_OVERRIDE
+
+    old = os.environ.get(ENV_OVERRIDE)
+    with tempfile.TemporaryDirectory(prefix="gp_daily_progress_") as temp:
+        path = Path(temp) / "daily_progress.json"
+        os.environ[ENV_OVERRIDE] = str(path)
+        try:
+            yield path
+        finally:
+            if old is None:
+                os.environ.pop(ENV_OVERRIDE, None)
+            else:
+                os.environ[ENV_OVERRIDE] = old
 
 
 def qt_app():

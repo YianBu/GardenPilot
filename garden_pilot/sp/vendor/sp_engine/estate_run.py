@@ -24,7 +24,7 @@ ENTRY_TOTAL = ENTRY_SECONDS + EXTRA_ROUNDS * ROUND_SECONDS
 # 互斥标志连续两帧以上（稳定冲突）时不追加复核：到 10 秒即停止输入。单帧过渡不算。
 STOP_REASONS = frozenset({MARKER, CONFLICT})
 NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
-# 返回途中页面已确认却仍停在原页（如主菜单转场期间 Esc 被游戏忽略）时，补按 Esc 的次数上限。
+# GardenPilot：返回途中页面已确认却仍停在原页（如主菜单转场期间 Esc 被游戏忽略）时，补按 Esc 的次数上限。
 ESC_RETRIES = 2
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
 
@@ -53,37 +53,40 @@ def _accrual_ok(extra, rates, elapsed: float) -> bool:
     return fractional <= 1
 
 
-def _reaccrued_ok(amount, rates, elapsed) -> bool:
-    """清零后的核验帧：普通收益仍为 0 / 0，或只按每分钟速率自然回升。
-    实机（子会话较慢的读帧节奏下）清零后约 1.5 秒就会重新累计并显示 3 / 0；
-    回升上限与 _accrual_ok 同一取整容差，超过即视为未核验。"""
-    if amount == (0, 0):
-        return True
-    if (None in amount or None in rates or elapsed < 0 or elapsed > 10 + 1e-9
-            or not any(value > 0 for value in amount)):
-        return False
-    fractional = 0
-    for value, rate in zip(amount, rates):
-        if value < 0:
-            return False
-        if rate <= 0:
-            if value != 0:
-                return False
-            continue
-        whole = int((rate * elapsed + 1e-9) // 60)
-        if value > whole + 1:
-            return False
-        if value > whole:
-            fractional += 1
-    return fractional <= 1
-
-
 def _grown(old, view, elapsed: float) -> bool:
     """普通收益未被领走，且增量不超过速率允许的自然增长。"""
     if None in view.amount or None in old.amount or None in old.rate:
         return False
     return all(0 <= b - a <= rate * max(elapsed, 0) / 60 + 2 if rate > 0 else a == b
                for a, b, rate in zip(old.amount, view.amount, old.rate))
+
+
+def _post_clear_regrowth_ok(old, previous, view, col_cleared_at, previous_time: float, now: float) -> bool:
+    """清零后连续两帧核验：每栏均已观测到清零，冷却按实耗递减，且复核帧仅按速率自然增长并严格低于领取前。"""
+    if (None in col_cleared_at or None in old.amount or None in old.rate
+            or None in previous.amount or None in view.amount):
+        return False
+    all_cleared_at = max(col_cleared_at)
+    if previous_time < all_cleared_at or now <= previous_time:
+        return False
+    dt = now - previous_time
+    if not 0 < previous.cooldown - view.cooldown <= dt + 1.5:
+        return False
+    if not all(v < o for v, o in zip(view.amount, old.amount) if o > 0):
+        return False
+    for prev_v, cur_v, rate, cleared_at in zip(previous.amount, view.amount, old.rate, col_cleared_at):
+        if rate <= 0:
+            if prev_v != 0 or cur_v != 0:
+                return False
+            continue
+        if prev_v < 0 or cur_v < prev_v:
+            return False
+        prev_limit = int((rate * max(previous_time - cleared_at, 0.0) + 1e-9) // 60) + 2
+        cur_limit = int((rate * max(now - cleared_at, 0.0) + 1e-9) // 60) + 2
+        step_limit = int((rate * max(dt, 0.0) + 1e-9) // 60) + 2
+        if prev_v > prev_limit or cur_v > cur_limit or cur_v - prev_v > step_limit:
+            return False
+    return True
 
 
 def _bonus_paid(reward, change, next_ready) -> bool:
@@ -122,10 +125,11 @@ class EstateRun:
         self.pending = None
         self.pending_since = None
         self.settled_at = None
+        self.col_cleared_at = [None, None]
         self.before = None
         self.notes = []
         self.reason = None  # 读取方写入的本帧拒绝分类
-        self.esc_retries = 0  # 返回阶段补按 Esc 的已用次数
+        self.esc_retries = 0  # GardenPilot：返回阶段补按 Esc 的已用次数
         self.rejected = 0  # 当前阶段连续未确认帧
         self.same = 0  # 当前阶段连续同类未确认帧
         self.last_reject = None  # (阶段, 分类, 连续未确认帧, 连续同类帧, 本阶段累计秒数)
@@ -182,12 +186,15 @@ class EstateRun:
         elif action == INCOME and self.pending == INCOME and self.pending_since is None:
             self.pending_since = now
             self.settled_at = None
+            self.col_cleared_at = [None, None]
 
-    def diagnosis(self):
+    def diagnosis(self, *, current_only: bool = False):
         """脱敏诊断：只含阶段、拒绝分类、帧数和耗时。"""
         if self.last_reject is None:
             return ''
         stage, reason, count, same, elapsed = self.last_reject
+        if current_only and stage not in (self._stage(), '发送前复核'):
+            return ''
         rounds = f'，追加复核 {self.rounds} 轮' if self.rounds and stage == '入页确认' else ''
         return (f'{stage}最后拒绝：{reason}，同类连续 {same} 帧，未确认连续 {count} 帧，'
                 f'累计 {elapsed:.1f} 秒{rounds}')
@@ -254,7 +261,7 @@ class EstateRun:
                     return self._leave(now)
             if (self.returning and self.esc_retries < ESC_RETRIES and stable in NEXT_PAGE
                     and stable not in (HOME, self.expected)):
-                # 页面已确认却仍停在原页（转场中 Esc 可能被忽略）：记一笔并补按 Esc，再等一个时限。
+                # GardenPilot：页面已确认却仍停在原页（转场中 Esc 可能被忽略）：记一笔并补按 Esc，再等一个时限。
                 self.esc_retries += 1
                 self.notes.append(f'停留在{stable}，补按 Esc 返回。')
                 return self._send(ESC, NEXT_PAGE[stable], now)
@@ -268,10 +275,19 @@ class EstateRun:
                 self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
                                   + f'，已停止输入。{TAKEOVER}')
             return
-        if (self.pending == INCOME and self.pending_since is not None and self.settled_at is None
-                and view.page == ESTATE and view.amount == (0, 0)
-                and not view.available and view.cooldown is not None and view.cooldown > 0):
-            self.settled_at = now
+        if self.pending == INCOME and self.before is not None and self.before.ready and self.before.stage is not None:
+            if view.page == ESTATE:
+                if (view.stage != self.before.stage or view.available
+                        or view.cooldown is None or view.cooldown <= 0):
+                    self.col_cleared_at = [None, None]
+                else:
+                    for idx, val in enumerate(view.amount):
+                        if val == 0 and self.col_cleared_at[idx] is None:
+                            self.col_cleared_at[idx] = now
+            if (self.pending_since is not None and self.settled_at is None
+                    and view.page == ESTATE and view.amount == (0, 0)
+                    and not view.available and view.cooldown is not None and view.cooldown > 0):
+                self.settled_at = now
         if self._entry() and self.rounds and stable in (HOME, MENU):
             # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
             return self._entry_stop(stable, now)
@@ -279,21 +295,24 @@ class EstateRun:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
             old = self.before
-            # 清零后游戏会很快重新累计普通收益（子会话实机 1.5 秒后已显示 3 / 0）：
-            # 前一帧须确认为 0 / 0，当前帧只允许按每分钟速率自然回升的小额读数。
             if (old is not None and old.ready and old.stage is not None and previous is not None
                     and previous_time is not None and self.expected == ESTATE
-                    and previous.page == ESTATE and view.page == ESTATE
-                    and previous.stage == old.stage and view.stage == old.stage
-                    and not previous.available and not view.available
-                    and previous.amount == (0, 0)
-                    and _reaccrued_ok(view.amount, old.rate, now - previous_time)
-                    and previous.cooldown is not None and previous.cooldown > 0
-                    and view.cooldown is not None and view.cooldown > 0
+                    and all(v.page == ESTATE and v.stage == old.stage and not v.available
+                            and None not in v.amount and v.cooldown is not None and v.cooldown > 0
+                            for v in (previous, view))
                     and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
-                self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
-                self.pending = self.pending_since = self.settled_at = None
-                return self._leave(now)
+                if previous.amount == (0, 0) and view.amount == (0, 0):
+                    self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
+                    self.pending = self.pending_since = self.settled_at = None
+                    self.col_cleared_at = [None, None]
+                    return self._leave(now)
+                if _post_clear_regrowth_ok(old, previous, view, self.col_cleared_at, previous_time, now):
+                    self.notes.append(
+                        f'普通收益已清零并进入冷却 {clock(view.cooldown)}（复核帧自然增长至 {pair(view.amount)}）；未逐笔核对金额。'
+                    )
+                    self.pending = self.pending_since = self.settled_at = None
+                    self.col_cleared_at = [None, None]
+                    return self._leave(now)
             return
         if stable == UNKNOWN or stable != self.expected:
             return
@@ -381,6 +400,7 @@ class EstateRun:
         self.pending = BONUS if view.milestone_ready else INCOME
         self.pending_since = None
         self.settled_at = None
+        self.col_cleared_at = [None, None]
         return self._send(self.pending, ESTATE, now)
 
     def report(self, scope='独立窗口'):

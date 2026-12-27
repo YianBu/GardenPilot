@@ -92,12 +92,6 @@ class DnaModule(BaseGameModule):
             return [CheckResult("二重螺旋引擎", "ok", str(entry))]
         return [CheckResult("二重螺旋引擎", "warn", f"未找到 {entry}")]
 
-    def prepare_run(self, keys: list[str], *, auto: bool = False) -> None:
-        """云游戏子进程在自动计划 / 后台计划运行时结束后自动关闭。"""
-        from ..dna.tasks import set_close_on_finish
-
-        set_close_on_finish(bool(auto))
-
     def build_page(self, window):
         from ..dna.ui import DnaPage
 

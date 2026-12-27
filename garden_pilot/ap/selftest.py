@@ -880,4 +880,7 @@ def check_ap() -> None:
 
 
 def run() -> None:
-    check_ap()
+    from ..selftest_kit import isolated_daily_progress
+
+    with isolated_daily_progress():
+        check_ap()

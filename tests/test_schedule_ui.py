@@ -115,7 +115,9 @@ class ScheduleUiTests(TestCase):
         card.set_module_states({first_key: ("failed", "06:00 运行失败")})
         self.assertEqual(chip.property("taskState"), "failed")
         self.assertEqual(chip.state_label._gp_symbol[:2], ("failed", 13))
-        self.assertIn("失败", chip.toolTip())
+        self.assertEqual(chip.toolTip(), "")
+        self.assertEqual(chip.state_label.toolTip(), "")
+        self.assertEqual(card.toolTip(), "")
 
     @patch.object(window_schedule, "load_history", return_value=[])
     @patch.object(window_schedule, "latest_plan_result", return_value=None)
@@ -233,6 +235,20 @@ class ScheduleUiTests(TestCase):
         window.show()
         self.qt.processEvents()
         self.assertFalse(window.stop_all_button.isVisible())
+        with patch.object(window_schedule, "ScheduleDialog") as recurring, \
+                patch.object(window_schedule, "OneOffDialog") as once:
+            recurring.return_value.exec.return_value = once.return_value.exec.return_value = 0
+            window.new_plan_button.click()
+            window.new_one_off_button.click()
+            recurring.assert_called_once_with(window)
+            once.assert_called_once_with(window, existing=[])
+        window._schedule_queue = [window.samples[0]]
+        window._refresh_run_indicators()
+        self.assertTrue(window.stop_all_button.isVisible())
+        self.assertIn("等待执行", window.progress_panel.title.text())
+        window._schedule_queue.clear()
+        window._refresh_run_indicators()
+        self.assertFalse(window.stop_all_button.isVisible())
         self.assertEqual(window.schedule_scroll.horizontalScrollBar().maximum(), 0)
         self.assertTrue(window.one_off_hint.isVisible())
         window._background_run_active = True
@@ -240,6 +256,12 @@ class ScheduleUiTests(TestCase):
         window._background_plan_name = "晨间日常"
         window._step = SimpleNamespace(task_keys=keys[:1])
         window._refresh_run_indicators()
+        self.assertTrue(window.stop_all_button.isVisible())
+        step = window._step
+        window._nav_buttons_by_key["library"].click()
+        self.assertTrue(window.library_page.isVisible())
+        window._nav_buttons_by_key["schedule"].click()
+        self.assertIs(window._step, step)
         self.assertTrue(window.stop_all_button.isVisible())
         self.assertFalse(window._schedule_cards[0].run_button.isVisible())
         self.assertEqual(window.harvest_card.stamps[keys[0]]._state, "running")

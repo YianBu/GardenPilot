@@ -3,25 +3,42 @@
 Runs inside the Windows child session in place of ok/child_session/agent.py.
 The upstream capture, protocol, launcher helpers and pynput backend stay intact.
 This wrapper only adds strict input preflight, held-key ownership, release on
-input error, and a read-only ok_probe command used by the host driver.
+input error, a read-only ok_probe command used by the host driver, exact game-title
+matching, and a stricter replacement for the upstream startup-app cleanup
+(child_session_guard).
 """
 from __future__ import annotations
 
 import ctypes
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 import time
 
+# Host imports this as src.child_session_agent; the child also executes it by path.
+if __package__:
+    from .launcher_readonly import (
+        LAUNCHER_EXES, LAUNCHER_TITLE,
+        launcher_button_status as _launcher_button_status,
+        launcher_button_center as _launcher_button_center,
+    )
+else:
+    from launcher_readonly import (
+        LAUNCHER_EXES, LAUNCHER_TITLE,
+        launcher_button_status as _launcher_button_status,
+        launcher_button_center as _launcher_button_center,
+    )
+
 _SCRIPT = os.path.realpath(os.path.abspath(__file__))
 _PATCHED = False
 F10_VK = 0x79
-LAUNCHER_TITLE = "白银之城"
 LAUNCHER_CLASS = "Qt693QWindowOwnDCIcon"
-LAUNCHER_EXES = {"silverpalacelaunchercn.exe", "launcher.exe"}
 LAUNCHER_START_LABELS = {"开始游戏", "start game"}
+# 与 src.config.GAME_TITLE_RE 相同；agent 不导入 src.config（会加载宿主的识图依赖）。
+GAME_TITLE_RE = re.compile(r"^\s*SilverPalace\s*\Z")
 
 
 def _boot_log(message):
@@ -248,9 +265,10 @@ def _agent_probe(agent, req):
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
               "foreground": False, "foreground_hwnd": int(win32gui.GetForegroundWindow() or 0),
               "match_count": 0, "match_hwnds": [], "target_matches_spec": False,
-              "game_class": "", "game_pid": 0, "game_exe": "", "cursor": None,
+              "game_class": "", "game_pid": 0, "game_exe": "", "game_age": None, "cursor": None,
               "cursor_client": None, "cursor_inside": False, "cursor_on_game": False,
-              "point_clear": False, "cursor_at_point": False, "down": []}
+              "point_clear": False, "cursor_at_point": False, "down": [],
+              "stopped_before": bool(getattr(agent, "_ok_stop_latch", False))}  # 不含这次核验自己触发的
     for vk in _VK_LIST:
         try:
             if int(win32api.GetAsyncKeyState(vk)) & 0x8000:
@@ -288,6 +306,10 @@ def _agent_probe(agent, req):
             game_exe = os.path.basename(psutil.Process(game_pid).exe())
         except Exception:
             game_exe = ""
+        try:
+            result["game_age"] = int(time.time() - psutil.Process(game_pid).create_time())
+        except Exception:
+            pass  # 只用来判断是否刚启动
         result.update({"exists": bool(visible and not iconic and width > 0 and height > 0),
                        "visible": visible, "iconic": iconic,
                        "title": win32gui.GetWindowText(hwnd) or "",
@@ -357,7 +379,7 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
     return launchers
 
 
-def _click_launcher_button(hwnd, point):
+def _click_launcher_button(hwnd, point, *, before_down=None):
     import win32api
     import win32con
     import win32gui
@@ -373,57 +395,20 @@ def _click_launcher_button(hwnd, point):
         if down:
             raise RuntimeError("manual key/button pressed")
 
-    if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-    # 子会话里 SetForegroundWindow 偶发被前台锁拒绝（启动器刚出现时），
-    # 点击前在 2.5 秒内重试置前；仍未置前时 check_target 会拒绝且不发送输入。
-    import win32process
-
-    deadline = time.monotonic() + 2.5
-    while True:
-        if win32gui.GetForegroundWindow() == hwnd:
-            break
+    # 普通桌面的 LauncherPlay 要求窗口已经在前台，不在失焦后抢回窗口。
+    if before_down is None:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
         win32gui.BringWindowToTop(hwnd)
         if win32gui.GetForegroundWindow() != hwnd:
-            try:
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
-        if win32gui.GetForegroundWindow() != hwnd:
-            current = ctypes.windll.kernel32.GetCurrentThreadId()
-            foreground = win32gui.GetForegroundWindow()
-            attach = ctypes.windll.user32.AttachThreadInput
-            targets = {
-                win32process.GetWindowThreadProcessId(window)[0]
-                for window in (hwnd, foreground)
-                if window
-            }
-            attached = []
-            for thread in targets - {current}:
-                try:
-                    if attach(current, thread, True):
-                        attached.append(thread)
-                except Exception:
-                    pass
-            try:
-                win32gui.BringWindowToTop(hwnd)
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
-            finally:
-                for thread in attached:
-                    try:
-                        attach(current, thread, False)
-                    except Exception:
-                        pass
-        if win32gui.GetForegroundWindow() == hwnd or time.monotonic() >= deadline:
-            break
-        time.sleep(0.2)
-    time.sleep(0.35)
+            win32gui.SetForegroundWindow(hwnd)
+        time.sleep(0.35)
     check_target()
     win32api.SetCursorPos(point)
     time.sleep(0.15)
+    if before_down is not None and not before_down():
+        return
     if tuple(win32gui.GetCursorPos()) != point:
         raise RuntimeError("cursor did not land on launcher start button")
     check_target()
@@ -467,18 +452,7 @@ def _launcher_control_on_sta(invoke=False):
             return {"ok": False, "launcher_found": True, "hwnd": hwnd,
                     "launcher_exe": exe, "launcher_title": title,
                     "invoked": False, "reason": "start button not found"}
-        rect = button.CurrentBoundingRectangle
-        labels = []
-        children = button.FindAll(
-            uia_module.TreeScope_Children, uia.CreateTrueCondition())
-        for index in range(children.Length):
-            try:
-                name = (children.GetElement(index).CurrentName or "").strip()
-                if name:
-                    labels.append(name)
-            except Exception:
-                pass
-        status = " ".join(labels).strip()
+        status, rect = _launcher_button_status(button, uia, uia_module)
         startable = status.casefold() in LAUNCHER_START_LABELS
         result = {"ok": True, "launcher_found": True, "hwnd": hwnd,
                   "launcher_exe": exe, "launcher_title": title,
@@ -498,8 +472,7 @@ def _launcher_control_on_sta(invoke=False):
                 return result
         except Exception:
             pass
-        point = ((int(rect.left) + int(rect.right)) // 2,
-                 (int(rect.top) + int(rect.bottom)) // 2)
+        point = _launcher_button_center(rect)
         result["point"] = [point[0], point[1]]
         try:
             _click_launcher_button(hwnd, point)
@@ -563,11 +536,61 @@ def _launcher_control(invoke=False):
         return {"ok": False, "reason": "launcher control timed out"}
 
 
+def _guard_trusted_agent(agent):
+    """Return the project exact-name guard only for a trusted live Agent."""
+    try:
+        from sp_engine import child_session_guard as guard
+        return guard if guard.trusted_child_session(agent) is not None else None
+    except Exception:
+        return None
+
+
+def _install_guard_on_agent(agent):
+    """Disable upstream cleanup on every wrapped Agent; arm only a trusted one.
+
+    Upstream run() schedules agent.close_startup_apps exactly once before serve().
+    Replacing that target leaves one bounded cleanup thread; after a trust failure
+    it is a no-op, never the unverified upstream loop.
+    """
+    agent.close_startup_apps = lambda: 0
+    guard = _guard_trusted_agent(agent)
+    if guard is None:
+        agent.log("startup app cleanup disabled: child session could not be verified")
+        return
+    try:
+        guard.arm_startup_cleanup(agent)
+    except Exception as exc:
+        agent.log(f"startup app cleanup disabled: {exc}")
+        return
+    agent.close_startup_apps = lambda: guard.run_startup_cleanup(agent)
+
+
+def _install_game_window_title(agent_server):
+    """Require the exact game title besides the upstream exe/class match.
+
+    ok-script's window_spec only forwards string titles, so the compiled title of the
+    unified config reaches the agent as None and upstream would match exe and class only.
+    """
+    Window = agent_server.GameWindow
+    original_matches = Window._matches
+
+    def matches(self, hwnd):
+        if not original_matches(self, hwnd):
+            return False
+        import win32gui
+        try:
+            return GAME_TITLE_RE.search(win32gui.GetWindowText(hwnd) or "") is not None
+        except Exception:
+            return False
+    Window._matches = matches
+
+
 def _install():
     global _PATCHED
     if _PATCHED:
         return
     from gpcore.child_session import agent_input, agent_server, host
+    _install_game_window_title(agent_server)
     host.agent_script = lambda: _SCRIPT
     # The child-session profile may deny writes; both sides share this locator.
     # configure_child_state() honors OK_SP_CHILD_STATE_DIR; do not overwrite it
@@ -725,6 +748,7 @@ def _install():
         self._ok_owned_vk = set()
         original_init(self, *args, **kwargs)
         self.input._probe_agent = self
+        _install_guard_on_agent(self)
     agent_server.Agent.__init__ = agent_init
     original_serve = agent_server.Agent.serve
 
@@ -751,6 +775,9 @@ def _install():
         try:
             return original_serve(self)
         finally:
+            if getattr(self, "_ok_guard_state", None) is not None:
+                from sp_engine import child_session_guard as guard
+                guard.stop_startup_cleanup(self)
             worker = getattr(self, "_ok_wgc_worker", None)
             if worker is not None:
                 worker.close()

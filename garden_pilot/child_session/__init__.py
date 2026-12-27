@@ -72,6 +72,11 @@ def use_location(location):
         _location.reset(token)
 
 
+def bound_location() -> RunLocation | None:
+    """获取当前派发范围已绑定的位置，不重新查询用户配置。"""
+    return _location.get()
+
+
 def resolve_location(game_key):
     return RunLocation(game_key, not in_runner() and enabled_for(game_key))
 

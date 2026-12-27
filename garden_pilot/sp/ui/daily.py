@@ -30,10 +30,15 @@ from ..settings import (
     DAILY_TASK_KEYS,
     DAILY_TASK_LABELS,
     EXTRA_TASK_KEYS,
+    FREE_REWARD_KEYS,
+    TRAINING_CATEGORIES,
     TRAINING_DUNGEON_PLACEHOLDER,
     TRAINING_DUNGEONS,
     TRAINING_OFF,
-    TRAINING_TARGETS,
+    WEEKLY_REVIEW_COST,
+    WEEKLY_REVIEW_DUNGEONS,
+    WEEKLY_REVIEW_MAX_COUNT,
+    WEEKLY_TASK_KEYS,
     SpSettings,
     load_settings,
     save_settings,
@@ -47,21 +52,27 @@ _TONE_COLORS = {
     "stopped": "#A8A293",
 }
 _STEP_DETAILS = {
-    "sp_training": "每日主任务（体力优先）：按所选分类与副本直达历练、自动战斗并按实时精力自动领取",
+    "sp_weekly_review": (
+        "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，"
+        "否则打所选副本；本周次数打完即标记完成、每日跳过"
+    ),
+    "sp_training": "培养目标 / 所选分类副本（体力刷本）：按实时精力自动选择倍率并领取",
     "sp_estate": "进入城中动向 → 地产，按核验流程领取普通收益",
     "sp_mail": "打开邮件只在「领取全部」按钮核验通过后领取一次",
     "sp_roam": "读取城中漫游任务行与足迹档位，领取已完成项目",
     "sp_detective": "进入侦探行令 → 纪事 / 行录，按核验条件一键收取",
+    "sp_reputation": "主菜单 → 履迹，领取可领的免费声望奖励",
+    "sp_achievement": "主菜单第二页 → 成就总览，全部领取免费成就奖励",
+    "sp_coffee": "咖啡工坊：按订单制作并按当前关标价自动领取空闲行程奖励",
+    "sp_hotel": "希尔伯特旅馆：旅馆模式为周常 / 周常+日常时替代每日主任务（达标前每天一轮完整旅馆，按实时精力领奖）",
 }
 
 
 class SpDailyOptions(QWidget):
-    """每日主任务（历练）与每日任务后运行的附加任务、战斗方式。"""
+    """每日主任务（培养目标 / 重案回顾 / 分类副本）、附加任务、免费奖励与战斗方式。"""
 
     MODULE_KEYS: tuple[str, ...] = EXTRA_TASK_KEYS
-    CATEGORIES: tuple[str, ...] = tuple(
-        target for target in TRAINING_TARGETS if target != TRAINING_OFF
-    )
+    CATEGORIES: tuple[str, ...] = TRAINING_CATEGORIES
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -71,33 +82,42 @@ class SpDailyOptions(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        training_group = QGroupBox("每日主任务：历练（体力刷本，优先执行）")
+        training_group = QGroupBox("每日主任务（体力刷本，优先执行）")
         training_layout = QVBoxLayout(training_group)
         training_layout.setContentsMargins(16, 18, 16, 12)
         training_layout.setSpacing(8)
-        # 按运行优先级排列：先「按培养目标选副本」（主路径），其下才是回退用的分类与副本。
+        self._training_layout = training_layout
+
+        # 1) 培养目标
         self.training_by_goal = QCheckBox(
-            "按培养目标选副本（优先执行；没有可用目标时回退到下方所选分类与副本）"
+            "培养目标（先读游戏内培养目标列表：有重案回顾行就优先打它，否则选第一个可直达的副本）"
         )
         self.training_by_goal.setChecked(bool(self.settings.training_by_goal))
         training_layout.addWidget(self.training_by_goal)
-        self.training_goal_only = QCheckBox("仅显示当前危情等级所需材料（同步游戏内同名开关）")
-        self.training_goal_only.setChecked(
-            bool(self.settings.training_goal_only) and bool(self.settings.training_by_goal)
+
+        # 2) 重案回顾（每周最多 3 次）+ 副本下拉（阶段固定最高已解锁，不显示选项）
+        self.weekly_row = QWidget()
+        weekly_layout = QHBoxLayout(self.weekly_row)
+        weekly_layout.setContentsMargins(0, 0, 0, 0)
+        weekly_layout.setSpacing(8)
+        self.weekly_review_check = QCheckBox(
+            f"重案回顾（每周最多 {WEEKLY_REVIEW_MAX_COUNT} 次 · 每次 {WEEKLY_REVIEW_COST} 精力）"
         )
-        self.training_goal_only.setEnabled(self.training_by_goal.isChecked())
-        training_layout.addWidget(self.training_goal_only)
-        training_hint = QLabel(
-            "勾选「按培养目标选副本」后优先读游戏内「培养目标」列表，选第一个可打的副本；"
-            "未勾选或列表没有可用目标时，按下方所选分类与副本运行。"
-            "选好副本后自动按实时精力消耗领奖：余额 ≥60 用双倍，≥30 用单倍，直到不足 30；不会使用稳定剂。"
-        )
-        training_hint.setObjectName("hint")
-        training_hint.setWordWrap(True)
-        training_layout.addWidget(training_hint)
-        self.fallback_title = QLabel("回退目标：所选分类与副本（都不勾选时不执行历练）")
-        self.fallback_title.setObjectName("hint")
-        training_layout.addWidget(self.fallback_title)
+        self.weekly_review_check.setChecked(bool(self.settings.weekly_review_enabled))
+        weekly_layout.addWidget(self.weekly_review_check)
+        weekly_layout.addWidget(QLabel("副本"))
+        self.weekly_review_dungeon = QComboBox()
+        for name in WEEKLY_REVIEW_DUNGEONS:
+            self.weekly_review_dungeon.addItem(name, name)
+        weekly_index = self.weekly_review_dungeon.findData(self.settings.weekly_review_dungeon)
+        if weekly_index >= 0:
+            self.weekly_review_dungeon.setCurrentIndex(weekly_index)
+        self.weekly_review_dungeon.setEnabled(self.weekly_review_check.isChecked())
+        weekly_layout.addWidget(self.weekly_review_dungeon)
+        weekly_layout.addStretch(1)
+        training_layout.addWidget(self.weekly_row)
+
+        # 3) 普通分类：互斥四选一
         target_grid = QGridLayout()
         target_grid.setHorizontalSpacing(12)
         target_grid.setVerticalSpacing(8)
@@ -105,8 +125,10 @@ class SpDailyOptions(QWidget):
         for index, category in enumerate(self.CATEGORIES):
             check = QCheckBox(category)
             self.training_checks[category] = check
-            target_grid.addWidget(check, index // 3, index % 3)
+            target_grid.addWidget(check, index // len(self.CATEGORIES), index % len(self.CATEGORIES))
         training_layout.addLayout(target_grid)
+
+        # 4) 副本下拉（对应所选分类）
         self.training_detail = QWidget()
         detail_layout = QVBoxLayout(self.training_detail)
         detail_layout.setContentsMargins(0, 0, 0, 0)
@@ -114,6 +136,30 @@ class SpDailyOptions(QWidget):
         self.training_dungeon = QComboBox()
         detail_layout.addWidget(option_row("副本", self.training_dungeon))
         training_layout.addWidget(self.training_detail)
+
+        # 5) 另起一行：仅显示当前危情等级所需材料（默认打开）
+        self.goal_only_row = QWidget()
+        goal_only_layout = QHBoxLayout(self.goal_only_row)
+        goal_only_layout.setContentsMargins(0, 0, 0, 0)
+        goal_only_layout.setSpacing(8)
+        self.training_goal_only = QCheckBox("仅显示当前危情等级所需材料（同步游戏内同名开关，默认打开）")
+        self.training_goal_only.setChecked(bool(self.settings.training_goal_only))
+        self.training_goal_only.setEnabled(self.training_by_goal.isChecked())
+        goal_only_layout.addWidget(self.training_goal_only)
+        goal_only_layout.addStretch(1)
+        training_layout.addWidget(self.goal_only_row)
+
+        training_hint = QLabel(
+            "培养目标：先读游戏内「培养目标」列表——有重案回顾行就优先打该行的重案回顾本"
+            "（没勾重案回顾也会打），没有才用重案回顾下拉所选副本；其余行选第一个可直达的普通本，"
+            "没有可打的就按下方所选分类与副本运行（都没选则本步结束）。"
+            "重案回顾每周最多 3 次、两个周本共用次数：一次只打一种本把本周次数打完（详情页读到 0/3 即本周完成），"
+            "之后每日跳过。副本下拉对应你勾选的分类，四个分类互斥。"
+            "选好副本后按实时精力自动消耗领奖：余额 ≥60 双倍、≥30 单倍，不足 30 停止；不使用稳定剂。"
+        )
+        training_hint.setObjectName("hint")
+        training_hint.setWordWrap(True)
+        training_layout.addWidget(training_hint)
         layout.addWidget(training_group)
 
         extras_group = QGroupBox("每日任务后运行的附加任务")
@@ -126,7 +172,7 @@ class SpDailyOptions(QWidget):
             check.setChecked(key in self.settings.extra_tasks)
             self.task_checks[key] = check
             extras_layout.addWidget(check)
-        extras_hint = QLabel("完成历练后按勾选顺序执行；全不选时只执行历练主任务。")
+        extras_hint = QLabel("完成每日主任务后按勾选顺序执行；全不选时只执行主任务。")
         extras_hint.setObjectName("hint")
         extras_hint.setWordWrap(True)
         extras_layout.addWidget(extras_hint)
@@ -135,6 +181,30 @@ class SpDailyOptions(QWidget):
         self.exit_after_check.toggled.connect(self._save)
         extras_layout.addWidget(self.exit_after_check)
         layout.addWidget(extras_group)
+
+        free_group = QGroupBox("每日免费奖励（随每日运行）")
+        free_layout = QVBoxLayout(free_group)
+        free_layout.setContentsMargins(16, 18, 16, 12)
+        free_layout.setSpacing(6)
+        self.free_checks: dict[str, QCheckBox] = {}
+        free_values = {
+            "sp_reputation": bool(self.settings.claim_reputation),
+            "sp_achievement": bool(self.settings.claim_achievement),
+        }
+        for key in FREE_REWARD_KEYS:
+            check = QCheckBox(DAILY_TASK_LABELS[key])
+            check.setChecked(free_values[key])
+            self.free_checks[key] = check
+            free_layout.addWidget(check)
+        free_hint = QLabel(
+            "邮件之后顺手领取主菜单里的免费声望与成就奖励，不消耗任何资源；取消勾选则不跑对应项目。"
+        )
+        free_hint.setObjectName("hint")
+        free_hint.setWordWrap(True)
+        free_layout.addWidget(free_hint)
+        for check in self.free_checks.values():
+            check.toggled.connect(self._save)
+        layout.addWidget(free_group)
 
         combat_group = QGroupBox("战斗方式（原版简化模式）")
         combat_layout = QVBoxLayout(combat_group)
@@ -162,16 +232,16 @@ class SpDailyOptions(QWidget):
         timeout_layout.addStretch(1)
         layout.addWidget(timeout_row)
 
-        # 恢复保存的选择：历练分类互斥，未勾选任何分类即不刷历练。
-        active = (
-            "sp_training" in self.settings.daily_tasks
-            and self.settings.training_target in self.training_checks
-        )
-        if active:
+        # 恢复保存的选择：分类互斥；都不勾且未勾培养目标/重案回顾时不跑主任务。
+        if self.settings.training_target in self.training_checks:
             self.training_checks[self.settings.training_target].setChecked(True)
-        initial = self.settings.training_target if active else self.CATEGORIES[0]
+        initial = (
+            self.settings.training_target
+            if self.settings.training_target in self.training_checks
+            else self.CATEGORIES[0]
+        )
         self._populate_dungeons(initial)
-        self.training_detail.setVisible(active)
+        self.training_detail.setVisible(bool(self._selected_category()))
 
         for check in self.task_checks.values():
             check.toggled.connect(self._save)
@@ -189,6 +259,8 @@ class SpDailyOptions(QWidget):
             widget.toggled.connect(self._save)
         self.training_by_goal.toggled.connect(self._on_goal_toggled)
         self.training_goal_only.toggled.connect(self._save)
+        self.weekly_review_check.toggled.connect(self._on_weekly_toggled)
+        self.weekly_review_dungeon.currentIndexChanged.connect(self._save)
         self.training_dungeon.currentIndexChanged.connect(self._save)
         self.daily_timeout.valueChanged.connect(self._save)
         self._loading = False
@@ -227,11 +299,12 @@ class SpDailyOptions(QWidget):
         self._save()
 
     def _on_goal_toggled(self, checked: bool) -> None:
+        # 取消勾选培养目标时保留「仅显示当前危情等级所需材料」的勾选状态（只是灰显），重新勾上即恢复。
         self.training_goal_only.setEnabled(checked)
-        if not checked and self.training_goal_only.isChecked():
-            blocker = QSignalBlocker(self.training_goal_only)
-            self.training_goal_only.setChecked(False)
-            del blocker
+        self._save()
+
+    def _on_weekly_toggled(self, checked: bool) -> None:
+        self.weekly_review_dungeon.setEnabled(checked)
         self._save()
 
     def _save(self, *_args) -> None:
@@ -242,10 +315,18 @@ class SpDailyOptions(QWidget):
         dungeon = self.training_dungeon.currentData()
         if category in TRAINING_DUNGEONS and dungeon:
             dungeons[category] = dungeon
-        tasks = [key for key in CORE_TASK_KEYS if key == "sp_training" and category]
+        weekly_enabled = self.weekly_review_check.isChecked()
+        by_goal = self.training_by_goal.isChecked()
+        tasks = [
+            key
+            for key in CORE_TASK_KEYS
+            if (key == "sp_weekly_review" and weekly_enabled)
+            or (key == "sp_training" and (by_goal or bool(category)))
+        ]
         extras = [
             key for key in EXTRA_TASK_KEYS if self.task_checks[key].isChecked()
         ]
+        weekly_dungeon = self.weekly_review_dungeon.currentData() or WEEKLY_REVIEW_DUNGEONS[0]
         self.settings = replace(
             load_settings(),
             daily_tasks=tasks,
@@ -253,11 +334,15 @@ class SpDailyOptions(QWidget):
             exit_after_task=self.exit_after_check.isChecked(),
             training_target=category or TRAINING_OFF,
             training_dungeons=dungeons,
-            training_by_goal=self.training_by_goal.isChecked(),
+            training_by_goal=by_goal,
             training_goal_only=self.training_goal_only.isChecked(),
+            weekly_review_enabled=weekly_enabled,
+            weekly_review_dungeon=weekly_dungeon,
             combat_hold_attack=self.combat_hold.isChecked(),
             combat_parry=self.combat_parry.isChecked(),
             combat_dodge=self.combat_dodge.isChecked(),
+            claim_reputation=self.free_checks["sp_reputation"].isChecked(),
+            claim_achievement=self.free_checks["sp_achievement"].isChecked(),
             daily_timeout=int(self.daily_timeout.value()),
         )
         save_settings(self.settings)
@@ -270,22 +355,28 @@ class SpDailyOptions(QWidget):
         enabled = {
             key for key in EXTRA_TASK_KEYS if self.task_checks[key].isChecked()
         }
-        if category:
-            enabled.update(CORE_TASK_KEYS)
+        if category or self.training_by_goal.isChecked():
+            enabled.add("sp_training")
+        if self.weekly_review_check.isChecked():
+            enabled.add("sp_weekly_review")
         return [key for key in DAILY_TASK_KEYS if key in enabled]
 
     def training_summary(self) -> str:
+        parts: list[str] = []
+        if self.weekly_review_check.isChecked():
+            dungeon = self.weekly_review_dungeon.currentData() or WEEKLY_REVIEW_DUNGEONS[0]
+            parts.append(f"重案回顾（{dungeon}）")
         category = self._selected_category()
-        if not category:
-            return "不刷"
         dungeon = self.training_dungeon.currentData() or TRAINING_DUNGEON_PLACEHOLDER
         if self.training_by_goal.isChecked():
             only = "仅当前危情等级材料" if self.training_goal_only.isChecked() else "全部材料"
-            return (
-                f"按培养目标选副本（{only}）· 回退 {category} · {dungeon} · "
-                "自动按实时精力消耗领奖"
-            )
-        return f"{category} · {dungeon} · 自动按实时精力消耗领奖"
+            if category:
+                parts.append(f"培养目标（{only}；回退 {category} · {dungeon}）")
+            else:
+                parts.append(f"培养目标（{only}；无回退副本）")
+        elif category:
+            parts.append(f"{category} · {dungeon}")
+        return "　".join("✓ " + part for part in parts) if parts else "不刷"
 
 
 class SpDailyRunPage(DailyFlowMixin, QWidget):
@@ -294,6 +385,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
     run_requested = Signal(object)
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
+    progress_game = "sp"
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -371,8 +463,10 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
         flow_hint = QLabel(
-            "每日主任务先执行历练（体力刷本优先），完成后按勾选顺序执行附加任务："
-            "城市地产、邮件、城中漫游/足迹、侦探行令。默认不保存执行报告。"
+            "每日主任务先跑重案回顾（每周最多 3 次，本周打完后每日跳过；勾了培养目标时优先打培养目标列表里的重案回顾本），"
+            "再跑培养目标 / 所选分类副本；之后按勾选顺序执行附加任务：城市地产、邮件、城中漫游/足迹、侦探行令，"
+            "随后领取免费声望与成就奖励，并在对应周常日加入咖啡工坊；旅馆设为「周常 / 周常+日常」时，"
+            "达标前由旅馆替代重案回顾与历练（达标后按模式恢复或继续保持，重案回顾日除外）。默认不保存执行报告。"
         )
         flow_hint.setObjectName("daMuted")
         flow_hint.setWordWrap(True)
@@ -383,7 +477,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_head.addWidget(self.flow_count, 0, Qt.AlignmentFlag.AlignTop)
         flow_layout.addLayout(flow_head)
         flow_layout.addSpacing(12)
-        for key in (*DAILY_TASK_KEYS, "sp_coffee"):
+        for key in (*DAILY_TASK_KEYS, *FREE_REWARD_KEYS, *WEEKLY_TASK_KEYS):
             row = StepRow()
             flow_layout.addWidget(row)
             self._step_widgets[key] = row
@@ -513,23 +607,38 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         tasks = self._enabled_tasks()
         training = self.options.training_summary()
         self.summary_training.setText(
-            f"✓ 历练（{training}）"
-            if "sp_training" in tasks
-            else "未选择（不刷）"
+            training if training != "不刷" else "未选择（不刷）"
         )
         labels = [
             DAILY_TASK_LABELS[key] for key in tasks if key in EXTRA_TASK_KEYS
         ]
-        self.summary_tasks.setText(
-            "　".join("✓ " + name for name in labels) if labels else "无附加任务"
-        )
+        current = self.options.settings
+        free_labels = []
+        if current.claim_reputation:
+            free_labels.append(DAILY_TASK_LABELS["sp_reputation"])
+        if current.claim_achievement:
+            free_labels.append(DAILY_TASK_LABELS["sp_achievement"])
+        parts = []
+        if labels:
+            parts.append("　".join("✓ " + name for name in labels))
+        if free_labels:
+            parts.append("免费：" + "　".join("✓ " + name for name in free_labels))
+        self.summary_tasks.setText("　".join(parts) if parts else "无附加任务")
         if not self._running:
             self._reset_flow_to_config()
 
     def selected_keys(self) -> list[str]:
         from ..settings import daily_actions
 
-        return daily_actions(self._enabled_tasks())
+        return daily_actions(self.options.settings)
+
+    def remaining_daily_keys(self, keys) -> list[str]:
+        """今日已完成的步骤不再派发（历练对应 sp_daily）。"""
+        done = self._daily_done()
+        return [
+            key for key in keys
+            if self.result_keys.get(key, key) not in done
+        ]
 
     # ------------------------------------------------------------ 执行流程
     def _reset_flow_to_config(self) -> None:
@@ -537,8 +646,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self._flow_finished = False
         self._current_step = None
         self._live_detail = None
-        self._step_states = {}
         self._run_step_keys = [self.result_keys.get(key, key) for key in self.selected_keys()]
+        self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
 
     def _render_flow(self) -> None:
@@ -579,8 +688,20 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         "邮件": "sp_mail",
         "城中漫游/足迹": "sp_roam",
         "侦探行令": "sp_detective",
+        "声望奖励": "sp_reputation",
+        "成就奖励": "sp_achievement",
     }
     _LABEL_TO_KEY = {label: key for key, label in DAILY_TASK_LABELS.items()}
+    _LABEL_TO_KEY.update({
+        "重案回顾": "sp_weekly_review",
+        "重案回顾（每周）": "sp_weekly_review",
+        "咖啡工坊": "sp_coffee",
+        "白银之城-咖啡工坊": "sp_coffee",
+        "希尔伯特旅馆": "sp_hotel",
+        "白银之城-旅馆": "sp_hotel",
+        "白银之城-重案回顾（每周）": "sp_weekly_review",
+        "白银之城每日": "sp_training",
+    })
 
     def set_status(self, message: str) -> None:
         text = str(message or "")
@@ -597,7 +718,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
                 self._finish_steps("stopped")
             return
         if text in self._LABEL_TO_KEY:
-            # 附加任务以自身名称作为步骤状态，推进到对应步骤。
+            # 附加任务 / 周常任务以自身名称作为步骤状态，推进到对应步骤。
             self._advance_to(self._LABEL_TO_KEY[text])
             return
         if text.startswith("当前模块："):
@@ -648,13 +769,16 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
             self._run_step_keys = [self.result_keys.get(key, key) for key in self.selected_keys()]
-            self._step_states = {}
+            self._step_states = self._restore_daily_states(self._run_step_keys)
             self._current_step = None
             self._live_detail = None
             self._flow_started = True
             self._flow_finished = False
-            if self._run_step_keys:
-                self._advance_to(self._run_step_keys[0])
+            pending = self._pending_step_keys()
+            if pending:
+                self._advance_to(pending[0])
+            else:
+                self._render_flow()
             self._apply_tone("running")
             if not self._timer.isActive():
                 self._timer.start()

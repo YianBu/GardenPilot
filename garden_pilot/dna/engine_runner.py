@@ -160,6 +160,7 @@ def run_dna_task(
     stop_check: Callable[[], bool] | None = None,
     close_on_finish: bool = False,
     results: list | None = None,
+    skip_steps: list[str] | tuple[str, ...] = (),
 ) -> bool:
     if task_key not in TASK_DEFS:
         on_log(f"未知的二重螺旋任务：{task_key}")
@@ -169,7 +170,8 @@ def run_dna_task(
         return False
     try:
         return _run_locked(
-            task_key, on_log, on_status, on_frame, stop_check, close_on_finish, results
+            task_key, on_log, on_status, on_frame, stop_check, close_on_finish, results,
+            skip_steps=skip_steps,
         )
     finally:
         _RUN_LOCK.release()
@@ -183,6 +185,7 @@ def _run_locked(
     stop_check: Callable[[], bool] | None,
     close_on_finish: bool,
     results: list | None = None,
+    skip_steps: list[str] | tuple[str, ...] = (),
 ) -> bool:
     label = TASK_DEFS[task_key][2]
     try:
@@ -228,6 +231,9 @@ def _run_locked(
     ]
     if close_on_finish:
         command.append("--close-on-finish")
+    skip = [str(step).strip() for step in (skip_steps or ()) if str(step).strip()]
+    if skip:
+        command.extend(["--skip", ",".join(skip)])
     if on_frame is not None:
         command.append("--preview")
     on_log(f"二重螺旋引擎：{label} 开始（云游戏 Edge 会自动启动）")
@@ -366,11 +372,11 @@ def _run_locked(
         return False
     error = str(final_status.get("error") or last_status.get("error") or "").strip()
     if (code == 0 and not error and valid and final_status.get("state") == "finished"
-            and rows and all(row["outcome"] == "success" for row in rows)):
+            and rows and all(row["outcome"] in ("success", "already", "empty") for row in rows)):
         from ..results import confirm_weekly
 
         for row in rows:
-            if task_key == "dna_daily" and row["key"] == "dna_mijin":
+            if task_key == "dna_daily" and row["key"] == "dna_mijin" and row.get("outcome") in ("success", "already"):
                 confirm_weekly(row)
         on_log(f"二重螺旋：{label} 已完成")
         return True

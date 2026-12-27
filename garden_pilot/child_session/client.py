@@ -40,6 +40,7 @@ class RunnerClient:
         self._next_id = 1
         self._pending: dict[int, dict] = {}
         self._handler = None
+        self._active_stop = None
         self._reader_thread: threading.Thread | None = None
         self._closed = True
         self.last_error = ""
@@ -283,13 +284,33 @@ class RunnerClient:
         except AgentError:
             return False
 
+    @property
+    def release_pending(self) -> bool:
+        return self._uncertain
+
     def ping(self, timeout: float = 1.0):
-        reply = self.try_call("ping", timeout=timeout)
-        if isinstance(reply, dict) and reply.get("ok"):
-            return reply
-        return None
+        # 只允许在没有命令交接时，用本次探测解除隔离。迟到的空闲应答不能为下一轮放行。
+        checking = self._uncertain and self._command_lock.acquire(blocking=False)
+        try:
+            reply = self.try_call("ping", timeout=timeout)
+            if isinstance(reply, dict) and reply.get("ok"):
+                if checking and reply.get("busy") is False:
+                    self._uncertain = False
+                return reply
+            return None
+        finally:
+            if checking:
+                self._command_lock.release()
 
     # ------------------------------------------------------------ long command
+    def stop_active(self) -> bool:
+        """只取消当前命令。由持有命令锁的线程发送带原 job_id 的 stop。"""
+        with self._lock:
+            if self._active_stop is None:
+                return False
+            self._active_stop.set()
+            return True
+
     def run_command(
         self,
         cmd: str,
@@ -297,6 +318,7 @@ class RunnerClient:
         *,
         on_log=None,
         on_status=None,
+        on_task=None,
         on_failed=None,
         stop_requested=None,
         ack_timeout: float = 20.0,
@@ -308,7 +330,11 @@ class RunnerClient:
         on_active=None,
     ) -> dict:
         """执行一个长步骤并等待 ``finished`` 事件，返回运行器给的结束数据。"""
-        cancelled = stop_requested or (lambda: False)
+        local_stop = threading.Event()
+
+        def cancelled():
+            return local_stop.is_set() or bool(stop_requested and stop_requested())
+
         deadline = time.monotonic() + queue_timeout
         while True:
             if cancelled():
@@ -320,13 +346,16 @@ class RunnerClient:
                 break
         active = False
         try:
+            with self._lock:
+                self._active_stop = local_stop
             if cancelled():
                 return command_failure(stopped=True)
             if not self.connected:
                 self.connect()
             info = self.info
             if info.get("version") != protocol.AGENT_VERSION:
-                return command_failure("子会话运行器版本不匹配，请重启运行器")
+                return command_failure(f"子会话运行器版本不匹配（宿主 {protocol.AGENT_VERSION}，"
+                                       f"运行器 {info.get('version')}），请重启宿主和运行器")
             if location is not None:
                 location.bind(info)
             if self._uncertain:
@@ -334,13 +363,29 @@ class RunnerClient:
                 if not reply.get("ok") or reply.get("busy") is not False:
                     return command_failure("上一条子会话命令尚未确认结束，已阻止派发")
                 self._uncertain = False
+            if cmd == "run_test" and (location is None or not location.remote
+                                      or (params or {}).get("game_key") != location.game_key):
+                return command_failure("测试游戏与绑定的子会话不一致")
+            if cmd == "launch" and location is not None and location.remote:
+                from ..modules import REGISTRY
+
+                if (params or {}).get("game_key") != location.game_key:
+                    return command_failure("启动游戏与绑定的运行位置不一致")
+                if cancelled():
+                    return command_failure(stopped=True)
+                try:
+                    REGISTRY.get(location.game_key).prepare_child_launch(on_log or (lambda _: None), cancelled)
+                except Exception as exc:
+                    return command_failure(f"子会话启动准备失败：{exc}", stopped=cancelled())
+                if cancelled():
+                    return command_failure(stopped=True)
             job_id = uuid.uuid4().hex
             done = threading.Event()
             state: dict = {"finished": None, "error": ""}
 
             def handler(message, _payload):
                 event = message.get("event")
-                if event != "disconnected" and message.get("job_id") != job_id:
+                if done.is_set() or (event != "disconnected" and message.get("job_id") != job_id):
                     return
                 if event == "frame" and on_frame is not None:
                     import cv2
@@ -349,6 +394,10 @@ class RunnerClient:
                     frame = cv2.imdecode(np.frombuffer(_payload, np.uint8), cv2.IMREAD_COLOR)
                     if frame is not None:
                         on_frame(frame)
+                elif event == "task" and on_task is not None:
+                    key = str(message.get("key") or "")
+                    if key in (params or {}).get("keys", ()):
+                        on_task(key)
                 elif event == "log":
                     if on_log is not None:
                         on_log(str(message.get("message") or ""))
@@ -379,7 +428,7 @@ class RunnerClient:
                 if reply.get("stopped") and not reply.get("ok"):
                     return command_failure(stopped=True)
                 if not reply.get("ok"):
-                    if state["error"]:
+                    if state["error"] or reply.get("busy"):
                         self._uncertain = True
                     error = str(reply.get("error") or f"子会话命令 {cmd} 被拒绝")
                     return command_failure(error)
@@ -403,7 +452,10 @@ class RunnerClient:
                     return command_failure(state["error"], stopped=stopped)
                 if timed_out:
                     return command_failure("子会话执行超时")
-                return dict(state["finished"])
+                result = dict(state["finished"])
+                if stopped or result.get("stopped"):
+                    result.update(ok=False, stopped=True)
+                return result
             except AgentError as exc:
                 self._uncertain = True
                 self.fire("stop", job_id=job_id)
@@ -416,6 +468,8 @@ class RunnerClient:
         except (AgentError, ValueError) as exc:
             return command_failure(str(exc))
         finally:
+            with self._lock:
+                self._active_stop = None
             try:
                 if active:
                     on_active("")

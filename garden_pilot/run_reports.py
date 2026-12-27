@@ -22,6 +22,7 @@ from .paths import LOG_DIR
 from .report_store import (
     HISTORY_PATH, REPORT_DAYS, REPORT_ROOT, ReportStore, _OUTCOME_LABELS, _parse_time,
 )
+from .run_timing import StepTiming
 from .runtime_log import append_runtime_log
 from .window import find_game_window
 
@@ -541,6 +542,7 @@ class RunReportRecorder:
         self.log_path = self.folder / "run.log"
         self.report_path = self.folder / "report.html"
         self.json_path = self.folder / "report.json"
+        self.timing = StepTiming()
         self.kind = str(kind or "run")
 
         self._lock = threading.RLock()
@@ -681,6 +683,7 @@ class RunReportRecorder:
             if self._finished:
                 return self.report_path if self.report_path.is_file() else None
             self._finished = True
+            self.timing.enter()
             self.outcome = outcome if outcome in _OUTCOME_LABELS else "stopped"
             self.error = str(error or "")
             latest = None if self._latest_frame is None else self._latest_frame.copy()
@@ -701,8 +704,15 @@ class RunReportRecorder:
             self._save_frame(latest, time.time(), changed=True)
         self._close_capture()
         try:
+            self.timing.enter("report_write")
             self._write_report()
             self._append_history()
+            self.timing.enter()
+            if self.json_path.is_file():
+                try:
+                    self.timing.save(self.folder)
+                except OSError as exc:
+                    append_runtime_log(f"耗时记录保存失败：{type(exc).__name__}")
         except (OSError, TypeError, ValueError) as exc:
             append_runtime_log(f"报告 {self.report_id} 保存失败：{type(exc).__name__}")
         finally:
@@ -755,6 +765,8 @@ class RunReportRecorder:
         with self._lock:
             self._latest_frame = image
             self._latest_frame_at = time.time()
+        if self.kind == "test" and self.location and self.location.remote and self.evidence:
+            self.evidence.ring.push(image, time.time())
 
     def add_issue(self, kind: str, message: str) -> None:
         text = str(message).strip()

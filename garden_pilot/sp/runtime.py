@@ -13,6 +13,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, Signal, Slot
 
 from .. import vendor_engine
+from ..engine_scope import engine_entry
 from ..games import get_game
 from ..orchestration.steps import LauncherStepExecutor
 from ..paths import LOG_DIR
@@ -20,8 +21,13 @@ from ..window import ensure_game_window_size, find_game_window
 from . import engine_config
 from .settings import (
     COFFEE_AUTO_CLAIMS,
+    TRAINING_FALLBACK_TARGET,
     TRAINING_OFF,
     TRAINING_AUTO_RATE,
+    WEEKLY_REVIEW_COST,
+    WEEKLY_REVIEW_DUNGEONS,
+    WEEKLY_REVIEW_MAX_COUNT,
+    WEEKLY_REVIEW_STAGE,
     SpSettings,
     load_settings,
     training_dungeon_valid,
@@ -40,52 +46,130 @@ _DAILY_FAILURE_HINTS = (
 
 
 def training_ready(settings: SpSettings) -> bool:
-    """Whether 历练 can run: a dungeon is chosen (stamina use is always authorized)."""
-    return training_dungeon_valid(settings)
+    """Whether 历练 can run: 勾了培养目标，或选了分类与副本。"""
+    return bool(settings.training_by_goal or training_dungeon_valid(settings))
 
 
-def daily_unified_config(settings: SpSettings, mode: str = "daily", *, test_mode: bool = False) -> dict:
-    """Build the upstream DailyUnifiedTask config for *mode*."""
-    if mode == "daily":
-        # 每日主任务只跑体力刷本（历练）；城市地产/邮件/漫游/侦探行令是每日任务后的附加任务，各自独立运行。
-        estate = mail = roam = detective = False
-        training_selected = True
-    else:
-        which = mode.split(":", 1)[-1]
-        estate = which == "estate"
-        mail = which == "mail"
-        roam = which == "roam"
-        detective = which == "detective"
-        training_selected = which == "training"
-    training_ok = training_selected and training_ready(settings)
-    config: dict = {
-        "城市地产": estate,
-        "邮件": mail,
-        "城中漫游/足迹": roam,
-        "侦探行令": detective,
-        "历练目标": settings.training_target if training_ok else "不刷",
-        # 按培养目标选副本：优先读游戏内培养目标列表，无可用目标时回退到上面的分类与副本。
-        "按培养目标选副本": bool(settings.training_by_goal),
-        "仅显示当前危情等级所需材料": bool(settings.training_goal_only),
-        # 消耗精力领奖固定开启；倍率/场数由引擎按每场实时余额自动计算。
-        "允许消耗精力领奖": True,
-        "领取倍率": TRAINING_AUTO_RATE,
-        "连续挑战上限（场）": 8,
-        "本轮精力预算（0仅单场）": 480,
-        "预留精力（0不预留）": 0,
-        "左键长按普攻": bool(settings.combat_hold_attack),
-        "右键格挡（时缓中央化解提示）": bool(settings.combat_parry),
-        "Shift 闪避（时缓中央闪避提示）": bool(settings.combat_dodge),
+# 内置引擎（上游 v0.0.39+）的历练「全部消耗」计划：按进入任务时实读精力逐场核验扣费，
+# 余额 ≥60 双倍、30–59 单倍、不足 30 停止（逐场按实读余额重新核对），即原「自动（按实时精力）」。
+TRAINING_MODE_ALL = "全部消耗"
+DAILY_FREE_REWARD_KEYS = {"reputation": "声望奖励", "achievement": "成就奖励"}
+DAILY_EXTRA_MODULE_KEYS = {"estate": "城市地产", "mail": "邮件", "roam": "城中漫游/足迹", "detective": "侦探行令"}
+# 只勾培养目标、没选回退分类与副本时，引擎需要非空清单：放一个合法占位本并开「培养目标无回退」。
+TRAINING_GOAL_NO_FALLBACK_KEY = "培养目标无回退"
+TRAINING_FALLBACK_GROUP = "日常筹备"
+# 引擎历练入场页精力下限（与 training_run.MIN_ENTRY 一致）：低于它不进入战斗，用于旅馆达标后的补跑。
+TRAINING_MIN_ENTRY_KEY = "最低入场精力（0不用）"
+
+
+def _training_all_plan(dungeon: str) -> str:
+    import json
+
+    return json.dumps([{"target": dungeon}], ensure_ascii=False, separators=(",", ":"))
+
+
+def _daily_base_config(settings: SpSettings) -> dict:
+    """一键日常：默认全部模块关闭，只开启本次模式对应的模块。"""
+    return {
+        "城市地产": False,
+        "地产协助": False,
+        "邮件": False,
+        "声望奖励": False,
+        "成就奖励": False,
+        "城中漫游/足迹": False,
+        "侦探行令": False,
+        "每日送礼": False,
+        "咖啡工坊": False,
+        "速清空闲行程": False,
+        "红藤秘弈": False,
+        "自动刷狼人": False,
+        "希尔伯特旅馆": False,
+        "自动悬赏": False,
+        "自动重案回顾": False,
         "保存执行报告": False,
         "总超时（秒）": int(settings.daily_timeout),
         "Exit After Task": False,
+        "自动历练": False,
+        "允许消耗精力领奖": False,
+        "体力药上限（每次运行，0不用）": 0,
+        "预留精力（0不预留）": 0,
+        "跨任务共享预算": False,
+        "共享精力上限": 0,
+        "共享精力预留": 0,
+        "共享空闲行程上限": 0,
+        "共享空闲行程预留": 0,
+        "重案回顾精力消耗": "未选择",
+        "重案回顾阶段": "最高已解锁",
+        "重案回顾自动一键装配": False,
+        "_执行顺序": [],
+        # 历练相关选项即使本次不跑历练也显式给出（与设置保持一致）。
+        "按培养目标选副本": bool(settings.training_by_goal),
+        "仅显示当前危情等级所需材料": bool(settings.training_goal_only),
+        "左键长按普攻": bool(settings.combat_hold_attack),
+        "右键格挡（时缓中央化解提示）": bool(settings.combat_parry),
+        "Shift 闪避（时缓中央闪避提示）": bool(settings.combat_dodge),
     }
+
+
+def daily_unified_config(
+    settings: SpSettings,
+    mode: str = "daily",
+    *,
+    test_mode: bool = False,
+    min_entry_energy: int = 0,
+) -> dict:
+    """Build the upstream DailyUnifiedTask config for *mode*."""
+    config = _daily_base_config(settings)
+    if mode == "daily":
+        # 每日主任务只跑体力刷本（历练；重案回顾是独立任务）；城市地产/邮件/声望奖励/成就奖励/漫游/侦探行令是
+        # 每日任务后的附加任务，各自独立运行。
+        wants_training = True
+    else:
+        which = mode.split(":", 1)[-1]
+        if which in DAILY_EXTRA_MODULE_KEYS:
+            config[DAILY_EXTRA_MODULE_KEYS[which]] = True
+        elif which in DAILY_FREE_REWARD_KEYS:
+            config[DAILY_FREE_REWARD_KEYS[which]] = True
+        wants_training = which == "training"
+    training_ok = wants_training and training_ready(settings)
     if training_ok:
-        target = settings.training_target
-        config[target] = settings.training_dungeons[target]
+        goal = bool(settings.training_by_goal)
+        has_fallback = training_dungeon_valid(settings)
+        if has_fallback:
+            target = settings.training_target
+            dungeon = settings.training_dungeons[target]
+        else:
+            # 只勾了「培养目标」：用合法占位本进入「按培养目标选副本」分支；列表无可用目标时不回退。
+            target = TRAINING_FALLBACK_GROUP
+            dungeon = TRAINING_FALLBACK_TARGET
+        config.update(
+            {
+                "自动历练": True,
+                "历练目标": target,
+                target: dungeon,
+                # 全部消耗 = 按实时精力自动选择倍率并逐场核验；不使用体力药、不设预留。
+                "历练精力消耗": TRAINING_MODE_ALL,
+                "_历练全部消耗清单": _training_all_plan(dungeon),
+                "_历练次数消耗清单": "[]",
+                "允许消耗精力领奖": True,
+                "预留精力（0不预留）": 0,
+                "体力药上限（每次运行，0不用）": 0,
+                # 按培养目标选副本：优先读游戏内培养目标列表（含重案回顾行优先），无可用目标时回退到分类与副本。
+                "按培养目标选副本": goal,
+                "仅显示当前危情等级所需材料": bool(settings.training_goal_only),
+                TRAINING_GOAL_NO_FALLBACK_KEY: not has_fallback,
+                "左键长按普攻": bool(settings.combat_hold_attack),
+                "右键格挡（时缓中央化解提示）": bool(settings.combat_parry),
+                "Shift 闪避（时缓中央闪避提示）": bool(settings.combat_dodge),
+            }
+        )
         if test_mode:
             # 测试页：只核对到入场页前，由引擎在提交进入战斗之前停止。
             config["测试模式（不消耗精力）"] = True
+        minimum = max(0, int(min_entry_energy or 0))
+        if minimum:
+            # 旅馆周常达标后的补跑：入场页精力低于下限（默认 60）就不进入战斗，直接回大世界。
+            config[TRAINING_MIN_ENTRY_KEY] = minimum
     return config
 
 
@@ -101,10 +185,79 @@ def coffee_config(settings: SpSettings, *, test_mode: bool = False) -> dict:
             "Exit After Task": False,
         }
     return {
-        # 自动领取：每次消耗 20 空闲行程，直到剩余不足 20。
+        # 自动领取：每笔按当前关实际标价（4/6/15/20）消耗空闲行程并核验到账，
+        # 直到剩余行程不足该关单笔消耗。
         "领取次数": COFFEE_AUTO_CLAIMS,
+        "通关后进入下一关": False,
+        "当前关为末关": False,
+        "末关额外次数": 0,
         "总超时（秒）": int(settings.coffee_timeout),
         "Exit After Task": False,
+    }
+
+
+HOTEL_POLICY_BY_MODE = {"off": "关闭", "weekly": "周常", "daily": "周常+日常"}
+# 与引擎 hotel.FALLBACK_SAVED / FALLBACK_HOME 一致：只有核验已退回大世界后才会写入。
+HOTEL_FALLBACK_STATES = ("已保留进度并退回大世界", "已退回大世界")
+
+
+def hotel_config(settings: SpSettings) -> dict:
+    """希尔伯特旅馆：三档模式（off 关闭 / weekly 周常 / daily 周常+日常）。
+
+    - 关闭：保持手动/循环刷取行为，可设刷取次数、宝箱自动领奖（按实时精力自动选倍率）、四层速刷；
+    - 周常 / 周常+日常：每天一轮完整旅馆，自动领取 5/12、12/12 住宿激励（按实时精力）与每周报酬，
+      关闭四层速刷，结束后退回大世界；达标（功绩 3000 且领完每周报酬）与重案回顾日由引擎按策略处理。
+    """
+    from . import hotel_state
+
+    mode = hotel_state.normalize_mode(getattr(settings, "hotel_mode", "off"))
+    guide = mode in ("weekly", "daily")
+    reached = bool(guide and hotel_state.load_hotel_week_state().get("reached_on"))
+    return {
+        "旅馆层级": settings.hotel_level,
+        "旅馆难度": settings.hotel_difficulty,
+        "X（降低档数）": int(settings.hotel_difficulty_offset),
+        "旅馆选牌策略": settings.hotel_policy_mode,
+        "旅馆自动选人": bool(settings.hotel_auto_roster),
+        "旅馆目标阵容": str(settings.hotel_lineup or ""),
+        "选人后自动登记": bool(settings.hotel_auto_register),
+        "刷取次数": 1 if guide else int(settings.hotel_run_count),
+        "自动点会员特权": bool(settings.hotel_perks),
+        "领取旅馆免费奖励": True if guide else bool(settings.hotel_free),
+        "自动领取宝箱奖励": True if guide else bool(settings.hotel_claim_reward),
+        "四层速刷": False if guide else bool(settings.hotel_four_floor),
+        "总超时（秒）": int(settings.hotel_timeout),
+        "Exit After Task": False,
+        "接管策略": HOTEL_POLICY_BY_MODE[mode],
+        "每周报酬目标": hotel_state.WEEKLY_MAX_PROGRESS,
+        "本周已达标": reached,
+        "完成后返回大世界": guide,
+    }
+
+
+def weekly_review_config(settings: SpSettings) -> dict:
+    """重案回顾（每周）：每周最多 3 次、一次只打一种本；阶段固定「最高已解锁」。
+
+    「按培养目标选副本」为 True 时引擎先读培养目标列表：有重案回顾行就改打该行的副本，
+    没有才用 ``weekly_review_dungeon``。``周本次数`` 写 3/0 表示把本周次数一次打完。
+    """
+    dungeon = settings.weekly_review_dungeon
+    if dungeon not in WEEKLY_REVIEW_DUNGEONS:
+        dungeon = WEEKLY_REVIEW_DUNGEONS[0]
+    return {
+        "重案回顾精力消耗": "次数消耗",
+        "永恒与瞬息次数": WEEKLY_REVIEW_MAX_COUNT if dungeon == "永恒与瞬息" else 0,
+        "告别与焚毁次数": WEEKLY_REVIEW_MAX_COUNT if dungeon == "告别与焚毁" else 0,
+        "重案回顾阶段": WEEKLY_REVIEW_STAGE,
+        "重案回顾自动一键装配": False,
+        "保存执行报告": False,
+        "总超时（秒）": int(settings.weekly_review_timeout),
+        "Exit After Task": False,
+        "按培养目标选副本": bool(settings.training_by_goal),
+        "仅显示当前危情等级所需材料": bool(settings.training_goal_only),
+        "左键长按普攻": bool(settings.combat_hold_attack),
+        "右键格挡（时缓中央化解提示）": bool(settings.combat_parry),
+        "Shift 闪避（时缓中央闪避提示）": bool(settings.combat_dodge),
     }
 
 
@@ -139,14 +292,19 @@ def _bind_game_window(on_log: Callable[[str], None]) -> None:
 def _daily_outcome(result: dict) -> dict:
     info = result.get("info") or {}
     summary = str(info.get("任务结果") or "")
-    unverified = bool(info.get("待核验") or info.get("执行状态") not in (None, "", "completed"))
-    if not unverified and "· 完成 ·" in summary:
+    headline = str(info.get("结论") or "")
+    pending = bool(info.get("上轮操作待核验"))
+    unverified = pending or any(hint in summary for hint in _DAILY_FAILURE_HINTS)
+    completed = "· 完成 ·" in summary
+    result["info"]["已安全返回"] = bool(completed and "返回主界面 是" in summary and not pending)
+    result["info"]["待核验"] = bool(unverified)
+    if completed and not unverified:
         return result
     if "无启用项目" in summary:
         result["ok"] = False
         result["error"] = "未启用任何每日任务模块"
         return result
-    if unverified or any(hint in summary for hint in _DAILY_FAILURE_HINTS):
+    if unverified:
         details = []
         for key, value in info.items():
             key_text = str(key)
@@ -156,12 +314,101 @@ def _daily_outcome(result: dict) -> dict:
             if value_text.startswith("已完成") or value_text.startswith("已跳过"):
                 continue
             details.append(f"{key_text[len('结果 · '):]}：{value_text}")
+        tail = headline or summary or "引擎未核验本项任务"
         result["ok"] = False
-        result["error"] = "；".join([*details, summary or "引擎未核验本项任务"])
+        result["error"] = "；".join([*details, tail])
         return result
-    if "完成" not in summary:
+    if not completed:
         result["ok"] = False
-        result["error"] = summary or "一键日常未完成"
+        result["error"] = headline or summary or "一键日常未完成"
+    return result
+
+
+def _weekly_review_outcome(result: dict) -> dict:
+    """重案回顾（每周）：成功结束时用「重案回顾进度」作为步骤证据，并保留本周是否已完成。"""
+    result = _daily_outcome(result)
+    info = result.get("info") or {}
+    if not result.get("ok"):
+        info["重案回顾本周完成"] = "否"
+        return result
+    done = str(info.get("重案回顾本周完成") or "") == "是"
+    progress = str(info.get("重案回顾进度") or "").strip()
+    info["重案回顾本周完成"] = "是" if done else "否"
+    if progress:
+        info["任务结果"] = progress
+    result["info"] = info
+    return result
+
+
+def _close_sp_game(on_log: Callable[[str], None]) -> bool:
+    """关闭白银之城客户端/游戏会话（仅 SP，不影响其他游戏）。"""
+    try:
+        from ..session import close_game_session
+
+        return bool(close_game_session("sp", on_log))
+    except Exception as exc:  # noqa: BLE001
+        on_log(f"白银之城：关闭游戏失败：{exc}")
+        return False
+
+
+def _hotel_outcome(result: dict, settings: SpSettings, on_log: Callable[[str], None]) -> dict:
+    """旅馆：判定结果、维护本周状态（功绩进度/达标日/重案回顾日）并安排当日补跑历练。
+
+    - 核验完成（已核验/已结束）→ ok；中途 5/12 精力不足放弃退出本局也归类为已结束（ok）；
+    - 保留进度并退回大世界（软兜底）→ ok=False 但已安全返回=True，后续任务可继续；
+    - 保留进度和退回大世界都失败 → 已安全返回=False，并关闭白银之城客户端（不干扰其他游戏）；
+    - 周常模式达标当天（进度 ≥3000 且领完每周报酬）或软兜底后，若配置了历练则由调用方补跑今日历练。
+    """
+    from . import hotel_state
+
+    info = result.get("info")
+    if not isinstance(info, dict):
+        info = {}
+        result["info"] = info
+    if result.get("stopped"):
+        return result
+    headline = str(info.get("结果") or "")
+    verified = "｜已核验：" in headline or "｜已结束：" in headline
+    fallback = str(info.get("旅馆兜底") or "")
+    fallback_ok = fallback in HOTEL_FALLBACK_STATES
+    fallback_failed = bool(info.get("旅馆兜底失败"))
+    ok = bool(result.get("ok"))
+    if ok and not verified:
+        ok = False
+        result["error"] = headline or "旅馆未确认完成"
+    result["ok"] = ok
+    info["任务结果"] = headline
+    info["已安全返回"] = bool((ok and verified) or fallback_ok)
+    info["已退回大世界"] = "是" if fallback_ok else "否"
+    mode = hotel_state.normalize_mode(getattr(settings, "hotel_mode", "off"))
+    if fallback_failed:
+        closed = _close_sp_game(on_log)
+        info["已退出游戏"] = "是" if closed else "否"
+    progress = hotel_state.parse_progress_text(info.get("旅馆功绩进度"))
+    weekly_status = str(info.get("旅馆每周报酬") or "")
+    newly_reached = False
+    if mode in ("weekly", "daily") and (progress is not None or weekly_status):
+        try:
+            newly_reached = hotel_state.record_result(
+                progress=progress, weekly_status=weekly_status, settings=settings)
+        except Exception as exc:  # noqa: BLE001
+            on_log(f"白银之城：写入旅馆周状态失败：{exc}")
+    info["旅馆达标"] = "是" if newly_reached else "否"
+    follow = False
+    min_energy = 0
+    if mode in ("weekly", "daily") and training_ready(settings):
+        if newly_reached and mode == "weekly" and ok:
+            # 周常达标日：回大世界补跑今日普通历练；只剩 0~59 精力时由引擎入场下限 60 跳过。
+            follow, min_energy = True, 60
+        elif fallback_ok and not ok:
+            # 保留进度兜底回大世界：当天改跑选定的普通历练。
+            follow, min_energy = True, 0
+    if follow:
+        info["旅馆需补跑历练"] = "是"
+        info["补跑历练最低精力"] = min_energy
+        info["任务结果"] = headline + (
+            "｜已达标，补跑今日普通历练" if min_energy else "｜已退回大世界，改跑今日普通历练"
+        )
     return result
 
 
@@ -183,6 +430,7 @@ class _StopAdapter:
         return self.is_set()
 
 
+@engine_entry(rejected=vendor_engine.rejected_task)
 def run_sp_task(
     task_key: str,
     settings: SpSettings | None = None,
@@ -193,6 +441,7 @@ def run_sp_task(
     max_seconds: float = 0,
     idle_timeout: float = 900.0,
     test_mode: bool = False,
+    min_entry_energy: int = 0,
 ) -> dict:
     """Run one vendored 白银之城 task headlessly; returns a result dict."""
     if task_key not in engine_config.TASK_CLASSES:
@@ -203,11 +452,25 @@ def run_sp_task(
         stop_requested = lambda: False  # noqa: E731
     mode = engine_config.task_mode(task_key)
     _label = engine_config.TASK_CLASSES[task_key][2]
+    if test_mode and mode not in ("daily", "module:training", "coffee"):
+        raise ValueError("该任务没有免消耗测试入口")
 
     if mode in ("daily", "module:training") and not training_ready(settings):
         message = "历练未就绪，请选择历练目标与副本。"
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
+    if mode == "weekly_review":
+        from ..weekly import weekly_done
+
+        if weekly_done("sp_weekly_review"):
+            message = "本周重案回顾已完成，周一 05:00 换周后恢复。"
+            on_log(message)
+            return {
+                "ok": True,
+                "stopped": False,
+                "error": "",
+                "info": {"未执行": True, "重案回顾本周完成": "是", "任务结果": message},
+            }
 
     engine_config.prepare_paths()
     engine_config.ensure_engine_dirs()
@@ -233,15 +496,21 @@ def run_sp_task(
     config = engine_config.build_engine_config()
     task_class = engine_config.load_task_class(task_key)
     configs = {
-        "DailyUnifiedTask": daily_unified_config(settings, mode, test_mode=test_mode),
+        "DailyUnifiedTask": daily_unified_config(
+            settings, mode, test_mode=test_mode, min_entry_energy=min_entry_energy),
         "CoffeeTask": coffee_config(settings, test_mode=test_mode),
         "TrainingTask": {"Exit After Task": False},
+        "CombatTask": {"Exit After Task": False},
+        "HotelTask": hotel_config(settings),
+        "WeeklyReviewTask": weekly_review_config(settings),
     }
     previous_prepare = None
 
     def prepare(task, app) -> None:
         nonlocal previous_prepare
         engine_config.apply_task_config(app, configs)
+        target = engine_config.TASK_CLASSES[task_key][1]
+        vendor_engine.require_task_config(task, target, configs[target])
         try:
             # 复用上游命令行入口：首个任务开始前确认标题页并点击进入大世界/主菜单。
             from gpcore.task.TaskExecutor import TaskExecutor
@@ -280,12 +549,15 @@ def run_sp_task(
             except Exception as exc:  # noqa: BLE001
                 on_log(f"白银之城：还原标题页进入钩子失败：{exc}")
         clear_recently_launched()
+    if mode == "hotel":
+        # 旅馆自行判定完成/兜底/失败，维护本周状态，并在需要时关闭白银之城客户端。
+        return _hotel_outcome(result, settings, on_log)
     if result.get("stopped") or not result.get("ok"):
         return result
     info = result.get("info") or {}
     if test_mode and mode == "coffee":
         text = str(info.get("结果") or "")
-        if "到达结算页" in text or "未领取" in text:
+        if "到达结算页，未领取" in text:
             result["evidence"] = "测试模式：" + text
             return result
         result["ok"] = False
@@ -293,18 +565,28 @@ def run_sp_task(
         return result
     if test_mode and mode in ("daily", "module:training"):
         preview = str(info.get("历练测试") or "")
-        if preview:
+        if "停在入场前（未消耗精力）" in preview:
             result["evidence"] = preview
             result["ok"] = True
             result["error"] = ""
             return result
-        return _daily_outcome(result)
+        result.update(ok=False, error="未确认历练在入场前停止：" + (preview or "缺少预览回执"))
+        return result
     if mode == "coffee":
         balance = info.get("已核验剩余行程")
+        headline = str(info.get("结果") or "")
+        headline_verified = ("｜已核验：" in headline or "｜已结束：" in headline)
         if type(balance) is not int or not 0 <= balance < 20:
             result["ok"] = False
-            result["error"] = str(info.get("结果") or "未确认剩余行程不足 20")
+            result["error"] = headline or str(info.get("任务结果") or "未确认剩余行程不足单笔消耗")
+        elif headline and not headline_verified:
+            result["ok"] = False
+            result["error"] = headline
+        else:
+            result["info"]["已安全返回"] = True
         return result
+    if mode == "weekly_review":
+        return _weekly_review_outcome(result)
     return _daily_outcome(result)
 
 

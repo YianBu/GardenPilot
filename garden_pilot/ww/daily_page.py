@@ -150,6 +150,8 @@ class WwDailyPage(DailyFlowMixin, QWidget):
 
     run_requested = Signal()
     stop_requested = Signal()
+    progress_game = "wuthering"
+    daily_live_steps = ("launch", "login", "monthly")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -567,12 +569,29 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         return settings
 
     # ------------------------------------------------------------ 执行流程
+    _WORK_STEPS = ("farm", "reward", "mail", "pass")
+
+    def work_step_keys(self) -> list[str]:
+        return list(self._WORK_STEPS) + self._enabled_extra_keys()
+
+    def skip_steps_for_engine(self) -> list[str]:
+        """今日已完成、本次引擎运行应跳过的步骤。"""
+        done = self._daily_done()
+        return [key for key in self.work_step_keys() if key in done]
+
+    def all_work_done_note(self) -> str:
+        work = self.work_step_keys()
+        done = self._daily_done()
+        if work and all(key in done for key in work):
+            return "今日执行流程已全部完成，无需重跑；明日刷新后可再次运行。"
+        return ""
+
     def _reset_flow_to_config(self) -> None:
         self._flow_started = False
         self._flow_finished = False
         self._current_step = None
-        self._step_states = {}
         self._run_step_keys = list(_CORE_STEPS) + self._enabled_extra_keys()
+        self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
 
     def _render_flow(self) -> None:
@@ -640,11 +659,15 @@ class WwDailyPage(DailyFlowMixin, QWidget):
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
             self._run_step_keys = list(_CORE_STEPS) + self._enabled_extra_keys()
-            self._step_states = {}
+            self._step_states = self._restore_daily_states(self._run_step_keys)
             self._current_step = None
             self._flow_started = True
             self._flow_finished = False
-            self._advance_to("launch")
+            pending = self._pending_step_keys()
+            if pending:
+                self._advance_to(pending[0])
+            else:
+                self._render_flow()
             self._apply_tone("running")
             if not self._timer.isActive():
                 self._timer.start()

@@ -711,9 +711,10 @@ class CultivationTask(DomainTask):
             rows.append(row)
         return rows
 
-    def find_echo_row(self, kind):
+    def find_echo_row(self, kind, *, already_open=False):
         """Open the cultivation page and return the first echo row of this kind, scrolling down if needed."""
-        self.open_cultivation()
+        if not already_open:
+            self.open_cultivation()
         for attempt in range(self.ECHO_SCROLLS + 1):
             self.next_frame()
             rows = [r for r in self.parse_echo_rows(self.ocr(0.35, 0.12, 0.99, 0.95)) if r.kind == kind]
@@ -724,13 +725,35 @@ class CultivationTask(DomainTask):
                 self.sleep(1)
         return None
 
-    def enter_echo_row(self, kind):
-        row = self.find_echo_row(kind)
-        if row is None:
-            raise CultivationError(self.tr('Echo set row disappeared. Stopped. Check the cultivation target.'))
-        self.click(row.button, after_sleep=1)
-        if not self.wait_feature('team_start_challenge', time_out=20, raise_if_not_found=False):
-            raise CultivationError(self.tr('Team page did not open. Stopped. Check the selected challenge.'))
+    def enter_echo_row(self, kind, expected_name):
+        # TacetTask has just opened the cultivation page to read stamina.
+        row = self.find_echo_row(kind, already_open=True)
+        for attempt in range(2):
+            if row is None or row.name != expected_name:
+                raise CultivationError('培养目标副本已变化或无法确认，停止挑战')
+            self.click(row.button, after_sleep=1)
+            destination, solo = self.wait_until(
+                self.challenge_destination, time_out=5 if not attempt else 12
+            ) or (None, None)
+            if destination == 'team':
+                return
+            if destination == 'detail':
+                self.click(solo, after_sleep=1)
+                if self.wait_feature('team_start_challenge', time_out=20, raise_if_not_found=False):
+                    return
+                break
+            if destination or attempt:
+                break
+            # Only retry an ignored click on the same page. Never repeat a
+            # click at the old coordinates during a map/loading transition.
+            self.next_frame()
+            if not self.is_cultivation_page():
+                if self.wait_feature('team_start_challenge', time_out=15, raise_if_not_found=False):
+                    return
+                break
+            self.log_info(f'仍在培养目标页，重新定位 {expected_name} 的直接挑战按钮')
+            row = self.find_echo_row(kind, already_open=True)
+        raise CultivationError(self.tr('Team page did not open. Stopped. Check the selected challenge.'))
 
     def farm_nightmare_row(self):
         # Nightmare Nest support is intentionally absent from GardenPilot.
@@ -751,7 +774,7 @@ class CultivationTask(DomainTask):
         tacet = self.get_task_by_class(TacetTask)
         spent = tacet.farm_tacet(daily=daily, used_stamina=used_stamina, config=tacet.config,
                                  open_entry=self.open_cultivation,
-                                 enter_tacet=lambda: self.enter_echo_row('tacet'))
+                                 enter_tacet=lambda: self.enter_echo_row('tacet', row.name))
         self.info_incr('used stamina', spent)
         self.info_set(self.tr('Stop Reason'), self.tr('Waveplates used on echo set Tacet Suppression'))
         self.ensure_main(time_out=60)

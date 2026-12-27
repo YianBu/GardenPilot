@@ -136,6 +136,17 @@ class TemporaryReports(unittest.TestCase):
         done.assert_called_once()
         self.assertEqual(done.call_args.args[0]["report_path"], str(recorder.report_path))
 
+    def test_stopped_sequence_does_not_send_late_manual_notification(self):
+        win = Mock(_auto_sequence_active=True, _auto_summaries=[], _parallel_run=None)
+        done = Mock()
+        ReportsWindowMixin._finish_report(win, "success", on_done=done)
+        callbacks = win._finish_report_recorder.call_args.kwargs
+        win._auto_sequence_active = False
+        self.assertFalse(callbacks["is_current"]())
+        callbacks["on_done"]({"outcome": "success"})
+        done.assert_not_called()
+        win._notify_run_finished.assert_not_called()
+
     def test_old_report_cannot_advance_new_sequence(self):
         win = Mock(_auto_sequence_active=True, _auto_summaries=[], _parallel_run=None)
         done = Mock()

@@ -8,11 +8,13 @@ import platform
 import shutil
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .games import GAMES, get_game
 from .hotkeys import load_settings as load_hotkey_settings, parse_hotkey
+from .modules.base import DiagnosticModule
 from .notifications import (
     load_settings as load_serverchan_settings,
     validate_api_url as validate_serverchan_url,
@@ -70,12 +72,12 @@ def _capture_check(game_key: str) -> CheckResult:
     return CheckResult(f"{game.name}截图", "ok", f"{backend}，{width}×{height}")
 
 
-def collect_module_diagnostics() -> list[CheckResult]:
+def collect_module_diagnostics(modules: Iterable[DiagnosticModule] | None = None) -> list[CheckResult]:
     """Collect the diagnostics each game module declares via ``diagnostics()``."""
     from .modules import REGISTRY
 
     checks: list[CheckResult] = []
-    for module in REGISTRY.modules:
+    for module in REGISTRY.modules if modules is None else modules:
         try:
             module_checks = list(module.diagnostics() or [])
         except Exception as exc:  # noqa: BLE001 - diagnostics should continue

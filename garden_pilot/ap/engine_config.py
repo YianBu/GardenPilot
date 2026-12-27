@@ -10,6 +10,7 @@ import sys
 import threading
 from pathlib import Path
 
+from ..engine_scope import preparing_imports
 from ..paths import CONFIG_DIR, LOG_DIR
 from .assets import ASSETS_DIR, VENDOR_DIR, VENDOR_ENGINE_DIR
 
@@ -68,7 +69,7 @@ _PREPARED = False
 def prepare_paths() -> None:
     """Make ``gpcore`` and the vendored ``ap_engine`` importable."""
     global _PREPARED
-    with _PREPARE_LOCK:
+    with preparing_imports(), _PREPARE_LOCK:
         for path in (str(RUNTIME_DIR), str(VENDOR_DIR)):
             while path in sys.path:
                 sys.path.remove(path)
@@ -170,5 +171,5 @@ def apply_task_config(app, configs: dict[str, dict]) -> None:
         for key, value in values.items():
             try:
                 task.config[key] = value
-            except Exception:  # noqa: BLE001 - unknown keys are ignored
-                pass
+            except Exception as exc:
+                raise ValueError(f"无法写入任务设置「{key}」，已取消执行") from exc

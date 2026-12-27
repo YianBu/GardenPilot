@@ -68,6 +68,8 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             'Material Selection': 'Shell Credit',
             USE_ECHO_BOX_FOR_DAILY: False,
             ADDITIONAL_TASKS: [CHECK_WEEKLY_GARDEN],
+            # GardenPilot：当天已完成、本次运行直接跳过的步骤。
+            'GardenPilot Skip Steps': [],
         }
         self.config_description = {
             'Which Tacet Suppression to Farm': 'The Tacet Suppression number in the F2 list.',
@@ -111,6 +113,8 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
     def run(self):
         self.step_results = []
         self.run_week = week_key()
+        skip = self.config.get('GardenPilot Skip Steps') or []
+        self._skip_steps = {str(step) for step in skip if step}
         self.validate_additional_tasks()
 
         WWOneTimeTask.run(self)
@@ -133,6 +137,14 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
         started = datetime.now()
         weekly = key == "garden"
         if weekly and (self.run_week != week_key(started) or not weekly_due(key, started)):
+            return
+        if key in getattr(self, "_skip_steps", ()):
+            self.log_info(f"{name}今日已完成，跳过")
+            row = result(key, name, "already", "今日已完成，已跳过", game="wuthering",
+                         started=started, weekly=weekly)
+            self.step_results.append(row)
+            if weekly:
+                confirm_weekly(row)
             return
         try:
             evidence = fn()

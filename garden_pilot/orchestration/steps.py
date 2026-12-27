@@ -16,9 +16,27 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 
+from . import plan as orch_plan
+from .dispatch import WorkerRequest
 from .executor import Worker
 
 LAUNCHER_KIND = "launcher"
+
+
+def capture_request(target, keys, location, *, scheduled, original, pending):
+    """只在首次派发时读取页面。报告入口与实际操作列表分别保存。"""
+    exit_check = getattr(target, "exit_after_check", None)
+    exit_game = bool(exit_check is not None and exit_check.isChecked())
+    entry = getattr(target, "daily_entry_key", None)
+    entries = tuple(original) + ((entry,) if entry else ())
+    return WorkerRequest(
+        keys=tuple(keys), location=location, scheduled=scheduled,
+        use_ocr=bool(target.ocr_check.isChecked()) if target is not None else True,
+        foreground=bool(target.foreground_check.isChecked()) if target is not None else False,
+        exit_game=exit_game and not (scheduled and orch_plan.continues_same_game(keys, pending)),
+        following_client=scheduled and orch_plan.has_following_client(keys, pending),
+        report_entries=entries,
+    )
 
 
 class StepExecutor(QObject):
@@ -47,7 +65,10 @@ class StepExecutor(QObject):
         self.thread: QThread | None = None
         self.worker = None
         self.location = None
+        self.request = None
+        self.timing = None
         self.ok: bool | None = None
+        self.result_handled = False
         self.cancelled = False
         self._stop_requested = False
 
@@ -110,6 +131,26 @@ class StepExecutor(QObject):
 
     def set_status_text(self, text: str) -> None:
         return None
+
+    @Slot()
+    def _on_thread_finished(self) -> None:
+        # QThread.finished 发出时，线程仍可能在处理 worker.deleteLater。
+        # 等线程真正退出后再释放 Python 引用，避免与 Qt 同时析构工作对象。
+        thread = self.thread
+        if thread is None:
+            return
+        if not thread.wait(0):
+            QTimer.singleShot(10, self._on_thread_finished)
+            return
+        # 异常退出且没有业务结果时，不能让计划一直等 finished 或误报成功。
+        if self.ok is None:
+            self.ok = False
+            self.launch_error = "工作线程已退出，未收到执行结果"
+            self.finished.emit()
+        thread.deleteLater()
+        self.thread = None
+        self.worker = None
+        self.closed.emit(self)
 
     def shutdown(self, timeout_ms: int = 15000) -> bool:
         self.stop()
@@ -179,7 +220,6 @@ class WorkerStepExecutor(StepExecutor):
         worker.finished.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._on_thread_finished)
-        thread.finished.connect(thread.deleteLater)
         thread.start()
 
     @Slot(str)
@@ -202,9 +242,8 @@ class WorkerStepExecutor(StepExecutor):
     def _relay_finished(self) -> None:
         from ..results import resolve_completion
 
-        if getattr(self, "_finished_once", False):
+        if self.ok is not None:
             return
-        self._finished_once = True
         final = resolve_completion(
             "stopped" if self.stop_requested else "success", self.results,
             required=self.task_keys, failures=getattr(self.worker, "failures", ()),
@@ -213,11 +252,6 @@ class WorkerStepExecutor(StepExecutor):
         self.completion = final
         self._stop_requested = final.outcome == "stopped"
         self.finished.emit()
-
-    def _on_thread_finished(self) -> None:
-        self.thread = None
-        self.worker = None
-        self.closed.emit(self)
 
     def stop(self) -> None:
         self._stop_requested = True
@@ -267,20 +301,6 @@ class LauncherStepExecutor(StepExecutor):
         if self.ok is not None:
             return
         self.ok = bool(ok)
+        self.launch_error = getattr(self.worker, "error", "")
         self.cancelled = self.stop_requested or bool(getattr(self.worker, "cancelled", False))
         self.finished.emit()
-
-    @Slot()
-    def _on_thread_finished(self) -> None:
-        # QThread.finished 发出时，线程仍可能在处理 worker.deleteLater。
-        # 等线程真正退出后再释放 Python 引用，避免与 Qt 同时析构工作对象。
-        thread = self.thread
-        if thread is None:
-            return
-        if not thread.wait(0):
-            QTimer.singleShot(10, self._on_thread_finished)
-            return
-        thread.deleteLater()
-        self.thread = None
-        self.worker = None
-        self.closed.emit(self)

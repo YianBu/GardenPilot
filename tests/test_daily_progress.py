@@ -1,0 +1,280 @@
+"""Offline checks for daily flow progress kept until the next reset."""
+
+import os
+from datetime import datetime
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from garden_pilot import daily_progress
+from garden_pilot.selftest_kit import isolated_daily_progress
+
+
+class DailyProgressStoreTests(TestCase):
+    def setUp(self):
+        ctx = isolated_daily_progress()
+        self.path = ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+
+    def test_done_steps_stay_until_next_reset(self):
+        moment = datetime(2026, 12, 27, 20, 10)
+        daily_progress.mark_done(
+            "nte", ["domain", "coffee"], reset_hour_value=5, now=moment
+        )
+        self.assertEqual(
+            daily_progress.done_steps("nte", reset_hour_value=5, now=moment),
+            {"domain": "20:10", "coffee": "20:10"},
+        )
+        # 次日 04:59 仍属于同一个逻辑日。
+        self.assertEqual(
+            set(daily_progress.done_steps(
+                "nte", reset_hour_value=5, now=datetime(2026, 12, 28, 4, 59)
+            )),
+            {"domain", "coffee"},
+        )
+        # 到 05:00 刷新点后自动过期。
+        self.assertEqual(
+            daily_progress.done_steps(
+                "nte", reset_hour_value=5, now=datetime(2026, 12, 28, 5, 0)
+            ),
+            {},
+        )
+        daily_progress.mark_done(
+            "nte", ["claim"], reset_hour_value=5, now=datetime(2026, 12, 28, 6, 0)
+        )
+        self.assertEqual(
+            daily_progress.done_steps(
+                "nte", reset_hour_value=5, now=datetime(2026, 12, 28, 7, 0)
+            ),
+            {"claim": "06:00"},
+        )
+        self.assertEqual(
+            daily_progress.done_steps(
+                "ap", reset_hour_value=5, now=datetime(2026, 12, 28, 7, 0)
+            ),
+            {},
+        )
+
+    def test_marks_survive_reload_and_can_be_unmarked(self):
+        now = datetime(2026, 12, 27, 10, 0)
+        daily_progress.mark_done("ww", ["farm", "mail"], reset_hour_value=5, now=now)
+        self.assertTrue(daily_progress.store_path().is_file())
+        self.assertEqual(
+            set(daily_progress.done_steps("ww", reset_hour_value=5, now=now)),
+            {"farm", "mail"},
+        )
+        daily_progress.unmark_done(
+            "ww", ["farm"], reset_hour_value=5, now=datetime(2026, 12, 27, 10, 5)
+        )
+        self.assertEqual(
+            daily_progress.done_steps("ww", reset_hour_value=5, now=now),
+            {"mail": "10:00"},
+        )
+        daily_progress.clear("ww")
+        self.assertEqual(
+            daily_progress.done_steps("ww", reset_hour_value=5, now=now), {}
+        )
+
+
+class DailyProgressFlowTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        ctx = isolated_daily_progress()
+        self.path = ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+        self.reset_hour = daily_progress.reset_hour()
+
+    def _done(self, game):
+        return daily_progress.done_steps(
+            game, reset_hour_value=self.reset_hour, now=datetime.now()
+        )
+
+    def test_ww_flow_restores_done_steps_and_skips_them_on_rerun(self):
+        from garden_pilot.ww.daily_page import WwDailyPage
+
+        now = datetime.now()
+        daily_progress.mark_done(
+            "wuthering", ["launch", "login", "farm"],
+            reset_hour_value=self.reset_hour, now=now,
+        )
+        page = WwDailyPage()
+        self.addCleanup(page.deleteLater)
+        page._reset_flow_to_config()
+        self.assertEqual(page._step_states.get("launch"), "done")
+        self.assertEqual(page._step_states.get("login"), "done")
+        self.assertEqual(page._step_states.get("farm"), "done")
+        self.assertEqual(page._step_states.get("monthly", "pending"), "pending")
+        self.assertEqual(page._step_widgets["farm"]._state, "done")
+        self.assertEqual(page.skip_steps_for_engine(), ["farm"])
+        self.assertIn("已完成 3 /", page.step_caption.text())
+
+        # 重跑：已完成的步骤保持完成，从第一个未完成步骤继续。
+        page.set_running(True)
+        page.set_running(False)
+        self.assertEqual(page._step_states.get("launch"), "done")
+        self.assertEqual(page._step_states.get("login"), "done")
+        self.assertEqual(page._step_states.get("farm"), "done")
+        self.assertEqual(page._step_states.get("monthly"), "running")
+        self.assertNotIn("monthly", self._done("wuthering"))
+
+        # 日志推进到后续步骤；已完成的步骤再次经过也不会回到运行中。
+        page.set_running(True)
+        page.log_view.appendPlainText("10:00:05 步骤：等待进入大世界")
+        self.assertEqual(page._step_states.get("launch"), "done")
+        page.log_view.appendPlainText("10:00:10 步骤：领取邮件")
+        self.assertEqual(page._step_states.get("mail"), "running")
+        self.assertEqual(page._step_states.get("farm"), "done")
+        self.assertIn("monthly", self._done("wuthering"))
+        page.log_view.appendPlainText("10:01:00 每日任务已完成")
+        self.assertEqual(page._step_states.get("mail"), "done")
+        self.assertIn("mail", self._done("wuthering"))
+        page.set_running(False)
+
+        # 本次逐项结果失败时撤销今日完成标记，下次重跑仍会执行。
+        page.apply_results([{"key": "farm", "outcome": "uncertain"}])
+        self.assertEqual(page._step_states.get("farm"), "failed")
+        self.assertNotIn("farm", self._done("wuthering"))
+
+    def test_ww_all_work_done_note(self):
+        from garden_pilot.ww.daily_page import WwDailyPage
+
+        page = WwDailyPage()
+        self.addCleanup(page.deleteLater)
+        work = page.work_step_keys()
+        self.assertTrue(work)
+        daily_progress.mark_done(
+            "wuthering", work, reset_hour_value=self.reset_hour, now=datetime.now()
+        )
+        self.assertTrue(page.all_work_done_note())
+        self.assertEqual(page.skip_steps_for_engine(), work)
+
+    def test_nte_routine_skips_done_steps(self):
+        from garden_pilot.nte.settings import NteSettings
+        from garden_pilot.nte.tasks.routine import NteRoutineTask
+
+        daily_progress.mark_done(
+            "nte", ["coffee"], reset_hour_value=self.reset_hour, now=datetime.now()
+        )
+        task = object.__new__(NteRoutineTask)
+        task.settings = NteSettings(routine_steps=["domain", "coffee", "claim"])
+        enabled, pending, skipped = task._split_enabled()
+        self.assertEqual(enabled, ["domain", "coffee", "claim"])
+        self.assertEqual(pending, ["domain", "claim"])
+        self.assertEqual(skipped, ["coffee"])
+
+        # 全部已完成时直接结束，不进入登录/主流程。
+        daily_progress.mark_done(
+            "nte", ["domain", "claim"],
+            reset_hour_value=self.reset_hour, now=datetime.now(),
+        )
+        logs = []
+        task.log_info = logs.append
+        task.step_results = []
+        task.run()
+        self.assertEqual(task.step_results, [])
+        self.assertTrue(any("今日日常步骤均已完成" in line for line in logs))
+
+    def test_nte_page_filters_done_extras_and_routine(self):
+        from garden_pilot.nte.settings import NteSettings
+        from garden_pilot.nte.ui import daily as nte_daily_ui
+
+        with patch.object(
+            nte_daily_ui, "load_nte_settings",
+            lambda: NteSettings(
+                routine_steps=["domain", "coffee", "claim"],
+                extra_tasks=["nte_gift", "nte_cinema"],
+            ),
+        ), patch.object(nte_daily_ui, "save_nte_settings", lambda settings: None):
+            page = nte_daily_ui.NteDailyPage()
+        self.addCleanup(page.deleteLater)
+        daily_progress.mark_done(
+            "nte", ["coffee", "gift"],
+            reset_hour_value=self.reset_hour, now=datetime.now(),
+        )
+        page._reset_flow_to_config()
+        self.assertEqual(page._step_states.get("coffee"), "done")
+        self.assertEqual(page._step_states.get("gift"), "done")
+        keys = ["nte_routine", "nte_gift", "nte_cinema"]
+        self.assertEqual(page.remaining_daily_keys(keys), ["nte_routine", "nte_cinema"])
+        daily_progress.mark_done(
+            "nte", ["domain", "claim"],
+            reset_hour_value=self.reset_hour, now=datetime.now(),
+        )
+        self.assertEqual(page.remaining_daily_keys(keys), ["nte_cinema"])
+
+    def test_ap_sp_dna_filter_done_keys(self):
+        from garden_pilot.ap.ui.daily import ApDailyRunPage
+        from garden_pilot.dna.ui.run import DnaDailyRunPage
+        from garden_pilot.sp.ui.daily import SpDailyRunPage
+
+        ap = SimpleNamespace(
+            _daily_done=lambda: {"ap_commission_daily": "06:00"},
+            result_keys=ApDailyRunPage.result_keys,
+        )
+        self.assertEqual(
+            ApDailyRunPage.remaining_daily_keys(ap, ["ap_daily", "ap_home_daily"]),
+            ["ap_home_daily"],
+        )
+        sp = SimpleNamespace(
+            _daily_done=lambda: {"sp_training": "06:00"},
+            result_keys=SpDailyRunPage.result_keys,
+        )
+        self.assertEqual(
+            SpDailyRunPage.remaining_daily_keys(
+                sp, ["sp_daily", "sp_estate", "sp_mail"]
+            ),
+            ["sp_estate", "sp_mail"],
+        )
+        dna = SimpleNamespace(
+            _daily_done=lambda: {"battle": "", "claim": "", "bard": "", "guild": ""},
+            _plan_steps=lambda: ["launch", "login", "battle", "claim", "bard", "guild"],
+            _WORK_STEPS=DnaDailyRunPage._WORK_STEPS,
+        )
+        self.assertEqual(DnaDailyRunPage.remaining_daily_keys(dna, ["dna_daily"]), [])
+        dna._daily_done = lambda: {"battle": ""}
+        self.assertEqual(
+            DnaDailyRunPage.remaining_daily_keys(dna, ["dna_daily"]), ["dna_daily"]
+        )
+
+    def test_manual_start_skips_when_all_steps_done(self):
+        from garden_pilot.window_start import StartWindowMixin
+
+        logs = []
+
+        class StubWindow(StartWindowMixin):
+            _parallel_run = None
+            _step = None
+            _auto_sequence_active = False
+            _background_run_active = False
+
+            def _any_run_active(self):
+                return False
+
+            def append_log(self, message, board=None):
+                logs.append(message)
+
+        class Target:
+            status = ""
+
+            def selected_keys(self):
+                return ["sp_daily", "sp_estate"]
+
+            def remaining_daily_keys(self, keys):
+                return []
+
+            def set_status(self, text):
+                self.status = text
+
+        target = Target()
+        with patch("garden_pilot.window_start.QMessageBox.information") as info:
+            StubWindow().start(target)
+        self.assertEqual(target.status, "已完成")
+        self.assertTrue(any("今日执行流程已全部完成" in line for line in logs))
+        self.assertTrue(info.called)

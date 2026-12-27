@@ -133,6 +133,10 @@ def _isolated_config(tmp: Path):
             if hasattr(module, attr):
                 patches.append((module, attr, getattr(module, attr)))
                 setattr(module, attr, replacement)
+    from . import daily_progress
+
+    patches.append((daily_progress, "STORE_PATH", daily_progress.STORE_PATH))
+    daily_progress.STORE_PATH = tmp / "daily_progress.json"
     try:
         yield
     finally:
@@ -766,6 +770,12 @@ def _page_traces() -> dict:
         page_class = getattr(module, class_name)
         traces = {}
         for trace_name, actions in _PAGE_TRACES[game].items():
+            from . import daily_progress
+
+            try:
+                daily_progress.store_path().unlink()
+            except OSError:
+                pass
             page = page_class()
             try:
                 traces[trace_name] = _record_trace(page, actions)

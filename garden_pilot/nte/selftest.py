@@ -1516,7 +1516,10 @@ def run() -> None:
     from ..tasks import base as tasks_base
 
     real_log_dir = tasks_base.LOG_DIR
-    with tempfile.TemporaryDirectory(prefix="gp_nte_logs_") as temp_log_dir:
+    from ..selftest_kit import isolated_daily_progress
+
+    with tempfile.TemporaryDirectory(prefix="gp_nte_logs_") as temp_log_dir, \
+            isolated_daily_progress():
         tasks_base.LOG_DIR = Path(temp_log_dir)
         try:
             check_nte_ui()

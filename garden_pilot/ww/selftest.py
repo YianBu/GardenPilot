@@ -376,6 +376,19 @@ def check_ww() -> None:
     daily.apply_results([{"key": "farm", "outcome": "uncertain"}, {"key": "mail", "outcome": "success"}])
     assert daily._step_states["farm"] == "failed" and daily._step_states["mail"] == "done"
     daily.set_running(False)
+    # 今日完成进度保留：重跑时已完成的步骤保持完成，未完成的步骤继续。
+    from ..daily_progress import clear as clear_daily_progress, done_steps
+    done = done_steps("wuthering")
+    assert {"launch", "login", "reward", "mail"} <= set(done), done
+    assert "farm" not in done, done
+    assert daily.skip_steps_for_engine() == ["reward", "mail"], daily.skip_steps_for_engine()
+    daily.set_running(True)
+    for key in ("launch", "login", "reward", "mail"):
+        assert daily._step_states.get(key) == "done", (key, daily._step_states)
+    assert daily._step_states.get("monthly") == "running"
+    daily.set_running(False)
+    clear_daily_progress("wuthering")
+    daily._reset_flow_to_config()
     daily.set_running(True)
     assert daily._step_states.get("launch") == "running"
     daily.status_label.setText("运行失败")
@@ -423,5 +436,8 @@ def check_world_samples() -> None:
 
 
 def run() -> None:
-    check_ww()
+    from ..selftest_kit import isolated_daily_progress
+
+    with isolated_daily_progress():
+        check_ww()
     check_world_samples()

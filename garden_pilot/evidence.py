@@ -411,6 +411,7 @@ class WindowFrameSource:
     def __init__(self, game_key: str, *, prefer_wgc: bool = True) -> None:
         self.game_key = str(game_key)
         self.prefer_wgc = bool(prefer_wgc)
+        self.last_error = ''
         self._capture = None
         self._hwnd = None
         self._game = None
@@ -428,6 +429,7 @@ class WindowFrameSource:
         except Exception:
             window = None
         if window is None or not getattr(window, "valid", True):
+            self.last_error = "未找到游戏窗口"
             self.close()
             return None
         if self._capture is None or self._hwnd != window.hwnd:
@@ -437,7 +439,8 @@ class WindowFrameSource:
                 capture, _backend = create_capture(
                     window, self._game.screen, prefer_wgc=self.prefer_wgc
                 )
-            except Exception:
+            except Exception as exc:
+                self.last_error = f"初始化截图失败（{type(exc).__name__}）"
                 self.close()
                 return None
             self._capture = capture
@@ -447,7 +450,8 @@ class WindowFrameSource:
             return None
         try:
             frame = capture.grab()
-        except Exception:
+        except Exception as exc:
+            self.last_error = f'截图失败（{type(exc).__name__}）'
             self.close()
             return None
         if (
@@ -455,8 +459,10 @@ class WindowFrameSource:
             or getattr(frame, "size", 0) == 0
             or getattr(capture, "last_black_frame", False)
         ):
+            self.last_error = "检测到黑帧" if getattr(capture, "last_black_frame", False) else "未收到有效画面"
             self._clear_cache()
             return None
+        self.last_error = ""
         with self._lock:
             if self._capture is capture:
                 self._cached = frame

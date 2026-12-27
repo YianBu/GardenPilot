@@ -107,6 +107,10 @@ def prepare_configs(settings: dict) -> None:
             ],
             "Exit After Task": bool(settings.get("exit_after", False)),
             "Use Echo Box for Daily Echo": bool(settings.get("echo_box", False)),
+            # GardenPilot：当天已完成、本次运行直接跳过的步骤（见 daily_progress）。
+            "GardenPilot Skip Steps": [
+                str(step) for step in (settings.get("_skip_steps") or ()) if step
+            ],
         }
     )
     daily.pop("Farm Nightmare Nest for Daily Echo", None)

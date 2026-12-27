@@ -841,6 +841,23 @@ class NteGiftTask(NteDailyStep):
         region = (left / width, top / height, right / width, bottom / height)
         return self.find("unlimit_gift", box=region, threshold=0.8) is not None
 
+    @staticmethod
+    def _gift_banner(frame) -> bool:
+        # A full-width dark affinity banner covers the first gift row while
+        # the counter underneath already shows the next remaining count.
+        h, w = frame.shape[:2]
+        strip = frame[round(.473*h):round(.525*h), round(.52*w):round(.85*w), :3]
+        return bool(strip.size and np.mean(np.max(strip, axis=2) < 65) > 0.88)
+
+    def _clear_gift_frame(self):
+        for _ in range(16):
+            self.check_stop()
+            frame = self.next_frame()
+            if frame is not None and not self._gift_banner(frame):
+                return frame
+            self.sleep(0.20)
+        return None
+
     def _find_gift_box(self, profile: dict):
         saved = self._profile_frame(profile)
         if saved is None:
@@ -874,19 +891,22 @@ class NteGiftTask(NteDailyStep):
                     return current_box
             return None
 
-        # Sending one gift can auto-scroll the grid by a row. Search the
-        # current page, then scroll up/down and search again.
-        for attempt, notches in enumerate((0, 12, -24, 12)):
+        # Read the original page again after the toast/selection animation.
+        # A large wheel jump can skip both visible rows.
+        for attempt, notches in enumerate((0, 0, 3, 3, -3, -3, -3, -3)):
+            self.check_stop()
             if notches:
-                self.scroll_at(0.78, 0.65, notches)
+                self.scroll_at(0.78, 0.60, notches)
+            if attempt:
                 self.sleep(0.45)
-            current = self.next_frame()
+            current = self._clear_gift_frame()
             if current is None:
-                continue
+                self.log_warning("赠礼提示仍遮挡列表，停止本次赠送")
+                return None
             box = match_current(current)
             if box is not None:
-                if attempt:
-                    self.log_info(f"滚动礼物列表后找到配置礼物（第 {attempt} 次）")
+                if notches:
+                    self.log_info(f"滚动礼物列表后找到配置礼物（第 {attempt - 1} 次）")
                 return box
         self.log_warning("没有找到已配置的礼物")
         self.screenshot("gift_not_found")

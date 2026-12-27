@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from ..engine_scope import engine_entry, preparing_imports
 from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
+from ..vendor_engine import HeadlessEngineSession
 from ..window import ensure_game_window_size, watch_game_window_size
 from .assets import ensure_nte_home, nte_home
 
@@ -105,7 +107,7 @@ def _prepare_path() -> None:
     # already loaded the real ``src`` package, move it out of the way so the
     # NTE alias finder can resolve those imports.  The WuWa bridge does the
     # symmetric cleanup before it imports its own tasks.
-    with _PREPARE_LOCK:
+    with preparing_imports(), _PREPARE_LOCK:
         for name in list(sys.modules):
             if name != "src" and not name.startswith("src."):
                 continue
@@ -229,10 +231,12 @@ def _tail_log(path: Path, start: int, on_log: Callable[[str], None], stop: threa
             continue
 
 
-def _wait_capture_ready(app, on_log: Callable[[str], None]) -> None:
+def _wait_capture_ready(app, on_log: Callable[[str], None], stop_requested: Callable[[], bool]) -> None:
     """Mirror LauncherTask's final step when the game is already running."""
-    deadline = time.time() + 10
-    while time.time() < deadline:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if stop_requested():
+            return
         try:
             method = app.device_manager.capture_method
             if method is not None:
@@ -265,25 +269,6 @@ def _prewarm_target_detector() -> None:
     threading.Thread(target=load, daemon=True, name="NteTargetPrewarm").start()
 
 
-class _EngineSink:
-    """Silence vendor prints without losing the engine log file."""
-
-    encoding = "utf-8"
-    errors = "replace"
-
-    def write(self, _text: str) -> int:
-        return 0
-
-    def flush(self) -> None:
-        return None
-
-    def close(self) -> None:
-        return None
-
-    def isatty(self) -> bool:
-        return False
-
-
 def _task_entry(task_class) -> list[str]:
     return [task_class.__module__, task_class.__name__]
 
@@ -301,50 +286,9 @@ def _task_error(task) -> str:
         return ""
 
 
-class _HeadlessEngineSession:
-    """Own process-global engine state for one headless GPCore run."""
-
-    def __init__(self, config: dict) -> None:
-        self.config = config
-        self.app = None
-        self.tail_stop = threading.Event()
-        self._stdout = None
-        self._stderr = None
-        self._argv = None
-
-    def open(self):
-        _prepare_path()
-        import gpcore  # noqa: PLC0415
-
-        self._stdout, self._stderr = sys.stdout, sys.stderr
-        self._argv = list(sys.argv)
-        sys.stdout = _EngineSink()
-        sys.stderr = _EngineSink()
-        sys.argv = [str(NTE_ENTRY)]
-        try:
-            self.app = gpcore.GPCore(self.config)
-        except BaseException:
-            self.close()
-            raise
-        return self.app
-
-    def _restore(self) -> None:
-        if self._argv is not None:
-            sys.argv = self._argv
-            self._argv = None
-        if self._stdout is not None:
-            sys.stdout, sys.stderr = self._stdout, self._stderr
-            self._stdout = self._stderr = None
-
-    def close(self) -> None:
-        self.tail_stop.set()
-        self._restore()
-        if self.app is not None:
-            try:
-                self.app.quit()
-            except Exception:
-                pass
-            self.app = None
+def _rejected_energy(stopped, error):
+    return {"ok": False, "completed": False, "balance": None, "need_relaunch": False,
+            "stopped": stopped, "reason": "", "error": error}
 
 
 def volleyball_replay_operations(
@@ -406,16 +350,16 @@ def _run_headless_task(
 ) -> bool:
     """Create a headless gpcore app, configure one vendor task, and run it."""
     config["locale"] = "zh_CN"
-    session = _HeadlessEngineSession(config)
+    session = HeadlessEngineSession(config, entry=NTE_ENTRY)
     tail_stop = session.tail_stop
     finished = threading.Event()
     watchdog_stopped = threading.Event()
     app = None
-    last_activity = [time.time()]
+    last_activity = [time.monotonic()]
     original_on_log = on_log
 
     def _activity_log(message: str) -> None:
-        last_activity[0] = time.time()
+        last_activity[0] = time.monotonic()
         original_on_log(message)
 
     on_log = _activity_log
@@ -424,6 +368,8 @@ def _run_headless_task(
         ensure_nte_window_before_run(on_log)
         window_watch_stop = start_nte_window_watch(original_on_log)
         app = session.open()
+        if stop_requested():
+            return False
         on_log(f"异环原版任务：{label} 初始化…")
         try:
             app.headless_app.tr(label)
@@ -434,7 +380,9 @@ def _run_headless_task(
         if result_out is not None:
             result_out["task"] = task
         app.start_runtime()
-        _wait_capture_ready(app, on_log)
+        _wait_capture_ready(app, on_log, stop_requested)
+        if stop_requested():
+            return False
         if not app.task_executor.connected():
             on_log(f"{label}未连接异环游戏窗口，请先进入大世界并保持窗口可见")
             return False
@@ -448,7 +396,7 @@ def _run_headless_task(
         threading.Thread(
             target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
         ).start()
-        deadline = time.time() + max_seconds if max_seconds > 0 else None
+        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
         next_resolution_retry = 0.0
 
         def stop_later() -> None:
@@ -467,7 +415,7 @@ def _run_headless_task(
                     and current_size[0] > 0
                     and current_size[1] > 0
                     and current_size != initial_size
-                    and time.time() >= next_resolution_retry
+                    and time.monotonic() >= next_resolution_retry
                 ):
                     on_log(
                         f"{label}检测到分辨率变化："
@@ -489,8 +437,8 @@ def _run_headless_task(
                             on_log(
                                 f"{label}第 {attempt}/5 次恢复失败：{error}"
                             )
-                        recover_deadline = time.time() + 1.5
-                        while time.time() < recover_deadline and not finished.is_set():
+                        recover_deadline = time.monotonic() + 1.5
+                        while time.monotonic() < recover_deadline and not finished.is_set():
                             try:
                                 now_size = (
                                     int(getattr(app.device_manager, "width", 0) or 0),
@@ -518,20 +466,17 @@ def _run_headless_task(
                             f"{label}暂未恢复固定分辨率，继续按当前分辨率运行，"
                             "10 秒后重试"
                         )
-                        next_resolution_retry = time.time() + 10.0
-                if idle_timeout > 0 and time.time() - last_activity[0] > idle_timeout:
+                        next_resolution_retry = time.monotonic() + 10.0
+                if idle_timeout > 0 and time.monotonic() - last_activity[0] > idle_timeout:
                     on_log(f"{label} 已 {int(idle_timeout // 60)} 分钟没有进度，自动结束当前任务")
                     watchdog_stopped.set()
                     try:
                         app.task_executor.stop_current_task()
                     except Exception:
                         pass
-                    try:
-                        app.quit()
-                    except Exception:
-                        pass
+                    session.quit()
                     return
-                timed_out = deadline is not None and time.time() >= deadline
+                timed_out = deadline is not None and time.monotonic() >= deadline
                 if stop_requested() or timed_out:
                     if timed_out:
                         on_log(f"{label}达到设定运行时长")
@@ -539,15 +484,14 @@ def _run_headless_task(
                         app.task_executor.stop_current_task()
                     except Exception:
                         pass
-                    try:
-                        app.quit()
-                    except Exception:
-                        pass
+                    session.quit()
                     return
-                time.sleep(0.2)
+                finished.wait(0.2)
 
-        threading.Thread(target=stop_later, daemon=True).start()
+        session.watch(stop_later)
         on_log(f"异环原版任务：{label} 开始执行")
+        if stop_requested():
+            return False
         app.run_task(task)
         if stop_requested():
             return False
@@ -573,6 +517,7 @@ def _run_headless_task(
         session.close()
 
 
+@engine_entry()
 def run_fishing_task(
     settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
 ) -> bool:
@@ -609,6 +554,7 @@ def run_fishing_task(
     return _run_headless_task("异环-钓鱼", FishingTask, config, prepare, on_log, stop_requested)
 
 
+@engine_entry()
 def run_volleyball_task(
     settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
 ) -> bool:
@@ -661,6 +607,7 @@ def run_volleyball_task(
     return ok and (test_mode or bool(getattr(result_out.get("task"), "_wc_completed", False)))
 
 
+@engine_entry(rejected=_rejected_energy)
 def run_volleyball_energy_task(
     settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool],
     *, probe_only=False, can_start=lambda: True, progress=None,
@@ -729,6 +676,7 @@ def run_volleyball_energy_task(
     }
 
 
+@engine_entry()
 def run_fish_frenzy_task(
     settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
 ) -> bool:
@@ -756,6 +704,7 @@ def run_fish_frenzy_task(
     )
 
 
+@engine_entry()
 def run_city_delivery_task(
     settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
 ) -> bool:
@@ -798,6 +747,7 @@ def run_city_delivery_task(
     return ok
 
 
+@engine_entry()
 def run_anomaly_task(
     mode: str,
     settings,
@@ -856,7 +806,7 @@ def run_anomaly_task(
 
     config = build_config()
     config["locale"] = "zh_CN"
-    session = _HeadlessEngineSession(config)
+    session = HeadlessEngineSession(config, entry=NTE_ENTRY)
     tail_stop = session.tail_stop
     app = None
     window_watch_stop = None
@@ -864,6 +814,8 @@ def run_anomaly_task(
         ensure_nte_window_before_run(on_log)
         window_watch_stop = start_nte_window_watch(on_log)
         app = session.open()
+        if stop_requested():
+            return False
         on_log(f"异环原版任务：{label} 初始化…")
         try:
             app.headless_app.tr("异象界域")
@@ -877,7 +829,9 @@ def run_anomaly_task(
                 on_log(f"设置{label}参数 {key} 失败：{error}")
         app.start_runtime()
         _prewarm_target_detector()
-        _wait_capture_ready(app, on_log)
+        _wait_capture_ready(app, on_log, stop_requested)
+        if stop_requested():
+            return False
 
         ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
         start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
@@ -885,26 +839,14 @@ def run_anomaly_task(
             target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
         ).start()
 
-        deadline = time.time() + max_seconds if max_seconds > 0 else None
+        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
 
-        def stop_later() -> None:
-            while app is not None:
-                if stop_requested():
-                    break
-                if deadline is not None and time.time() >= deadline:
-                    on_log(f"{label}运行超时")
-                    break
-                time.sleep(0.2)
-            if app is not None:
-                try:
-                    app.quit()
-                except Exception:
-                    pass
-
-        threading.Thread(target=stop_later, daemon=True).start()
+        session.watch_deadline(stop_requested, deadline, lambda: on_log(f"{label}运行超时"))
         on_log(f"异环原版任务：{label} 开始执行")
+        if stop_requested():
+            return False
         app.run_task(task)
-        if stop_requested() or (deadline is not None and time.time() >= deadline):
+        if stop_requested() or (deadline is not None and time.monotonic() >= deadline):
             return False
         error = _task_error(task)
         if error:
@@ -925,6 +867,7 @@ def run_anomaly_task(
         session.close()
 
 
+@engine_entry()
 def run_daily_nte_task(
     mode: str,
     settings,
@@ -979,7 +922,7 @@ def run_daily_nte_task(
 
     config = build_config()
     config["locale"] = "zh_CN"
-    session = _HeadlessEngineSession(config)
+    session = HeadlessEngineSession(config, entry=NTE_ENTRY)
     tail_stop = session.tail_stop
     app = None
     window_watch_stop = None
@@ -987,6 +930,8 @@ def run_daily_nte_task(
         ensure_nte_window_before_run(on_log)
         window_watch_stop = start_nte_window_watch(on_log)
         app = session.open()
+        if stop_requested():
+            return False
         on_log(f"异环原版任务：{label} 初始化…")
         try:
             app.headless_app.tr("每日任务")
@@ -999,33 +944,23 @@ def run_daily_nte_task(
             except Exception as error:
                 on_log(f"设置{label}参数 {key} 失败：{error}")
         app.start_runtime()
-        _wait_capture_ready(app, on_log)
+        _wait_capture_ready(app, on_log, stop_requested)
+        if stop_requested():
+            return False
 
         ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
         start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
         threading.Thread(
             target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
         ).start()
-        deadline = time.time() + max_seconds if max_seconds > 0 else None
+        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
 
-        def stop_later() -> None:
-            while app is not None:
-                if stop_requested():
-                    break
-                if deadline is not None and time.time() >= deadline:
-                    on_log(f"{label}运行超时")
-                    break
-                time.sleep(0.2)
-            if app is not None:
-                try:
-                    app.quit()
-                except Exception:
-                    pass
-
-        threading.Thread(target=stop_later, daemon=True).start()
+        session.watch_deadline(stop_requested, deadline, lambda: on_log(f"{label}运行超时"))
         on_log(f"异环原版任务：{label} 开始执行")
+        if stop_requested():
+            return False
         app.run_task(task)
-        if stop_requested() or (deadline is not None and time.time() >= deadline):
+        if stop_requested() or (deadline is not None and time.monotonic() >= deadline):
             return False
         if mode == "daily":
             rows = getattr(task, "claim_results", {})

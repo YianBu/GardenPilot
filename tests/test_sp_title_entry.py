@@ -3,6 +3,7 @@
 import sys
 import types
 import unittest
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -16,7 +17,7 @@ from garden_pilot.sp import engine_config
 
 engine_config.prepare_paths()
 
-import sp_engine.title_entry as title_entry  # noqa: E402
+import sp_engine.title_readonly as title_entry  # noqa: E402
 from gpcore.task.TaskExecutor import TaskExecutor  # noqa: E402
 from sp_engine import launcher  # noqa: E402
 
@@ -32,7 +33,7 @@ class TitleEntryRecognitionTest(unittest.TestCase):
         task = mock.Mock()
         task.executor.feature_set = None
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-        self.assertFalse(title_entry._title_entry_snapshot(frame, task))
+        self.assertFalse(title_entry.title_entry_snapshot(frame, task))
         task.ocr.assert_not_called()
 
     def test_title_screen_ocr_is_accepted(self):
@@ -46,7 +47,7 @@ class TitleEntryRecognitionTest(unittest.TestCase):
             types.SimpleNamespace(name="批准文号：测试", x=100, width=220),
             types.SimpleNamespace(name="白银之城", x=700, width=300),
         ]
-        self.assertTrue(title_entry._title_entry_snapshot(frame, task))
+        self.assertTrue(title_entry.title_entry_snapshot(frame, task))
         task.ocr.assert_called_once()
 
 
@@ -61,6 +62,7 @@ class InstallTaskEntryTest(unittest.TestCase):
         task = _daily_task()
         executor = mock.Mock()
         executor.current_task = task
+        executor.connected.return_value = True
         executor.interaction.capture.hwnd_window.hwnd = 4242
         task.executor = executor
         calls = []
@@ -70,16 +72,46 @@ class InstallTaskEntryTest(unittest.TestCase):
             return "original"
 
         TaskExecutor._prepare_task_for_run = original
-        windows = types.ModuleType("sp_engine.windows")
-        windows.focus_game = mock.Mock(return_value=True)
-        modules = {"sp_engine.child_session_runtime": None, "sp_engine.windows": windows}
-        with mock.patch.dict(sys.modules, modules):
+        with mock.patch.object(launcher, "enter_game") as enter_game, \
+                mock.patch("sp_engine.estate_live._request_focus") as focus:
             launcher.install_task_entry(already_running=True)
             installed = TaskExecutor._prepare_task_for_run
             self.assertIsNot(installed, original)
-            with mock.patch.object(launcher, "enter_game") as enter_game:
-                installed(executor, False)
-                enter_game.assert_called_once_with(executor.interaction, task, already_running=True)
+            installed(executor, False)
+            enter_game.assert_called_once_with(executor.interaction, task, already_running=True)
+            focus.assert_called_once_with(4242)
             self.assertIs(TaskExecutor._prepare_task_for_run, original)
-            windows.focus_game.assert_called_once_with(4242)
             self.assertEqual(calls, [(executor, False)])
+
+    def test_weekly_review_task_needs_title_entry(self):
+        from sp_engine.child_title import _task_needs_title_entry
+
+        task = type("WeeklyReviewTask", (), {"__module__": "sp_engine.tasks.WeeklyReviewTask"})()
+        self.assertTrue(_task_needs_title_entry(task))
+
+
+class LauncherGuardTests(unittest.TestCase):
+    def test_other_session_blocks_launch_without_closing_process(self):
+        from garden_pilot.sp import launcher as local
+        process = types.SimpleNamespace(info={"name": "SilverPalaceLauncherCN.exe"}, pid=902)
+        log = mock.Mock()
+        with (mock.patch.object(local, "find_game_window", return_value=None),
+              mock.patch("psutil.process_iter", return_value=[process]),
+              mock.patch("garden_pilot.child_session.win_api.current_session_id", return_value=12),
+              mock.patch("garden_pilot.child_session.win_api.process_session_id", return_value=1),
+              mock.patch.object(launcher, "start_game") as start):
+            self.assertFalse(local.launch_sp(log, threading.Event()))
+        start.assert_not_called()
+        self.assertIn("其他 Windows 会话 #1", log.call_args.args[0])
+
+    def test_cancel_during_window_scan_never_invokes_button(self):
+        event = threading.Event()
+        def scan():
+            event.set()
+            return {"launcher_found": True, "hwnd": 1, "startable": True}
+        with (mock.patch.object(launcher, "game_running", return_value=False),
+              mock.patch.object(launcher, "_launcher_control", side_effect=scan) as control,
+              mock.patch.object(launcher, "restore") as restore):
+            launcher.start_game(stop_event=event)
+        control.assert_called_once_with()
+        restore.assert_not_called()

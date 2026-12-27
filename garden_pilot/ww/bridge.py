@@ -10,6 +10,7 @@ from typing import Callable
 
 import win32gui
 
+from ..engine_scope import engine_entry
 from ..game_paths import find_wuthering_kuro_launcher, find_wuthering_launcher
 from ..window import find_game_window
 from .launcher_start import launch_ww_via_launcher
@@ -359,6 +360,7 @@ def _engine_config() -> dict:
     return cfg
 
 
+@engine_entry()
 def run_engine(
     mode: str,
     settings: dict,
@@ -376,6 +378,7 @@ def run_engine(
     prepare_configs(settings)
     tail_stop = threading.Event()
     watch_done = threading.Event()
+    watchers = []
     progress_done = threading.Event()
     tail_thread = None
     progress_thread = None
@@ -384,9 +387,24 @@ def run_engine(
     app = None
     communicate = None
     startup_reporter = None
-    original_argv = list(sys.argv)
-    original_stdout = sys.stdout
-    original_stderr = sys.stderr
+    original_argv = sys.argv
+    quit_lock = threading.Lock()
+    quitting = False
+
+    def quit_engine():
+        nonlocal quitting
+        with quit_lock:
+            if app is not None and not quitting:
+                quitting = True
+                try:
+                    app.quit()
+                except Exception:
+                    pass
+
+    def start_watcher(callback):
+        watcher = threading.Thread(target=callback, daemon=True)
+        watcher.start()
+        watchers.append(watcher)
 
     class _Sink:
         def write(self, _text: str) -> int:
@@ -433,6 +451,8 @@ def run_engine(
                         "或在 config/game_paths.json 中填写 wuthering 路径。"
                     )
                     return False
+        if stop_event.is_set():
+            return False
         # 启动时和运行全程都盯着窗口尺寸：游戏登录后可能自行改回 2K。
         window_watch = threading.Thread(
             target=_watch_game_window_size, args=(on_log, window_done), daemon=True
@@ -452,20 +472,18 @@ def run_engine(
         finally:
             sys.argv = original_argv
 
+        if stop_event.is_set():
+            return False
         startup_reporter = _StartupReporter(on_log)
         communicate.starting_emulator.connect(startup_reporter)
 
         def watch_stop() -> None:
-            while not watch_done.is_set():
-                if stop_event.wait(0.2):
-                    if app is not None:
-                        try:
-                            app.quit()
-                        except Exception:
-                            pass
+            while not watch_done.wait(0.2):
+                if stop_event.is_set():
+                    quit_engine()
                     return
 
-        threading.Thread(target=watch_stop, daemon=True).start()
+        start_watcher(watch_stop)
 
         task_class = AutoCombatTask if mode == "character" else DailyTask
         task = None
@@ -491,6 +509,8 @@ def run_engine(
         )
         tail_thread.start()
 
+        if stop_event.is_set():
+            return False
         if mode == "character":
             duration = max(1.0, float(settings.get("loop_seconds", 60)))
             on_log(f"角色循环：开始自动战斗，最长 {duration:.0f} 秒")
@@ -498,18 +518,19 @@ def run_engine(
             exit_event = getattr(app, "exit_event", None)
 
             def stop_later() -> None:
-                deadline = time.time() + duration
-                while time.time() < deadline and not stop_event.is_set():
+                deadline = time.monotonic() + duration
+                while time.monotonic() < deadline and not stop_event.is_set():
                     # 引擎已退出或任务被提前禁用时不再空等到 loop_seconds。
                     if exit_event is not None and exit_event.is_set():
                         return
                     if was_enabled and not getattr(task, "enabled", True):
                         break
-                    time.sleep(0.2)
-                if app is not None:
-                    app.quit()
+                    if watch_done.wait(0.2):
+                        return
+                if not watch_done.is_set():
+                    quit_engine()
 
-            threading.Thread(target=stop_later, daemon=True).start()
+            start_watcher(stop_later)
             app.run_task(task or task_class)
         else:
             on_log("每日任务：启动完整流程")
@@ -567,17 +588,12 @@ def run_engine(
         progress_done.set()
         tail_stop.set()
         window_done.set()
+        for watcher in watchers:
+            watcher.join(timeout=1)
         if window_watch is not None:
             window_watch.join(timeout=1)
         if progress_thread is not None:
             progress_thread.join(timeout=1)
         if tail_thread is not None:
             tail_thread.join(timeout=1)
-        if app is not None:
-            try:
-                app.quit()
-            except Exception:
-                pass
-        sys.argv = original_argv
-        sys.stdout = original_stdout
-        sys.stderr = original_stderr
+        quit_engine()

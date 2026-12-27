@@ -91,24 +91,31 @@ class _EngineSink:
         return False
 
 
+def rejected_task(stopped, error):
+    return {"ok": False, "stopped": stopped, "error": error, "info": {}}
+
+
 class HeadlessEngineSession:
     """Own process-global gpcore state for one headless engine run."""
 
-    def __init__(self, config: dict) -> None:
+    def __init__(self, config: dict, *, entry=None) -> None:
         self.config = dict(config)
+        self.entry = str(entry or config.get("log_file") or "garden_pilot_engine")
         self.app = None
-        self._stdout = None
-        self._stderr = None
-        self._argv = None
+        self.tail_stop = threading.Event()
+        self._saved = None
+        self._watcher = None
+        self._quit_lock = threading.Lock()
 
     def open(self):
         import gpcore  # noqa: PLC0415 - only available after sys.path setup
 
-        self._stdout, self._stderr = sys.stdout, sys.stderr
-        self._argv = list(sys.argv)
+        if self._saved is not None or self.tail_stop.is_set():
+            raise RuntimeError("引擎会话只能打开一次。")
+        self._saved = (sys.argv, sys.stdout, sys.stderr)
         sys.stdout = _EngineSink()
         sys.stderr = _EngineSink()
-        sys.argv = [str(self.config.get("log_file") or "garden_pilot_engine")]
+        sys.argv = [self.entry]
         try:
             self.app = gpcore.GPCore(self.config)
         except BaseException:
@@ -116,22 +123,45 @@ class HeadlessEngineSession:
             raise
         return self.app
 
-    def _restore(self) -> None:
-        if self._argv is not None:
-            sys.argv = self._argv
-            self._argv = None
-        if self._stdout is not None:
-            sys.stdout, sys.stderr = self._stdout, self._stderr
-            self._stdout = self._stderr = None
+    def watch(self, callback):
+        """监控只属于本轮任务，在退出前唤醒并收回。"""
+        worker = threading.Thread(target=callback, name="GardenEngineWatch", daemon=True)
+        worker.start()
+        self._watcher = worker
+
+    def watch_deadline(self, stop_requested, deadline, on_timeout):
+        def poll():
+            while not self.tail_stop.is_set():
+                if stop_requested():
+                    self.quit()
+                    return
+                if deadline is not None and time.monotonic() >= deadline:
+                    on_timeout()
+                    self.quit()
+                    return
+                self.tail_stop.wait(0.2)
+
+        self.watch(poll)
+
+    def quit(self):
+        with self._quit_lock:
+            app, self.app = self.app, None
+            if app is not None:
+                try:
+                    app.quit()
+                except Exception:  # noqa: BLE001 - best effort teardown
+                    pass
 
     def close(self) -> None:
-        self._restore()
-        if self.app is not None:
-            try:
-                self.app.quit()
-            except Exception:  # noqa: BLE001 - best effort teardown
-                pass
-            self.app = None
+        self.tail_stop.set()
+        try:
+            self.quit()
+            if self._watcher is not None and self._watcher is not threading.current_thread():
+                self._watcher.join(timeout=1.0)
+        finally:
+            if self._saved is not None:
+                sys.argv, sys.stdout, sys.stderr = self._saved
+                self._saved = None
 
 
 def _tail_log(
@@ -164,9 +194,11 @@ def _tail_log(
             continue
 
 
-def _wait_capture_ready(app, on_log: Callable[[str], None], timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def _wait_capture_ready(app, stop_requested: Callable[[], bool], timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stop_requested():
+            return False
         try:
             method = app.device_manager.capture_method
             if method is not None:
@@ -225,6 +257,16 @@ def _poll_task_info(
                     pass
 
 
+def require_task_config(task, expected_class, expected):
+    """关键参数必须在真正执行的实例上生效，包括静默拒写的配置容器。"""
+    if type(task).__name__ != expected_class:
+        raise ValueError(f"任务实例不匹配，已取消执行：{expected_class}")
+    for key, value in expected.items():
+        actual = task.config.get(key)
+        if type(actual) is not type(value) or actual != value:
+            raise ValueError(f"无法确认任务设置「{key}」，已取消执行")
+
+
 def run_headless_task(
     *,
     label: str,
@@ -244,15 +286,15 @@ def run_headless_task(
     """
     result = {"ok": False, "stopped": False, "error": "", "info": {}}
     session = HeadlessEngineSession(config)
-    tail_stop = threading.Event()
+    tail_stop = session.tail_stop
     info_stop = threading.Event()
     finished = threading.Event()
     watchdog_stopped = threading.Event()
-    last_activity = [time.time()]
+    last_activity = [time.monotonic()]
     original_on_log = on_log
 
     def _activity_log(message: str) -> None:
-        last_activity[0] = time.time()
+        last_activity[0] = time.monotonic()
         original_on_log(message)
 
     on_log = _activity_log
@@ -260,14 +302,20 @@ def run_headless_task(
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         app = session.open()
+        if stop_requested():
+            return rejected_task(True, "")
         task = app.get_task(task_class)[0]
         prepare(task, app)
+        if stop_requested():
+            return rejected_task(True, "")
         app.start_runtime()
-        if not _wait_capture_ready(app, on_log):
-            if not app.task_executor.connected():
-                on_log(f"{label}未连接游戏窗口，请先启动游戏并保持窗口可见")
-                result["error"] = "未连接游戏窗口"
-                return result
+        ready = _wait_capture_ready(app, stop_requested)
+        if stop_requested():
+            return rejected_task(True, "")
+        if not ready and not app.task_executor.connected():
+            on_log(f"{label}未连接游戏窗口，请先启动游戏并保持窗口可见")
+            result["error"] = "未连接游戏窗口"
+            return result
         start = log_path.stat().st_size if log_path.is_file() else 0
         threading.Thread(
             target=_tail_log, args=(log_path, start, on_log, tail_stop), daemon=True
@@ -277,23 +325,20 @@ def run_headless_task(
             args=(task, on_log, on_status, info_stop),
             daemon=True,
         ).start()
-        deadline = time.time() + max_seconds if max_seconds and max_seconds > 0 else None
+        deadline = time.monotonic() + max_seconds if max_seconds and max_seconds > 0 else None
 
         def watchdog() -> None:
             while not finished.is_set():
-                if idle_timeout and idle_timeout > 0 and time.time() - last_activity[0] > idle_timeout:
+                if idle_timeout and idle_timeout > 0 and time.monotonic() - last_activity[0] > idle_timeout:
                     on_log(f"{label} 已 {int(idle_timeout // 60)} 分钟没有进度，自动结束当前任务")
                     watchdog_stopped.set()
                     try:
                         app.task_executor.stop_current_task()
                     except Exception:  # noqa: BLE001
                         pass
-                    try:
-                        app.quit()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    session.quit()
                     return
-                timed_out = deadline is not None and time.time() >= deadline
+                timed_out = deadline is not None and time.monotonic() >= deadline
                 if stop_requested() or timed_out:
                     if timed_out:
                         on_log(f"{label}达到设定运行时长")
@@ -301,15 +346,14 @@ def run_headless_task(
                         app.task_executor.stop_current_task()
                     except Exception:  # noqa: BLE001
                         pass
-                    try:
-                        app.quit()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    session.quit()
                     return
-                time.sleep(0.2)
+                finished.wait(0.2)
 
-        threading.Thread(target=watchdog, daemon=True).start()
+        session.watch(watchdog)
         on_log(f"{label} 开始执行")
+        if stop_requested():
+            return rejected_task(True, "")
         app.run_task(task)
         result["info"] = dict(getattr(task, "info", {}) or {})
         if stop_requested():

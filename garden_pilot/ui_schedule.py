@@ -708,12 +708,6 @@ class ModuleChip(QFrame):
             layout.addWidget(self.task_switch)
             if stacked:
                 layout.addStretch()
-        self._tooltip_base = (
-            (description + "\n" if description else "")
-            + ("当前已停用；点击启用；" if not self.task_enabled else "点击启用或停用；")
-            + ("固定在计划末尾" if runs_last(key) else "拖动可调整执行顺序")
-        )
-        self._refresh_tooltip()
         self._progress_timer = None
         if self.large:
             self._progress_timer = QTimer(self)
@@ -721,19 +715,6 @@ class ModuleChip(QFrame):
             self._progress_timer.timeout.connect(self._advance_progress)
         self.setAccessibleName(f"第 {index + 1} 项，{label}，" + ("启用" if enabled else "停用"))
         self.setFocusPolicy(Qt.StrongFocus)
-
-    def _refresh_tooltip(self) -> None:
-        lines = [self._tooltip_base]
-        detail = self._state_detail
-        if self._state == "done":
-            lines.append(detail or "今日已完成")
-        elif self._state == "failed":
-            lines.append(detail or "运行失败")
-        elif self._state == "running":
-            lines.append(detail or "正在执行")
-        elif self._state == "stopped":
-            lines.append(detail or "已停止")
-        self.setToolTip("\n".join(lines))
 
     def set_task_state(self, state: str, detail: str = "") -> None:
         state = str(state or "pending")
@@ -754,7 +735,6 @@ class ModuleChip(QFrame):
                 else:
                     self._progress_timer.stop()
                     self._progress_phase = 0.0
-        self._refresh_tooltip()
         _repolish(self)
         if self.large:
             self.update()
@@ -773,7 +753,6 @@ class ModuleChip(QFrame):
             label.clear()
             if hasattr(label, "_gp_symbol"):
                 delattr(label, "_gp_symbol")
-            label.setToolTip("")
             if self._left_stack is not None and self._grip is not None:
                 self._left_stack.setCurrentWidget(self._grip)
             return
@@ -787,7 +766,6 @@ class ModuleChip(QFrame):
         set_symbol(label, symbol, size, color)
         if self._left_stack is not None:
             self._left_stack.setCurrentWidget(label)
-        label.setToolTip(self._state_detail or self._state)
 
     def _advance_progress(self) -> None:
         self._progress_phase = (self._progress_phase + 0.025) % 1.0
@@ -970,17 +948,6 @@ class ScheduleCard(QFrame):
             self._build_compact()
         self._sync_state()
 
-    def _tooltip_details(self) -> list[str]:
-        row = self.row
-        details = [row.name, f"下次运行 {row.next_run_text()}" if row.enabled else "计划已停用"]
-        if row.wait_previous:
-            details.append("等待上一项完成。")
-        if row.timeout_hours:
-            details.append(f"超时限制为 {row.timeout_hours} 小时。")
-        if row.task_keys:
-            details.append("执行顺序：" + schedule_plan_name(row.task_keys))
-        return details
-
     def _make_chip(self, index: int, key: str) -> ModuleChip:
         chip = ModuleChip(
             index,
@@ -1026,7 +993,6 @@ class ScheduleCard(QFrame):
         clock.addStretch()
         layout.addLayout(clock)
 
-        details = self._tooltip_details()
         tasks = QVBoxLayout()
         tasks.setSpacing(3)
         tasks.addStretch()
@@ -1050,8 +1016,6 @@ class ScheduleCard(QFrame):
             tasks.addWidget(QLabel("暂无任务，可在更多菜单中添加。"))
         tasks.addStretch()
         layout.addLayout(tasks, 1)
-        self.setToolTip("\n".join(details))
-        self.title.setToolTip(self.toolTip())
 
         self.run_button = QPushButton()
         self.run_button.setObjectName("planRun")
@@ -1142,9 +1106,6 @@ class ScheduleCard(QFrame):
             body.addWidget(empty)
         layout.addLayout(body)
         layout.addStretch(2)
-
-        self.setToolTip("\n".join(self._tooltip_details()))
-        self.title.setToolTip(self.toolTip())
 
     def _add_large_sequence(self, body: QVBoxLayout, keys: list[str]) -> None:
         body.addWidget(_label("执行顺序", "scheduleGroupTitle"))

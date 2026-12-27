@@ -325,6 +325,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(page_qss("nteDaily"))
         self.game_key = "nte"
+        self.progress_game = "nte"
         settings = load_nte_settings()
 
         self._running = False
@@ -689,9 +690,9 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         if not self._running:
             self._reset_flow_to_config()
 
-    def _save(self, *_args) -> None:
-        settings = load_nte_settings()
-        steps = []
+    def _routine_step_keys(self) -> list[str]:
+        """当前界面勾选对应的日常步骤顺序（与 _save 写入的 routine_steps 一致）。"""
+        steps: list[str] = []
         if self.target_buttons["nte_pilgrimage"].isChecked():
             steps.append("pilgrimage")
         if self.target_buttons["nte_anomaly_domain"].isChecked():
@@ -699,7 +700,12 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         elif self.target_buttons["nte_hunter"].isChecked():
             steps.append("hunter")
         steps.extend(["coffee", "claim"])
-        settings.routine_steps = list(dict.fromkeys(steps))
+        return list(dict.fromkeys(steps))
+
+    def _save(self, *_args) -> None:
+        settings = load_nte_settings()
+        steps = self._routine_step_keys()
+        settings.routine_steps = list(steps)
         settings.extra_tasks = [
             key for key, check in self.extra_checks.items() if check.isChecked()
         ]
@@ -728,13 +734,33 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         keys.insert(0, "nte_routine")
         return keys
 
+    def remaining_daily_keys(self, keys) -> list[str]:
+        """今日已完成的附加任务不再派发；日常内的步骤由 NteRoutineTask 跳过。"""
+        from ..tasks.routine import ordered_routine_keys
+
+        done = self._daily_done()
+        routine_steps = ordered_routine_keys(self._routine_step_keys())
+        routine_left = [step for step in routine_steps if step not in done]
+        result: list[str] = []
+        for key in keys:
+            if key == "nte_routine":
+                if routine_steps and not routine_left:
+                    continue
+                result.append(key)
+                continue
+            step = _EXTRA_STEP_KEYS.get(key)
+            if step and step in done:
+                continue
+            result.append(key)
+        return result
+
     # ------------------------------------------------------------ 执行流程
     def _reset_flow_to_config(self) -> None:
         self._flow_started = False
         self._flow_finished = False
         self._current_step = None
-        self._step_states = {}
         self._run_step_keys = self._plan_steps(filter_weekday=True)
+        self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
 
     def _render_flow(self) -> None:
@@ -813,12 +839,13 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
             self._run_step_keys = self._plan_steps(filter_weekday=True)
-            self._step_states = {}
+            self._step_states = self._restore_daily_states(self._run_step_keys)
             self._current_step = None
             self._flow_started = True
             self._flow_finished = False
-            if self._run_step_keys:
-                self._advance_to(self._run_step_keys[0])
+            pending = self._pending_step_keys()
+            if pending:
+                self._advance_to(pending[0])
             else:
                 self._render_flow()
             self._apply_tone("running")

@@ -24,13 +24,14 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 
 from . import host, protocol, win_api
 
 AGENT_VERSION = protocol.AGENT_VERSION
 STARTUP_CLEANUP_SECONDS = 180.0
 LOG_MAX_BYTES = 2 * 1024 * 1024
-_LONG_COMMANDS = ("run_worker", "run_engine", "launch", "close_session")
+_LONG_COMMANDS = ("run_worker", "run_engine", "run_test", "launch", "close_session")
 
 
 def _boot_log(message: str) -> None:
@@ -117,8 +118,6 @@ class RunnerServer:
         self._lock = threading.RLock()
         self._send_lock = threading.Lock()
         self._active: dict | None = None
-        self._active_conn = None
-        self._busy = False
         self._state_file = protocol.runner_file()
         self.pipe_name = protocol.pipe_name(project_dir)
         self._port = 0
@@ -134,20 +133,23 @@ class RunnerServer:
             except OSError:
                 return False
 
-    def _request_stop(self, job_id=None) -> bool:
+    def _request_stop(self, job_id, *, conn=None) -> bool:
         with self._lock:
             active = self._active
-        if not active or (job_id is not None and active.get("job_id") != job_id):
-            return False
-        stop_event = active.get("stop_event")
-        if stop_event is not None:
+            if not job_id or not active or active["job_id"] != job_id:
+                return False
+            if conn is not None and active["conn"] is not conn:
+                return False
+            stop_event = active["stop_event"]
+            if stop_event.is_set():
+                return True
             stop_event.set()
-        worker = active.get("worker")
+            worker = active.get("worker")
         if worker is not None:
             try:
                 worker.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log(f"worker stop failed: {type(exc).__name__}")
         return True
 
     def _windows(self) -> list[dict]:
@@ -403,7 +405,7 @@ class RunnerServer:
                     continue
                 if cmd == "ping":
                     with self._lock:
-                        busy = self._busy
+                        busy = self._active is not None
                     self._send_to(
                         conn,
                         {
@@ -419,7 +421,7 @@ class RunnerServer:
                 elif cmd == "status":
                     with self._lock:
                         active = dict(self._active or {})
-                        busy = self._busy
+                        busy = self._active is not None
                     self._send_to(
                         conn,
                         {"id": rid, "ok": True, "busy": busy, "command": active.get("command", "")},
@@ -427,36 +429,40 @@ class RunnerServer:
                 elif cmd == "windows":
                     self._send_to(conn, {"id": rid, "ok": True, "windows": self._windows()})
                 elif cmd == "stop":
-                    self._request_stop(message.get("job_id"))
-                    self._send_to(conn, {"id": rid, "ok": True})
+                    accepted = self._request_stop(message.get("job_id"), conn=conn)
+                    self._send_to(conn, {"id": rid, "ok": accepted})
                 elif cmd == "quit":
-                    self._request_stop()
-                    self._send_to(conn, {"id": rid, "ok": True})
-                    self.exit_event.set()
-                    return
+                    with self._lock:
+                        active = self._active
+                        allowed = active is None or active["conn"] is conn
+                        if allowed:
+                            self.exit_event.set()
+                    if allowed and active is not None:
+                        self._request_stop(active["job_id"], conn=conn)
+                    self._send_to(conn, {"id": rid, "ok": allowed})
+                    if allowed:
+                        return
                 elif cmd in _LONG_COMMANDS:
-                    if (not message.get("job_id") or message.get("expected_session") != self.session
+                    if (not isinstance(message.get("job_id"), str) or not message["job_id"]
+                            or message.get("expected_session") != self.session
                             or message.get("expected_pid") != os.getpid()):
                         self._send_to(conn, {"id": rid, "ok": False, "error": "运行器身份或版本已变化，拒绝派发"})
                         continue
                     with self._lock:
-                        if self._busy:
-                            self._send_to(conn, {"id": rid, "ok": False, "error": "子会话运行器正在执行其他步骤"})
-                            continue
-                        self._busy = True
-                        stop_event = threading.Event()
-                        job = "、".join(str(k) for k in (message.get("keys") or ())) or str(
-                            message.get("game_key") or ""
-                        )
-                        self._active = {
-                            "command": cmd,
-                            "job_id": message["job_id"],
-                            "job": job,
-                            "stop_event": stop_event,
-                            "worker": None,
-                            "conn": conn,
-                        }
-                        self._active_conn = conn
+                        available = self._active is None and not self.exit_event.is_set()
+                        if available:
+                            stop_event = threading.Event()
+                            self._active = {
+                                "command": cmd,
+                                "job_id": message["job_id"],
+                                "stop_event": stop_event,
+                                "worker": None,
+                                "conn": conn,
+                            }
+                    if not available:
+                        self._send_to(conn, {"id": rid, "ok": False, "busy": True,
+                                             "error": "子会话运行器正在执行其他步骤"})
+                        continue
                     if not self._send_to(conn, {"id": rid, "ok": True}):
                         self._end_job(stop_event)
                         return
@@ -480,16 +486,10 @@ class RunnerServer:
                 conn.close()
             except OSError:
                 pass
-            lost_job = False
             with self._lock:
-                if self._active_conn is conn:
-                    if self._active is not None:
-                        lost_job = self._active["job_id"]
-                    else:
-                        self._active_conn = None
-            if lost_job:
-                # 宿主机断开时停止正在执行的步骤，避免继续在子会话里占用游戏。
-                self._request_stop(lost_job)
+                active = self._active
+            if active is not None and active["conn"] is conn:
+                self._request_stop(active["job_id"], conn=conn)
 
     # ------------------------------------------------------------ execute
     def _end_job(self, stop_event):
@@ -497,8 +497,6 @@ class RunnerServer:
             active = self._active
             if active is not None and active.get("stop_event") is stop_event:
                 self._active = None
-                self._active_conn = None
-                self._busy = False
 
     def _execute(self, cmd: str, req: dict, stop_event: threading.Event, conn) -> None:
         result = {"ok": False, "stopped": False, "error": "", "results": [], "failures": []}
@@ -507,6 +505,8 @@ class RunnerServer:
                 result["stopped"] = True
             elif cmd == "run_worker":
                 result = self._run_worker(req, stop_event, conn)
+            elif cmd == "run_test":
+                result = self._run_test(req, stop_event, conn)
             elif cmd == "run_engine":
                 result = self._run_engine(req, stop_event, conn)
             elif cmd == "launch":
@@ -531,6 +531,8 @@ class RunnerServer:
             message["event"] = "finished"
             message["job_id"] = req["job_id"]
             self._end_job(stop_event)
+            if stop_event.is_set():
+                message.update(ok=False, stopped=True)
             self._send_to(conn, message)
 
     def _event_sender(self, conn, job_id):
@@ -590,7 +592,7 @@ class RunnerServer:
         if worker.scheduled and req.get("week"):
             worker.week = str(req["week"])
         with self._lock:
-            if self._active is not None:
+            if self._active is not None and self._active["stop_event"] is stop_event:
                 self._active["worker"] = worker
         if stop_event.is_set():
             worker.stop_requested = True
@@ -600,7 +602,16 @@ class RunnerServer:
         def on_failed(message: str) -> None:
             self._send_to(conn, {"event": "failed", "job_id": req["job_id"], "message": str(message)})
 
-        worker.log.connect(on_log)
+        last_key = ""
+
+        def task_log(message):
+            nonlocal last_key
+            if worker.current_key and worker.current_key != last_key:
+                last_key = worker.current_key
+                self._send_to(conn, {"event": "task", "job_id": req["job_id"], "key": worker.current_key})
+            on_log(message)
+
+        worker.log.connect(task_log)
         worker.status.connect(on_status)
         last_preview = 0.0
 
@@ -635,23 +646,42 @@ class RunnerServer:
             "failures": list(worker.failures),
         }
 
-    def _run_engine(self, req: dict, stop_event: threading.Event, conn) -> dict:
-        from garden_pilot.ww.bridge import run_engine
+    def _run_test(self, req, stop_event, conn):
+        from garden_pilot.test_center import get_test_spec, run_test_spec
 
-        mode = str(req.get("mode") or "daily")
-        settings = dict(req.get("settings") or {})
-        on_log, _on_status = self._event_sender(conn, req["job_id"])
-        results: list = []
+        spec = get_test_spec(req.get("test_key"))
+        if spec.game != req.get("game_key"):
+            raise ValueError("测试项与子会话游戏不匹配")
+        log, status = self._event_sender(conn, req["job_id"])
+        if stop_event.is_set():
+            return {"ok": False, "stopped": True}
+        with self._sampling(req, conn, spec.game, 0.4):
+            result = run_test_spec(spec, on_log=log, on_status=status, stop_check=stop_event.is_set)
+        # 只传宿主构造测试报告所需的可序列化字段。
+        brief = {key: result.get(key) for key in ("ok", "stopped", "outcome", "evidence", "error", "safe")}
+        return {"ok": bool(result.get("ok")), "stopped": bool(result.get("stopped")),
+                "error": result.get("error") or "", "test_result": brief}
+
+    @contextmanager
+    def _sampling(self, req, conn, game, interval):
         finished = threading.Event()
+        log, _ = self._event_sender(conn, req["job_id"])
 
         def sample():
             from garden_pilot.evidence import WindowFrameSource
 
-            source = WindowFrameSource("wuthering", prefer_wgc=False)
+            source = WindowFrameSource(game)
+            last_reason = None
             try:
                 while not finished.is_set():
-                    self._send_preview(conn, req["job_id"], source())
-                    finished.wait(3)
+                    frame = source()
+                    reason = source.last_error
+                    if reason and reason != last_reason:
+                        log(f"子会话预览：{reason}")
+                    last_reason = reason
+                    if not finished.is_set() and frame is not None:
+                        self._send_preview(conn, req["job_id"], frame)
+                    finished.wait(interval)
             except Exception as exc:
                 self.log(f"engine preview: {exc}")
             finally:
@@ -660,10 +690,20 @@ class RunnerServer:
         sampler = threading.Thread(target=sample, daemon=True, name="EnginePreview")
         sampler.start()
         try:
-            ok = bool(run_engine(mode, settings, on_log, stop_event, results=results))
+            yield
         finally:
             finished.set()
             sampler.join(timeout=2)
+
+    def _run_engine(self, req: dict, stop_event: threading.Event, conn) -> dict:
+        from garden_pilot.ww.bridge import run_engine
+
+        mode = str(req.get("mode") or "daily")
+        settings = dict(req.get("settings") or {})
+        on_log, _on_status = self._event_sender(conn, req["job_id"])
+        results: list = []
+        with self._sampling(req, conn, "wuthering", 3):
+            ok = bool(run_engine(mode, settings, on_log, stop_event, results=results))
         return {
             "ok": ok,
             "stopped": bool(stop_event.is_set()),
@@ -692,12 +732,19 @@ class RunnerServer:
         module = importlib.import_module(mapping[game_key][0])
         launcher_fn = getattr(module, mapping[game_key][1])
         on_log, _on_status = self._event_sender(conn, req["job_id"])
-        ok = bool(launcher_fn(on_log, stop_event))
+        last_notice = ""
+
+        def launch_log(message):
+            nonlocal last_notice
+            last_notice = str(message)
+            on_log(message)
+
+        ok = bool(launcher_fn(launch_log, stop_event))
         return {
             "ok": ok,
             "stopped": bool(stop_event.is_set()),
             "cancelled": bool(stop_event.is_set()),
-            "error": "",
+            "error": last_notice if not ok and not stop_event.is_set() else "",
             "results": [],
             "failures": [],
         }

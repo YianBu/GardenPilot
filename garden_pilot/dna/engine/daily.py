@@ -622,6 +622,7 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
         phase = "navigate"
         clicked_200 = 0
         wait_until = 0.0
+        next_esc = 0.0
         while time.time() < deadline:
             texts = self._refresh_texts()
             names = self._names(texts)
@@ -690,7 +691,13 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
                     continue
                 self.sleep(0.8)
                 continue
-            self.sleep(0.8)
+            # 从大世界直接开始领奖（夜航手册已跳过）时先按 ESC 打开主菜单。
+            now = time.time()
+            if now >= next_esc:
+                self.log_info("每日领奖：打开主菜单")
+                self._open_menu()
+                next_esc = now + 2.0
+            self.sleep(0.4)
         self.log_info("每日领奖：超时，未确认全部领取")
         raise RuntimeError("每日领奖超时")
 

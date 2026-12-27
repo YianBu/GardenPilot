@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from garden_pilot.child_session.protocol import AGENT_VERSION
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -71,6 +72,22 @@ class SerialTests(unittest.TestCase):
             self.seq.advance_when_idle()
             pending.assert_called_once()
             self.win._finish_auto_sequence.assert_called_once()
+
+    def test_lock_retry_rechecks_original_keys_and_clears_wait_on_read_error(self):
+        win = self.win
+        win.auto_wait_previous = True
+        win._auto_wait_logged = 0
+        win._auto_lock.try_acquire.return_value = False
+        win._apply_one_off_skips.side_effect = [["daily"], None]
+        win.start_auto.side_effect = self.seq.start_auto
+        with patch("garden_pilot.orchestration.sequence.QTimer.singleShot") as timer:
+            self.seq.start_auto()
+            self.assertTrue(win._auto_waiting)
+            timer.call_args.args[1]()
+        self.assertEqual(win.auto_keys, ["dna_daily", "daily"])
+        win._apply_one_off_skips.assert_called_with(win.auto_keys)
+        self.assertFalse(win._auto_waiting)
+        win._begin_auto_sequence.assert_not_called()
 
     def test_lock_error_skips_launch(self):
         self.win._auto_lock.try_acquire.side_effect = OSError("mutex")
@@ -152,7 +169,7 @@ class RunnerFailureTests(unittest.TestCase):
     def test_cancel_during_ack_targets_only_sent_command(self):
         client = RunnerClient()
         client._sock, client._closed = Mock(), False
-        client._info = {"session": 7, "pid": 15, "version": 2}
+        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION}
         flag = threading.Event()
         with patch("garden_pilot.child_session.client.protocol.send_message",
                    side_effect=lambda *_: flag.set()) as send:
@@ -311,7 +328,7 @@ class LocationTests(unittest.TestCase):
     def send_frame(self, recorder):
         client = RunnerClient()
         client._sock, client._closed = object(), False
-        client._info = {"session": 7, "pid": 15, "version": 2}
+        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION}
         server = RunnerServer.__new__(RunnerServer)
         server.log = Mock()
         server._send_to = lambda conn, msg, payload: client._handler(msg, payload)

@@ -100,7 +100,11 @@ def main() -> int:
     parser.add_argument("--status-file", required=True)
     parser.add_argument("--close-on-finish", action="store_true")
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--skip", default="")
     args = parser.parse_args()
+    skip_steps = {
+        part.strip() for part in str(args.skip or "").split(",") if part.strip()
+    }
     run_week = week_key()
 
     stop_file = Path(args.stop_file).resolve()
@@ -275,6 +279,7 @@ def main() -> int:
         if args.task == "dna_daily":
             from garden_pilot.dna.engine.daily import (
                 DnaBardPoemClaimTask,
+                DnaClientEntryTask,
                 DnaDailyClaimTask,
                 DnaGuildClaimTask,
                 MODE_DEFENCE,
@@ -292,6 +297,23 @@ def main() -> int:
                 MODE_HEDGE if target == DNA_HEDGE else MODE_DEFENCE
                 for target in (dna_settings.targets or [DNA_HEDGE])
             ]
+
+            claims = (
+                ("claim", "今日行程", DnaDailyClaimTask, "daily_claimed"),
+                ("bard", "吟游诗集", DnaBardPoemClaimTask, "bard_claimed"),
+                ("guild", "协会", DnaGuildClaimTask, "guild_claimed"),
+            )
+            mijin_scheduled = (
+                "mijin" in dna_settings.extra_tasks
+                and run_week == week_key()
+                and weekly_due("dna_mijin")
+            )
+            battle_skip = "battle" in skip_steps
+            mijin_pending = mijin_scheduled and "mijin" not in skip_steps
+            if battle_skip:
+                print("夜航手册今日已完成，跳过战斗。", flush=True)
+                rows.append(result("battle", "夜航手册", "already", "今日已完成，已跳过", game="dna"))
+                target_modes = []
 
             entry = task
             for target_mode in target_modes:
@@ -379,12 +401,27 @@ def main() -> int:
                     rows.append(result("battle", label, "failed", "重试后未确认 3 轮", game="dna", attempts=5))
                     raise RuntimeError(f"每日{label}重试 5 次仍未完成")
 
-            claims = (
-                ("claim", "今日行程", DnaDailyClaimTask, "daily_claimed"),
-                ("bard", "吟游诗集", DnaBardPoemClaimTask, "bard_claimed"),
-                ("guild", "协会", DnaGuildClaimTask, "guild_claimed"),
-            )
+            claims_pending = [
+                key for key, _name, _cls, _flag in claims if key not in skip_steps
+            ]
+            if battle_skip and (claims_pending or mijin_pending):
+                # 战斗已跳过：只要登录进入大世界/主菜单，后续领奖与迷津自行导航。
+                client = app.get_onetime_task(DnaClientEntryTask)
+                task_holder["task"] = client
+                set_state("等待进入大世界")
+                _run_task_keep_runtime(app, client, stop_file, done)
+                if stop_file.exists():
+                    set_state("stopped")
+                    return 0
+                if _task_error(client):
+                    raise RuntimeError(_task_error(client))
+                set_state("已进入大世界")
+
             for index, (key, name, cls, flag) in enumerate(claims):
+                if key in skip_steps:
+                    print(f"{name}今日已完成，跳过领奖。", flush=True)
+                    rows.append(result(key, name, "already", "今日已完成，已跳过", game="dna"))
+                    continue
                 claim = app.get_onetime_task(cls)
                 task_holder["task"] = claim
                 set_state("每日领奖" if key == "claim" else name + "领奖")
@@ -407,25 +444,32 @@ def main() -> int:
                             continue
                         rows.append(result(key, name, "uncertain", exc, game="dna", attempts=attempt))
                         rows.extend(result(k, n, "blocked", "上一项未核验", game="dna", attempts=0)
-                                    for k, n, _, _ in claims[index+1:])
+                                    for k, n, _, _ in claims[index+1:] if k not in skip_steps)
                         raise
                     rows.append(result(key, name, "success", "领奖流程已核验", game="dna", attempts=attempt))
                     break
 
-            if "mijin" in dna_settings.extra_tasks and run_week == week_key() and weekly_due("dna_mijin"):
-                from garden_pilot.dna.engine.mijin import DnaMijinWeeklyTask
-                from garden_pilot.dna.settings import load_mijin_task_config
+            if mijin_scheduled:
+                if "mijin" in skip_steps:
+                    print("迷津今日已完成，跳过。", flush=True)
+                    rows.append(result(
+                        "dna_mijin", "迷津", "already", "今日已完成，已跳过",
+                        game="dna", weekly=True,
+                    ))
+                else:
+                    from garden_pilot.dna.engine.mijin import DnaMijinWeeklyTask
+                    from garden_pilot.dna.settings import load_mijin_task_config
 
-                weekly = app.get_onetime_task(DnaMijinWeeklyTask)
-                # 周常任务是 AutoMijinTask 的子类，gpcore 会读它自己那份旧配置
-                # （DnaMijinWeeklyTask.json）。设置页改的是 AutoMijinTask.json，
-                # 这里以设置页那份为准覆盖，轮次/超时/手法才跟界面一致。
-                try:
-                    for key, value in load_mijin_task_config().items():
-                        weekly.config[key] = value
-                except Exception as error:  # noqa: BLE001 - keep the task defaults
-                    print(f"迷津周常检查读取设置失败：{error}", flush=True)
-                run_mijin(weekly)
+                    weekly = app.get_onetime_task(DnaMijinWeeklyTask)
+                    # 周常任务是 AutoMijinTask 的子类，gpcore 会读它自己那份旧配置
+                    # （DnaMijinWeeklyTask.json）。设置页改的是 AutoMijinTask.json，
+                    # 这里以设置页那份为准覆盖，轮次/超时/手法才跟界面一致。
+                    try:
+                        for key, value in load_mijin_task_config().items():
+                            weekly.config[key] = value
+                    except Exception as error:  # noqa: BLE001 - keep the task defaults
+                        print(f"迷津周常检查读取设置失败：{error}", flush=True)
+                    run_mijin(weekly)
             success = True
         elif args.task == "dna_mijin":
             from garden_pilot.dna.engine.daily import DnaClientEntryTask

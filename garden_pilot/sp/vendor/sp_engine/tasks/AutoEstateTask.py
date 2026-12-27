@@ -1,6 +1,7 @@
 from time import monotonic
 
-from gpcore import BaseTask, og
+from gpcore import og
+from sp_engine.tasks.BaseSPTask import BaseSPTask
 from gpcore.ui.qt.kit import icon
 import psutil
 import pywintypes
@@ -11,11 +12,11 @@ from sp_engine.daily_flow.frame_gate import FrameGate
 from sp_engine.daily_flow.journal import ActionJournal, NoPendingJournal
 from sp_engine.estate_local import LocalInput, guard
 from sp_engine.estate_live import integrity
+from sp_engine.estate_reader import read_estate
 from sp_engine.estate_run import EstateRun
-from sp_engine.tasks.EstateTask import read_estate
 
 
-class AutoEstateTask(BaseTask):
+class AutoEstateTask(BaseSPTask):
     scope = '独立窗口'
     live = False
 
@@ -31,7 +32,7 @@ class AutoEstateTask(BaseTask):
         try:
             with acquire_window_lease() as lease:
                 try:
-                    journal = ActionJournal() if self.live else NoPendingJournal()
+                    journal = ActionJournal().for_module('estate') if self.live else NoPendingJournal()
                     if self.live:
                         journal.assert_clear()
                         driver = self.executor.interaction.estate_input()
@@ -85,6 +86,7 @@ class AutoEstateTask(BaseTask):
         og.my_app.ready.emit(None, result)
 
 
+# 自 #142 起不再注册为手动任务：地产收益由一键日常的城市地产模块领取，旧计划任务的编号和名称在 main 中拒绝启动。
 class GameEstateTask(AutoEstateTask):
     scope = '游戏窗口'
     live = True

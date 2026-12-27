@@ -90,6 +90,8 @@ class AutoLaneState:
         self.progress = SerialRun(tuple(task_keys), groups, self.started_at)
         self.active_label = ""
         self.active_game = ""
+        self.location = None
+        self.request = None
         self.release_wait: GameReleaseWait | None = None
         self.active_kind = ""  # starting/worker/engine/launcher
         self.executor = None  # 当前步骤的统一执行器（StepExecutor）

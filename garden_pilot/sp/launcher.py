@@ -55,15 +55,84 @@ def _apply_configured_launcher() -> None:
         os.environ["GARDENPILOT_SP_LAUNCHER_PATH"] = candidate
 
 
+def _launcher_processes():
+    """Only the SP launcher and its named monitor, never the game or a process tree."""
+    import psutil
+    from ..child_session.win_api import process_session_id
+
+    markers = get_game("sp").launcher_path_markers
+    for proc in psutil.process_iter(["name"]):
+        name = (proc.info.get("name") or "").casefold()
+        if name == "launcher.exe":
+            try:
+                path = proc.exe().casefold()
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                continue
+            if not any(marker in path for marker in markers):
+                continue
+        elif name not in ("silverpalacelaunchercn.exe", "silverpalacemonitorcn.exe"):
+            continue
+        session = process_session_id(proc.pid)
+        if session is not None:
+            yield proc, session
+
+
+def close_host_launcher(on_log, cancelled) -> None:
+    """Release the single-instance launcher on the host before child dispatch."""
+    import psutil
+    from ..child_session import in_runner, win_api
+
+    host = win_api.process_session_id(os.getpid())
+    if not host or in_runner():
+        raise RuntimeError("无法确认白银之城主桌面启动器所在会话")
+    for attempt in range(3):
+        if cancelled():
+            return
+        targets = [proc for proc, session in _launcher_processes() if session == host]
+        if not targets:
+            if attempt:
+                on_log("主桌面白银之城启动器已退出，继续在子会话启动。")
+            return
+        if attempt == 2:
+            raise RuntimeError("主桌面白银之城启动器仍在运行，已停止本次启动")
+        for proc in targets:
+            if cancelled():
+                return
+            try:
+                if not proc.is_running() or win_api.process_session_id(proc.pid) != host:
+                    continue
+                on_log(f"正在关闭主桌面白银之城启动器组件 {proc.info['name']}（{proc.pid}）")
+                proc.terminate()
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.AccessDenied as exc:
+                raise RuntimeError("权限不足，无法关闭主桌面白银之城启动器") from exc
+        psutil.wait_procs(targets, timeout=2.0)
+
+
+def _other_session_launcher() -> int | None:
+    from ..child_session.win_api import current_session_id
+
+    here = current_session_id()
+    return next((session for proc, session in _launcher_processes()
+                 if session != here and proc.info["name"].casefold() != "silverpalacemonitorcn.exe"), None)
+
+
 def launch_sp(
     on_log: Callable[[str], None],
     stop_event: threading.Event,
     timeout: float = 600.0,
 ) -> bool:
     """把白银之城从冷启动带到可见的游戏窗口（官方启动器 → 开始游戏）。"""
+    if stop_event.is_set():
+        return False
     if find_game_window("sp") is not None:
         on_log("白银之城已在运行，跳过启动。")
         return True
+    other = _other_session_launcher()
+    if other is not None:
+        on_log(f"白银之城启动器已在其他 Windows 会话 #{other} 运行，请退出该启动器后重试。")
+        return False
     from . import engine_config
 
     engine_config.prepare_paths()
@@ -73,7 +142,9 @@ def launch_sp(
     try:
         from sp_engine import launcher as sp_launcher
 
-        sp_launcher.start_game()
+        sp_launcher.start_game(stop_event=stop_event, timeout=timeout)
+        if stop_event.is_set():
+            return False
     except Exception as exc:  # noqa: BLE001 - surfaced to the task log
         on_log(f"启动白银之城失败：{exc}")
         return False

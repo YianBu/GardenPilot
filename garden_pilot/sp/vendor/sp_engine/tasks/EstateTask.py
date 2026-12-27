@@ -4,13 +4,7 @@ from gpcore import BaseTask, og
 from gpcore.ui.qt.kit import icon
 
 from sp_engine.estate import EstateSession, GUIDE, UNKNOWN, ESTATE, pair
-from sp_engine.estate_reader import inspect
-
-
-def read_estate(task, frame, threshold):
-    return inspect(frame, task.executor.feature_set,
-                   lambda img: task.ocr(frame=img, threshold=threshold),
-                   lambda line: task.executor.ocr_lib('default').ocr(line, det=False)[0])
+from sp_engine.estate_reader import read_estate
 
 
 class EstateTask(BaseTask):

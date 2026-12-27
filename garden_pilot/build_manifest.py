@@ -7,15 +7,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from .modules import REGISTRY
+from .modules.base import BundleModule
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
 
 
-def module_bundle_entries() -> tuple[
+def module_bundle_entries(modules: Iterable[BundleModule] | None = None) -> tuple[
     list[tuple[str, str]], list[str], list[str], list[str]
 ]:
     """汇总全部游戏模块的打包声明。
@@ -31,7 +33,7 @@ def module_bundle_entries() -> tuple[
     hidden: list[str] = []
     collect: list[str] = []
     pathex: list[str] = []
-    for module in REGISTRY.modules:
+    for module in REGISTRY.modules if modules is None else modules:
         for source, destination in module.bundle_dirs():
             path = PACKAGE_ROOT / source
             if path.is_dir():

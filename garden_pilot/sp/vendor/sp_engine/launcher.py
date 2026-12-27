@@ -148,18 +148,27 @@ def restore(hwnd):
     return False
 
 
-def start_game():
+def start_game(*, stop_event=None, timeout=600):
+    def stopped():
+        return stop_event is not None and stop_event.is_set()
+
     opened = False
-    deadline = time.monotonic() + 600
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if game_running():
+        if stopped() or game_running():
             return
         info = _launcher_control()
+        if stopped():
+            return
         if info.get("ambiguous", False) or "launcher_found" not in info:
             raise RuntimeError(info.get("reason", "无法确认启动器窗口"))
         if not info["launcher_found"]:
             if not opened and not game_running():
                 path = launcher_path()
+                if stopped():
+                    return
+                if time.monotonic() >= deadline:
+                    break
                 subprocess.Popen([str(path)], cwd=path.parent)
                 opened = True
         else:
@@ -169,13 +178,18 @@ def start_game():
                 and not restore(info["hwnd"])
                 and info.get("startable", False)
             ):
-                if game_running():
+                if game_running() or stopped():
                     return
+                if time.monotonic() >= deadline:
+                    break
                 result = _launcher_control(invoke=True)
                 if not result.get("invoked", False):
                     raise RuntimeError(result.get("reason", "启动器点击失败"))
                 return
-        time.sleep(1)
+        if stop_event is None:
+            time.sleep(1)
+        elif stop_event.wait(1):
+            return
     raise RuntimeError("启动器未就绪，请检查登录或更新进度")
 
 
@@ -195,9 +209,14 @@ def game_geometry():
 
 
 def connect_task():
-    from sp_engine.windows import connect_game, prepare_desktop
+    from sp_engine.windows import connect_game
 
-    prepare_desktop()
+    try:
+        from sp_engine.windows import prepare_desktop
+
+        prepare_desktop()
+    except ImportError:
+        pass
 
     running = game_running()
     if not running:
@@ -218,12 +237,48 @@ def connect_task():
     raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 
 
+def _global_title_point(boxes):
+    """按简中标题和侧栏识别。区服栏只核对布局，不匹配区服名称。"""
+    from sp_engine.title_readonly import TITLE_ENTRY_CENTER
+    labels = set()
+    server_labels = 0
+    prompts = []
+    for b in boxes:
+        name = ''.join(b.name.split())
+        x, y = b.x + b.width / 2, b.y + b.height / 2
+        if 1800 < x < 1910 and 210 < y < 620 and name in ('公告', '设置', '登出', '修复'):
+            labels.add(name)
+        elif (860 < x < 1060 and 850 < y < 920 and 0 < b.width <= 360 and 0 < b.height <= 50):
+            server_labels += 1
+        elif 820 < x < 1100 and 400 < y < 560 and name == '白银之城':
+            labels.add(name)
+        elif name.upper() == 'CLICKTOSTART':
+            prompts.append(b)
+        elif b.x < 1650 and b.x + b.width > 270 and b.y < 975 and b.y + b.height > 140:
+            return None
+    if server_labels > 1 or len(labels) != 5:
+        return None
+    if prompts:
+        # 区服条在提示下方；国内标题判定会把它当弹窗，独立检查提示范围。
+        if len(prompts) != 1:
+            return None
+        b = prompts[0]
+        if (b.confidence >= .9 and b.x >= 640 and b.x + b.width <= 1280
+                and 580 < b.y and b.y + b.height < 840 and b.width >= 100 and b.height >= 12):
+            return (round(b.x + b.width / 2), round(b.y + b.height / 2))
+        return None
+    # 提示未出现时，仍需看到唯一的区服栏，避免把加载过程当作可唤醒的标题。
+    return TITLE_ENTRY_CENTER if server_labels else None
+
+
 def enter_game(interaction, task, *, already_running):
-    from sp_engine.title_entry import (
+    from sp_engine.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
-        _task_start_page,
-        _title_entry_snapshot,
+        YOUNG_PROCESS,
+        task_start_page as _task_start_page,
+        title_entry_snapshot as _title_entry_snapshot,
+        title_screen,
     )
 
     from sp_engine.daily_flow.frame_gate import FrameGate
@@ -232,13 +287,38 @@ def enter_game(interaction, task, *, already_running):
         WindowTemporarilyBlocked,
         wait_until_ready,
     )
+    from sp_engine.monthly_card import MonthlyCard
 
     driver = interaction.foreground_input()
+    identity = getattr(driver, 'identity', None)
+    international = game_start._global_install(getattr(identity, 'path', None))
+
+    def title_target(frame):
+        if international:
+            from sp_engine.title_readonly import title_screen as _title_screen
+            state, boxes = _title_screen(frame, task)
+            return _global_title_point(boxes) if state == 'other' else None
+        return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, task) else None
+
+    class TitleChanged(Exception):
+        """国际服标题特效造成短暂漏识别，按下前重新等待。"""
+
+    def still_loading(frame):
+        """玩家自己开了游戏就点「运行」：进程刚启动，画面又认不出来，按加载处理。"""
+        age = time.time() - getattr(identity, 'started', 0)
+        return 0 <= age < YOUNG_PROCESS and title_screen(frame, task)[0] in ('other', 'unreadable')
+
+    def matches(frame):
+        current = title_target(frame)
+        return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
+
     try:
         deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
         previous = None
         attempts = 0
+        waiting = False
         retry_at = 0
+        card = MonthlyCard(task)
 
         gate = FrameGate()
 
@@ -249,7 +329,9 @@ def enter_game(interaction, task, *, already_running):
 
         def guard():
             driver.check()
-            if not _title_entry_snapshot(next_frame(), task):
+            if not matches(next_frame()):
+                if international:
+                    raise TitleChanged
                 raise RuntimeError("登录画面已变化，取消点击")
 
         def still_bound():
@@ -260,11 +342,11 @@ def enter_game(interaction, task, *, already_running):
                 pass
 
         def recovered():
-            from sp_engine.estate_live import recovery_probe
+            from sp_engine.estate_live import window_ready
 
-            # 与一键日常相同：尝试恢复原窗口并等待连续 2 秒可用，并复查被遮挡的点击位置。
+            # 与一键日常相同：只读等待原窗口连续 2 秒可用，并复查被遮挡的点击位置。
             return wait_until_ready(
-                recovery_probe(),
+                window_ready,
                 check=still_bound,
                 sleep=task.sleep,
                 clock=time.monotonic,
@@ -277,33 +359,47 @@ def enter_game(interaction, task, *, already_running):
             try:
                 driver.check()
                 frame = next_frame()
-                # 游戏已运行时，仅在标题页进入登录流程。
+                # 游戏已运行时，仅在标题页或月卡弹窗进入登录流程。
                 if already_running:
-                    if not _title_entry_snapshot(frame, task):
+                    if title_target(frame) or card.target(frame):
+                        already_running = False
+                    elif not still_loading(frame):
                         return
-                    already_running = False
+                    else:
+                        if not waiting:
+                            waiting = True
+                            task.log_info("游戏刚启动，还在加载，等待进入游戏")
+                        task.sleep(1)
+                        continue
                 page = _task_start_page(frame, task)
                 if page and page == previous:
                     driver.check()
                     task.log_info(f"已确认游戏页面 {page}")
                     return
                 previous = page
+                if card.after_esc() or (not page and card.handle(frame, driver, next_frame)):
+                    deadline = max(deadline, card.until)
+                    task.sleep(1)
+                    continue
                 if (
                     not page
+                    and not card.sent
                     and attempts < 2
                     and time.monotonic() >= retry_at
-                    and _title_entry_snapshot(frame, task)
+                    and (point := title_target(frame))
                 ):
                     task.log_info("识别到标题页，等待 3 秒复核")
                     task.sleep(3)
                     driver.check()
-                    if not _title_entry_snapshot(next_frame(), task):
+                    if not matches(next_frame()):
                         continue
                     # 前台输入只在按下鼠标前抛出 WindowTemporarilyBlocked（LiveInput 的
                     # check/clickable/遮挡检查，ok-script 的 click 先调 clickable 再按下），
                     # 此时未发出点击，不计次。按下后的其他异常直接抛出，不会补点。
                     try:
-                        driver.click_client("title_entry", TITLE_ENTRY_CENTER, guard)
+                        driver.click_client("title_entry", point, guard)
+                    except TitleChanged:
+                        continue
                     except WindowTemporarilyBlocked:
                         task.log_info("进入点击前失焦或被遮挡，未发出点击")
                         raise
@@ -334,8 +430,7 @@ def enter_game(interaction, task, *, already_running):
 
 def install_task_entry(*, already_running):
     from gpcore.task.TaskExecutor import TaskExecutor
-    from sp_engine.title_entry import _task_needs_title_entry
-    from sp_engine.windows import focus_game
+    from sp_engine.child_title import _task_needs_title_entry
 
     original = TaskExecutor._prepare_task_for_run
 
@@ -349,12 +444,13 @@ def install_task_entry(*, already_running):
         original(executor, is_trigger_task)
         interaction = executor.interaction
         hwnd = interaction.capture.hwnd_window.hwnd
-        task.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
+        task.log_info(f"游戏截图已连接 hwnd={hwnd}（后台键鼠，不强制切前台）")
         try:
-            focus_game(hwnd)
-        except RuntimeError:
-            # 后台键鼠：窗口消息点击不依赖前台，切前台失败也继续执行。
-            task.log_info("未能切到前台，继续以窗口消息方式操作")
+            from sp_engine.estate_live import _request_focus
+
+            _request_focus(hwnd)
+        except Exception:
+            pass
         enter_game(interaction, task, already_running=already_running)
 
     TaskExecutor._prepare_task_for_run = prepare

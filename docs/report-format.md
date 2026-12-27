@@ -1,11 +1,31 @@
 # 运行报告格式（report.json / history.json）
 
-每次运行（手动、计划、测试页）都会在报告目录写出三份机器可读产物，供 GPT / 修复 agent /
-离线回放对接：
+手动运行、计划与测试页的报告目录包含以下机器可读文件，供离线诊断和回放使用。
 
 - `logs/reports/<report_id>-<label>/report.json`：完整结构化报告（schema 2）。
 - `logs/reports/history.json`：`{"reports": [...]}` 摘要索引（每次运行追加一条）。
 - `logs/reports/<...>/evidence/evidence.json`：事件短片索引（有取证事件时存在）。
+- `logs/reports/<...>/timings.json` 保存已测得的阶段耗时，旧版可缺省。
+
+## timings.json
+
+使用单调时钟记录经过时间。同一步骤内的重复阶段会累加，未发生的阶段省略。该文件独立写入，保存失败不改变任务结果，主报告仍使用 schema 2。
+
+```json
+{"schema": 1, "phases_ms": {"resource_wait": 1250, "execution": 6523.4, "report_write": 37}}
+```
+
+| 阶段 | 计时范围 |
+| --- | --- |
+| `resource_wait` | 首步等待计划队列或运行锁，以及后续步骤等待上一执行器释放、重试和调度间隔 |
+| `launch` | 独立启动器执行到退出交接，含该启动器内的跨会话预处理 |
+| `execution` | 启动任务或引擎执行器至收到首次有效结果，包含执行器内部启动、通信和清理 |
+| `close` | 单独发起的上款游戏释放或本步结束后退出确认，含退出前取证 |
+| `report_write` | 写入报告并更新历史索引，不含取证停止、耗时文件自身写入和过期清理 |
+
+`python -m garden_pilot.run_timing [报告根目录]` 读取每个子目录的主报告和阶段文件。分组键为 `kind`、有序 `task_keys`、`run_location.desktop` 和 `outcome`。各阶段独立统计有效样本数、中位数和最近秩 P95（升序第 ⌈0.95 × 样本数⌉ 项）。缺失或无效值不计入样本。旧报告、尚未写完的文件和没有生成报告的取消操作不会产生零耗时样本。
+
+上述阶段覆盖的时间区间与主报告的起止时间不同，不能将各项相加替代 `duration_seconds`。对比两批结果时，应另行确认机器、任务设置、游戏版本与网络条件相同。
 
 ## report.json
 

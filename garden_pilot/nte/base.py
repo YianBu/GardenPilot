@@ -661,6 +661,18 @@ class NteTask(PilotTask):
                 return False
             self.sleep(0.25)
 
+    def _phone_menu_visible(self) -> bool:
+        # The animated phone can briefly resemble the HP slash. Require the
+        # menu header as well as a phone icon or multiple menu labels.
+        if self.recognizer is None or not self.has_text(
+            "猎人等级", "獵人等級", region=(0.32, 0.05, 0.68, 0.16)
+        ):
+            return False
+        if self.find("esc_option", threshold=0.55, box=(0.72, 0.63, 0.97, 0.93)):
+            return True
+        text = "".join(box.name for box in self.texts((0.73, 0.41, 0.97, 0.78)))
+        return sum(word in text for word in ("商城", "角色", "公告", "羁遇", "编队", "好友", "时间系统")) >= 2
+
     def ensure_main(self, time_out: float = 600.0) -> None:
         """Wait for the world, logging in automatically when necessary.
 
@@ -678,6 +690,8 @@ class NteTask(PilotTask):
         last_notice = 0.0
         esc_attempts = 0
         esc_pause_logged = False
+        menu_closes = 0
+        next_menu_check = 0.0
         while time.time() < deadline:
             self.check_stop()
             if not self.refresh_quiet() or not self.frame_ready():
@@ -689,6 +703,20 @@ class NteTask(PilotTask):
                 continue
             if self.dismiss_obtained_popup():
                 continue
+            now = time.time()
+            if (esc_attempts or self._login_active) and now >= next_menu_check:
+                next_menu_check = now + 2.0
+                if self._phone_menu_visible() and not self.is_startup_screen() and not self.is_login_screen():
+                    if menu_closes < 2 and now - last_esc >= 1.5:
+                        self.log_info("识别到手机菜单，按 Esc 返回大世界")
+                        self.press_foreground("esc")
+                        last_esc = time.time()
+                        menu_closes += 1
+                        # No blind Esc after this one: the HUD fades in slowly.
+                        esc_attempts = 6
+                        esc_pause_logged = True
+                    self.sleep(1.5)
+                    continue
             if self.is_in_team():
                 if self.is_startup_screen() or self.is_login_screen():
                     # A cold launch can briefly match the health bar on the
@@ -702,10 +730,10 @@ class NteTask(PilotTask):
                         self.log_info("正在等待异环登录与资源校验完成…")
                     self.sleep(1.0)
                     continue
-                if self._login_active:
-                    self._login_active = False
-                    self.log_info("异环自动登录完成，已进入大世界")
-                if self.confirm_world():
+                if self.confirm_world() and not self._phone_menu_visible():
+                    if self._login_active:
+                        self._login_active = False
+                        self.log_info("异环自动登录完成，已进入大世界")
                     return
                 continue
             if self.handle_login_prompt():

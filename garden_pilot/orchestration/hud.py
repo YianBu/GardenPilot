@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
+from ..games import get_game
 from ..run_hud import HudRow, hud_group_rows
-from ..tasks import schedule_plan_name, task_names
+from ..tasks import get_spec, schedule_plan_name, task_names
 from .plan import worker_execution_order
 
 
@@ -21,17 +22,14 @@ def worker_keys(keys) -> list[str]:
     return worker_execution_order(keys)
 
 
-def queued_rows(schedule_queue) -> list[HudRow]:
-    rows: list[HudRow] = []
-    for plan in list(schedule_queue or []):
-        label = str(getattr(plan, "name", "") or "").strip()
-        if not label:
-            label = (
-                schedule_plan_name(getattr(plan, "active_task_keys", []) or [])
-                or "计划任务"
-            )
-        rows.append(HudRow(label, "", "pending", ""))
-    return rows
+def _game_title(keys, current_key=""):
+    key = current_key or next(iter(keys), "")
+    if key:
+        try:
+            return get_game(get_spec(key).game).name
+        except KeyError:
+            pass
+    return ""
 
 
 def child_session_row(
@@ -85,9 +83,8 @@ def parallel_snapshot(
     *,
     background_plan_name: str = "",
     release_pending=(),
-    schedule_queue=(),
 ) -> dict:
-    title = str(run.plan_name or background_plan_name or "")
+    title = ""
     rows: list[HudRow] = []
     order = {key: index for index, key in enumerate(run.auto_keys)}
 
@@ -109,6 +106,7 @@ def parallel_snapshot(
         if lane.active_kind or lane.current_kind or lane.current_keys:
             kind = lane.current_kind or "worker"
             current_key = str(getattr(lane.worker, "current_key", "") or "")
+            title = _game_title(lane.current_keys, current_key)
             rows.extend(
                 hud_group_rows(
                     kind,
@@ -118,12 +116,8 @@ def parallel_snapshot(
                     detail=detail,
                 )
             )
-        if lane.stopping:
-            continue
-        for group_kind, group_keys in lane.groups:
-            rows.extend(hud_group_rows(group_kind, group_keys, state="pending"))
-    rows.extend(queued_rows(schedule_queue))
-    final_title = title or schedule_plan_name(run.auto_keys) or "计划任务"
+            break
+    final_title = run.plan_name or background_plan_name or title or "任务"
     return {
         "caption": "running",
         "title": title,
@@ -140,9 +134,8 @@ def running_snapshot(state) -> dict:
             run,
             background_plan_name=state._background_plan_name,
             release_pending=state._lane_release_pending,
-            schedule_queue=state._schedule_queue,
         )
-    title = str(state._background_plan_name or "")
+    title = ""
     rows: list[HudRow] = []
     run_label = ""
     test_spec = getattr(state, "_test_spec", None)
@@ -153,6 +146,7 @@ def running_snapshot(state) -> dict:
         )
     elif state.ww_engine_worker is not None:
         label = state._active_ww_engine_label or "鸣潮每日"
+        title = _game_title(getattr(state, "_active_engine_keys", None) or ["daily"])
         run_label = label
         status_label = state.active_ww_engine_status_label
         detail = status_label.text() if status_label is not None else ""
@@ -164,6 +158,7 @@ def running_snapshot(state) -> dict:
             rows.append(HudRow(label, "", "running", "stop"))
     elif state.nte_launch_worker is not None:
         keys = worker_keys(state._nte_launch_keys)
+        title = _game_title(keys)
         run_label = schedule_plan_name(keys) or task_names(keys)
         rows.extend(
             hud_group_rows(
@@ -172,6 +167,10 @@ def running_snapshot(state) -> dict:
         )
     elif state.worker is not None:
         keys = worker_keys(state.worker.task_keys)
+        current = str(getattr(state.worker, "current_key", "") or "")
+        title = _game_title(keys, current)
+        if title:
+            keys = [key for key in keys if _game_title([key]) == title]
         run_label = str(getattr(state, "_active_run_label", "") or "") or (
             schedule_plan_name(keys) or task_names(keys)
         )
@@ -180,20 +179,20 @@ def running_snapshot(state) -> dict:
                 "worker",
                 keys,
                 state="running",
-                current_key=str(getattr(state.worker, "current_key", "") or ""),
+                current_key=current,
                 detail=str(getattr(state, "_last_schedule_status", "") or ""),
             )
         )
+    elif state._auto_sequence_active and state._auto_release_pending and getattr(state, "_active_auto_game", ""):
+        title = run_label = get_game(state._active_auto_game).name
+        rows.append(HudRow("等待游戏退出…", "", "running", "stop"))
     elif state._auto_sequence_active and state._active_auto_step is not None:
         kind, keys = state._active_auto_step
+        title = _game_title(keys)
         run_label = schedule_plan_name(keys) or task_names(keys)
         detail = "等待游戏退出…" if state._auto_release_pending else ""
         rows.extend(hud_group_rows(kind, keys, state="running", detail=detail))
-    if state._auto_sequence_active:
-        for kind, keys in state._auto_plans:
-            rows.extend(hud_group_rows(kind, keys, state="pending"))
-    rows.extend(queued_rows(getattr(state, "_schedule_queue", []) or []))
-    final_title = title or run_label or "任务"
+    final_title = state._background_plan_name or run_label or "任务"
     failed = bool(getattr(state, "_run_failed", False)) or (
         bool(state._auto_sequence_active) and bool(getattr(state, "_auto_run_failed", False))
     )

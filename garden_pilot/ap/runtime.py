@@ -13,6 +13,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, Signal, Slot
 
 from .. import vendor_engine
+from ..engine_scope import engine_entry
 from ..orchestration.steps import LauncherStepExecutor
 from ..paths import LOG_DIR
 from . import engine_config
@@ -69,6 +70,7 @@ def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, 
     return configs
 
 
+@engine_entry(rejected=vendor_engine.rejected_task)
 def run_ap_task(
     task_key: str,
     settings: ApSettings | None = None,
@@ -81,6 +83,8 @@ def run_ap_task(
     test_mode: bool = False,
 ) -> dict:
     """Run one vendored 蓝色星原 task headlessly; returns a result dict."""
+    if test_mode and task_key not in ("ap_commission_daily", "ap_home_order"):
+        raise ValueError("该任务没有免消耗测试入口")
     if task_key not in engine_config.TASK_CLASSES:
         on_log(f"未知的蓝色星原任务：{task_key}")
         return {"ok": False, "stopped": False, "error": f"未知任务 {task_key}", "info": {}}
@@ -101,6 +105,8 @@ def run_ap_task(
 
     def prepare(task, app) -> None:
         engine_config.apply_task_config(app, configs)
+        target = engine_config.TASK_CLASSES[task_key][1]
+        vendor_engine.require_task_config(task, target, configs[target])
 
     result = vendor_engine.run_headless_task(
         label=f"蓝色星原-{label}",
@@ -121,8 +127,15 @@ def _task_outcome(task_key: str, result: dict, *, test_mode: bool = False) -> di
     info = result.get("info") or {}
     result["evidence"] = str(info.get("委托每日结算") or info.get("订单测试") or "")
     if test_mode and result.get("ok") and not result.get("stopped"):
-        if not result["evidence"]:
-            result.update(ok=False, error="测试未产出核对结果")
+        expected = {
+            "ap_commission_daily": ("委托每日结算", "单人挑战按钮已识别 · 停在开战前（未消耗体力）"),
+            "ap_home_order": ("订单测试", "只读扫描，未提交、未刷新（不消耗材料）"),
+        }
+        key, receipt = expected.get(task_key, ("", ""))
+        text = str(info.get(key) or "")
+        if not receipt or not text.startswith("测试模式：") or receipt not in text:
+            result.update(ok=False, error="未确认免消耗测试通过：" + (text or "缺少预览回执"))
+        result["evidence"] = text
         return result
     if task_key != "ap_daily" or not result.get("ok") or result.get("stopped"):
         return result

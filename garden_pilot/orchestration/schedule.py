@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,6 +28,14 @@ class Dispatch:
     selection: Selection
 
 
+@dataclass(frozen=True)
+class ScheduleSnapshot:
+    now: datetime
+    plans: tuple[Plan, ...]
+    one_offs: tuple[OneOffPlan, ...]
+    reset_hour: int
+
+
 @dataclass
 class ScheduleQueue:
     waiting: list[Item] = field(default_factory=list)
@@ -45,6 +54,7 @@ class ScheduleQueue:
             if item is not None:
                 updated = copy(item)
                 updated._queued_for = getattr(queued, "_queued_for", None)
+                updated._queued_at = getattr(queued, "_queued_at", None)
                 kept.append(updated)
         self.waiting[:] = kept
 
@@ -64,28 +74,50 @@ class ScheduleQueue:
             key = occurrence_key(item, today)
             if key in self.seen:
                 continue
-            self.seen.add(key)
             candidate = copy(item)
             candidate._queued_for = item.scheduled_at() if single else item.scheduled_today(now)
             if queue_expired(candidate, now, reset_hour):
+                self.seen.add(key)
                 log(f"计划「{item.name}」触发时间已跨过有效期，跳过旧任务。")
                 continue
-            if marked(item) or (active_marker and active_marker == item.id) or (type(item), item.id) in queued:
+            already_marked = marked(item)
+            self.seen.add(key)
+            if already_marked or (active_marker and active_marker == item.id) or (type(item), item.id) in queued:
                 continue
             if busy:
                 if not item.wait_previous:
                     log(f"{_label(item)}「{item.name}」到点时另一个 GardenPilot 任务正在运行，本次跳过。")
                     continue
                 log(f"{_label(item)}「{item.name}」等待当前任务完成后执行。")
+            candidate._queued_at = time.monotonic()
             self.waiting.append(candidate)
             queued.add((type(item), item.id))
 
     def next_request(self, one_offs, day: str, marked: Callable) -> Dispatch | None:
         while self.waiting:
-            item = self.waiting.pop(0)
-            if not marked(item):
-                return Dispatch(item, select_plan(item, day, one_offs))
+            item = self.waiting[0]
+            if marked(item):
+                self.waiting.pop(0)
+                continue
+            selection = select_plan(item, day, one_offs)
+            self.waiting.pop(0)
+            return Dispatch(item, selection)
         return None
+
+    def dispatch(self, snapshot: ScheduleSnapshot, *, marked, selected, mark_done, start, log) -> bool:
+        """一次最多尝试启动一项。返回 False 表示队列已耗尽，可以处理延后任务。"""
+        day = snapshot.now.date().isoformat()
+        while request := self.next_request(snapshot.one_offs, day, marked):
+            item = request.item
+            selected(request.selection, item.name)
+            if not request.selection.keys:
+                mark_done(item.id)
+                log(f"一次性计划接管：主计划「{item.name}」今日由一次性计划执行，跳过本次运行。")
+                continue
+            started = start(list(request.selection.keys), item.name, marker=item.id, plan=item)
+            self.after_attempt(item, started, log)
+            return True
+        return False
 
     def after_attempt(self, item: Item, started: bool, log: Callable):
         """锁冲突时等待项回队首。同一批中不等待的其余项按原规则跳过。"""

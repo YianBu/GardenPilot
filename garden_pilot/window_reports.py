@@ -9,6 +9,7 @@ from garden_pilot.background_task import BackgroundTask
 from garden_pilot.modules import REGISTRY
 from garden_pilot.orchestration import summary as orch_summary
 from garden_pilot.results import task_result
+from garden_pilot.run_timing import StepTiming
 from garden_pilot.run_reports import (
     DAILY_TASK_KEYS,
     RunReportRecorder,
@@ -86,6 +87,7 @@ class ReportsWindowMixin:
             self.append_log(f"取证录制未启用：{exc}")
 
     def _begin_report(self, label: str, task_keys, game_keys) -> None:
+        self._report_ticket = object()
         old = self.report_recorder
         if old is not None:
             BackgroundTask(self).start(lambda _log: old.finish("stopped"))
@@ -93,6 +95,9 @@ class ReportsWindowMixin:
         location = getattr(self, "_run_location", None)
         remote = bool(location and location.remote)
         self.report_recorder.location = location
+        timing = getattr(self, "_step_timing", None)
+        if isinstance(timing, StepTiming):
+            self.report_recorder.timing = timing
         self.report_recorder.start(capture=not remote)
         if not remote:
             self._attach_report_evidence(self.report_recorder, game_keys)
@@ -113,6 +118,10 @@ class ReportsWindowMixin:
     def _report_start_failure(self, keys, message):
         auto = self._auto_sequence_active
         self.report_recorder = self._unstarted_report(keys, message, scheduled=auto)
+        timing = getattr(self, "_step_timing", None)
+        if isinstance(timing, StepTiming):
+            self.report_recorder.timing = timing
+        self.report_recorder.location = getattr(self, "_run_location", None)
         self._finish_report("failed", message, blocking=True)
 
     def _finish_report_recorder(
@@ -122,6 +131,7 @@ class ReportsWindowMixin:
         error: str = "",
         on_done=None,
         blocking: bool = False,
+        is_current=None,
     ) -> None:
         """Finalize one recorder off the GUI thread and report the summary via on_done."""
         if recorder is None:
@@ -159,6 +169,8 @@ class ReportsWindowMixin:
             return path, daily_path
 
         def complete(value) -> None:
+            if is_current is not None and not is_current():
+                return
             path, daily_path = value if value else ("", "")
             if path:
                 self._last_report_path = path
@@ -201,12 +213,19 @@ class ReportsWindowMixin:
         recorder = self.report_recorder
         self.report_recorder = None
         self._run_failed = False
-        batch = self._auto_summaries if self._auto_sequence_active else None
+        ticket = self._report_ticket = object()
+        auto = self._auto_sequence_active
+        batch = self._auto_summaries if auto else None
+
+        def current():
+            # 写盘可以继续，旧结果不能覆盖最新报告、发送手动通知或推进下一轮。
+            return (self._report_ticket is ticket and self._auto_sequence_active == auto
+                    and (not auto or self._auto_summaries is batch))
 
         def complete(summary) -> None:
-            # 写盘期间旧计划可能已停止，不能把结果或推进回调交给下一轮。
-            if self._auto_sequence_active and self._auto_summaries is not batch:
+            if not current():
                 return
+            self._report_ticket = None
             if summary is not None:
                 if self._auto_sequence_active and self._parallel_run is None:
                     if summary["outcome"] == "failed":
@@ -217,4 +236,6 @@ class ReportsWindowMixin:
             if on_done is not None:
                 on_done()
 
-        self._finish_report_recorder(recorder, outcome, error, on_done=complete, blocking=blocking)
+        self._finish_report_recorder(
+            recorder, outcome, error, on_done=complete, blocking=blocking, is_current=current
+        )
