@@ -1,6 +1,7 @@
 """Offline checks for the home planner, with isolated ledgers and no game input."""
 
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -194,3 +195,32 @@ class HomePlanTest(unittest.TestCase):
             RuntimeMixin.long_press_drag(self.task, (0.2, 0.5), (0.3, 0.5))
         self.task.executor.interaction.mouse_up.assert_called_once_with(key="left")
         self.task.smooth_drag.assert_not_called()
+
+    def test_ui_reset_button_restores_default_ratios(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from garden_pilot.ap.ui import home as home_ui
+
+        app = QApplication.instance() or QApplication([])
+        path = self.root / "ap.json"
+        settings.save_settings(
+            settings.ApSettings(home_adjust_farm=True, home_crop_ratios={"金麦": 2}), path
+        )
+        saved = []
+        with (
+            patch.object(home_ui, "load_settings", lambda: settings.load_settings(path)),
+            patch.object(home_ui, "save_settings", lambda s: (saved.append(s), settings.save_settings(s, path))),
+        ):
+            page = home_ui.ApHomePage()
+            self.addCleanup(page.deleteLater)
+            self.assertTrue(page.ratio_box.isVisibleTo(page))
+            self.assertEqual(page.crop_ratios["金麦"].value(), 2)
+            self.assertEqual(page.crop_ratios["派派"].value(), 0)
+            page.reset_ratios_button.click()
+            app.processEvents()
+        self.assertEqual(
+            {name: field.value() for name, field in page.crop_ratios.items() if field.value()},
+            settings.DEFAULT_HOME_CROP_RATIOS,
+        )
+        self.assertEqual(saved[-1].home_crop_ratios, settings.DEFAULT_HOME_CROP_RATIOS)
+        self.assertEqual(settings.load_settings(path).home_crop_ratios, settings.DEFAULT_HOME_CROP_RATIOS)

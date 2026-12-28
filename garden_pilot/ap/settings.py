@@ -102,6 +102,11 @@ def commission_group(target: str) -> tuple[str, tuple[str, ...]]:
     return COMMISSION_GROUPS[0][0], COMMISSION_GROUPS[0][2]
 
 
+DEFAULT_HOME_CROP_RATIOS: dict[str, int] = {
+    "金麦": 9, "红茄": 6, "派派": 6, "新月薯": 6, "丰盈玉米": 3, "狼椒": 3, "糖心包菜": 1,
+}
+
+
 @dataclass
 class ApSettings:
     """蓝色星原每日任务与家园模块设置。"""
@@ -114,9 +119,7 @@ class ApSettings:
     home_seed_threshold: int = 0
     home_auto_add_seeds: bool = False
     home_adjust_farm: bool = False
-    home_crop_ratios: dict[str, int] = field(default_factory=lambda: {
-        "金麦": 9, "红茄": 6, "派派": 6, "新月薯": 6, "丰盈玉米": 3, "狼椒": 3, "糖心包菜": 1
-    })
+    home_crop_ratios: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_HOME_CROP_RATIOS))
     home_shiny_treasure: bool = False
     commission_target: str = "银光闪闪"
     commission_in_game_auto: bool = False

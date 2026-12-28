@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...ui_common import TaskLogPanel, append_log_line, repolish
-from ..settings import SEED_KEYS, load_settings, save_settings
+from ..settings import DEFAULT_HOME_CROP_RATIOS, SEED_KEYS, load_settings, save_settings
 
 
 class ApHomePage(QWidget):
@@ -137,7 +137,19 @@ class ApHomePage(QWidget):
         ratio_hint = QLabel("按库存和比例轮选作物，可能取出和放入种子。0 表示不选，开启后暂停一键添加。")
         ratio_hint.setWordWrap(True)
         ratio_hint.setObjectName("hint")
-        ratios.addWidget(ratio_hint, 0, 0, 1, 6)
+        ratio_head = QHBoxLayout()
+        ratio_head.setContentsMargins(0, 0, 0, 0)
+        ratio_head.setSpacing(8)
+        ratio_head.addWidget(ratio_hint, 1)
+        self.reset_ratios_button = QPushButton("恢复默认")
+        self.reset_ratios_button.setObjectName("daLink")
+        self.reset_ratios_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_ratios_button.setFlat(True)
+        self.reset_ratios_button.setAccessibleName("恢复默认产物比例")
+        self.reset_ratios_button.setToolTip("把各作物的产物比例恢复为默认配置。")
+        self.reset_ratios_button.clicked.connect(self._reset_ratios)
+        ratio_head.addWidget(self.reset_ratios_button, 0, Qt.AlignmentFlag.AlignTop)
+        ratios.addLayout(ratio_head, 0, 0, 1, 6)
         self.crop_ratios = {}
         for index, seed in enumerate(SEED_KEYS):
             name = seed.removesuffix("种子")
@@ -220,6 +232,13 @@ class ApHomePage(QWidget):
         )
         for check in self.seed_checks.values():
             check.setEnabled(enabled)
+
+    def _reset_ratios(self) -> None:
+        for name, field in self.crop_ratios.items():
+            field.blockSignals(True)
+            field.setValue(DEFAULT_HOME_CROP_RATIOS.get(name, 0))
+            field.blockSignals(False)
+        self._save()
 
     def _save(self, *_args) -> None:
         if self._loading:
