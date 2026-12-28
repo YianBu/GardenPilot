@@ -1,5 +1,5 @@
 """只从已确认的大世界、主菜单或漫游页前往历练。"""
-from time import monotonic
+from sp_engine.daily_flow.reconnect import monotonic
 
 from sp_engine.daily_flow.menu import TODO_LOCKED
 from sp_engine.daily_flow.modules.pc_ui import read_pc

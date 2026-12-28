@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -36,7 +35,7 @@ from ...capture import create_capture
 from ...features import TemplateSet
 from ...games import get_game
 from ...paths import TEMPLATE_DIR
-from ...ui_common import append_log_line, frame_to_pixmap, repolish
+from ...ui_common import TaskLogPanel, append_log_line, frame_to_pixmap, repolish
 from ...ui_theme import ACCENT, BORDER, FAILED, SURFACE, set_themed_style
 from ...window import find_game_window
 from .. import gifts as gift_profiles
@@ -161,36 +160,46 @@ class GiftPriorityCard(QFrame):
         self.blocked = False
         self.setObjectName("giftCard")
         self.setCursor(QCursor(Qt.PointingHandCursor))
-        self.setMinimumSize(128, 132)
-        self.setMaximumHeight(142)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumSize(104, 112)
+        self.setMaximumHeight(126)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 4)
         layout.setSpacing(4)
         self.image = QLabel()
-        self.image.setFixedSize(108, 76)
+        self.image.setFixedSize(92, 68)
         self.image.setAlignment(Qt.AlignCenter)
         self.image.setAttribute(Qt.WA_TransparentForMouseEvents)
         if image is not None and getattr(image, "size", 0):
             self.image.setPixmap(
                 frame_to_pixmap(image).scaled(
-                    104, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    92, 68, Qt.KeepAspectRatio, Qt.SmoothTransformation
                 )
             )
         self.caption = QLabel()
         self.caption.setAlignment(Qt.AlignCenter)
         self.caption.setAttribute(Qt.WA_TransparentForMouseEvents)
-        layout.addWidget(self.image, 1)
+        layout.addWidget(self.image, 1, Qt.AlignCenter)
         layout.addWidget(self.caption)
         self.set_priority(None)
 
+    def keyPressEvent(self, event):
+        if not self.blocked and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit(self.slot)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _apply_style(self, selected: bool, blocked: bool) -> None:
+        self.setAccessibleName(f"礼物 {self.slot + 1}，{self.caption.text()}")
         color = FAILED[0] if blocked else ACCENT if selected else BORDER
         width = 2 if selected or blocked else 1
         set_themed_style(self,
             "QFrame#giftCard {"
             f" background: {SURFACE};"
             f" border: {width}px solid {color};"
-            " border-radius: 8px; }",
+            " border-radius: 8px; }"
+            f"QFrame#giftCard:focus {{ border: 2px dashed {ACCENT}; }}",
         )
 
     def set_priority(self, priority: int | None) -> None:
@@ -262,6 +271,7 @@ class GiftEditorWidget(QWidget):
         self.delete_button.clicked.connect(self._delete_current)
         left_layout.addWidget(self.delete_button)
         self.profile_list = QListWidget()
+        self.profile_list.setAccessibleName("赠礼角色")
         self.profile_list.currentItemChanged.connect(self._on_profile_selected)
         left_layout.addWidget(self.profile_list, 1)
         root.addWidget(left)
@@ -282,7 +292,12 @@ class GiftEditorWidget(QWidget):
         name_layout.addWidget(self.name_preview, 1)
         right.addWidget(self.name_card)
 
-        settings = QGroupBox("设置")
+        self.empty_hint = QLabel("暂无赠礼角色。请在游戏中打开角色赠礼界面，再点击「新增角色」采集礼物。")
+        self.empty_hint.setObjectName("giftEmpty")
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        right.addWidget(self.empty_hint, 1)
+        settings = self.profile_settings = QGroupBox("赠礼设置")
         settings_grid = QGridLayout(settings)
         settings_grid.setHorizontalSpacing(12)
         settings_grid.setVerticalSpacing(8)
@@ -292,10 +307,12 @@ class GiftEditorWidget(QWidget):
         settings_grid.addWidget(self.enabled_check, 0, 1)
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("角色显示名称")
+        self.name_edit.setAccessibleName("赠礼角色名称")
         self.name_edit.editingFinished.connect(self._save_options)
         settings_grid.addWidget(QLabel("名称"), 1, 0)
         settings_grid.addWidget(self.name_edit, 1, 1)
         self.count_combo = QComboBox()
+        self.count_combo.setAccessibleName("赠送次数")
         for count in range(1, 4):
             self.count_combo.addItem(str(count), count)
         self.count_combo.currentIndexChanged.connect(self._save_options)
@@ -303,7 +320,7 @@ class GiftEditorWidget(QWidget):
         settings_grid.addWidget(self.count_combo, 2, 1)
         right.addWidget(settings)
 
-        gifts_group = QGroupBox("礼物优先级")
+        gifts_group = self.priority_box = QGroupBox("礼物优先级")
         gifts_layout = QVBoxLayout(gifts_group)
         hint = QLabel("点击礼物卡片设定优先级，再次点击取消。")
         hint.setObjectName("hint")
@@ -373,6 +390,9 @@ class GiftEditorWidget(QWidget):
         has_profile = profile is not None
         self.recapture_button.setEnabled(has_profile and not self._task_running)
         self.delete_button.setEnabled(has_profile and not self._task_running)
+        self.empty_hint.setVisible(not has_profile)
+        self.profile_settings.setVisible(has_profile)
+        self.priority_box.setVisible(has_profile)
         self.name_card.setVisible(has_profile)
         self.name_edit.setEnabled(has_profile and not self._task_running)
         self.enabled_check.setEnabled(has_profile and not self._task_running)
@@ -620,8 +640,8 @@ class NteGiftPanel(QWidget):
         header.addWidget(title)
         hint = QLabel("新增/更新角色后，点击礼物卡片设置优先级；运行时会按角色头像定位目标、按截图匹配礼物并核对赠送次数。")
         hint.setObjectName("hint")
-        header.addWidget(hint)
-        header.addStretch(1)
+        hint.setWordWrap(True)
+        header.addWidget(hint, 1)
         self.start_button = QPushButton("开始赠礼")
         self.start_button.setObjectName("start")
         self.start_button.setMinimumHeight(40)
@@ -635,17 +655,9 @@ class NteGiftPanel(QWidget):
         layout.addLayout(header)
         self.profiles_widget = GiftEditorWidget()
         layout.addWidget(self.profiles_widget, 1)
-        log_group = QGroupBox("运行日志")
-        log_layout = QVBoxLayout(log_group)
-        self.status_label = QLabel("空闲")
-        self.status_label.setObjectName("status")
-        log_layout.addWidget(self.status_label)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setObjectName("log")
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(2000)
-        self.log_view.setMaximumHeight(110)
-        log_layout.addWidget(self.log_view)
+        log_group = TaskLogPanel()
+        self.status_label = log_group.status
+        self.log_view = log_group.view
         layout.addWidget(log_group)
 
     def _start_run(self) -> None:
@@ -668,6 +680,7 @@ class NteGiftPanel(QWidget):
 
     def set_status(self, message: str) -> None:
         self.status_label.setText(message)
+        self.status_label.setToolTip(message)
 
     def show_frame(self, frame) -> None:
         return None

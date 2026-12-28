@@ -418,7 +418,7 @@ class TestPlanIntegration(unittest.TestCase):
             GardenWindow._start_background_plan(win, ["daily"], "A", marker="p", plan=plan)
 
         win.sequence.start_background_plan.assert_called_once_with(
-            ["daily"], "A", marker="p"
+            ["daily"], "A", marker="p", retry_daily=False
         )
         qtimer_cls.assert_called_once()
         timer = qtimer_cls.return_value

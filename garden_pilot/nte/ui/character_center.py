@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -439,6 +440,8 @@ class NteCharManagerPage(QWidget):
         left_layout.addWidget(self.workshop_button)
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("搜索角色")
+        self.search_edit.setAccessibleName("搜索角色")
+        self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._filter_list)
         left_layout.addWidget(self.search_edit)
         self.char_list = QListWidget()
@@ -511,7 +514,7 @@ class NteCharManagerPage(QWidget):
         combo_header.addWidget(self.doc_toggle)
         right.addLayout(combo_header)
 
-        combo_body = QHBoxLayout()
+        self.combo_body = combo_body = QHBoxLayout()
         combo_body.setSpacing(10)
         self.combo_card = QFrame()
         self.combo_card.setObjectName("panel")
@@ -533,6 +536,8 @@ class NteCharManagerPage(QWidget):
         combo_row.addWidget(self.delete_combo_button)
         combo_layout.addLayout(combo_row)
         self.combo_text = QPlainTextEdit()
+        self.combo_text.setAccessibleName("出招表内容")
+        self.combo_text.setObjectName("commandText")
         self.combo_text.setMinimumHeight(220)
         self.combo_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.combo_text.setPlaceholderText("skill,wait(0.5),l_click(3),ultimate")
@@ -554,18 +559,22 @@ class NteCharManagerPage(QWidget):
 
         self.doc_panel = QFrame()
         self.doc_panel.setObjectName("panel")
-        self.doc_panel.setFixedWidth(320)
+        self.doc_panel.setMinimumHeight(210)
         doc_layout = QVBoxLayout(self.doc_panel)
         doc_layout.setContentsMargins(10, 10, 10, 10)
         doc_layout.setSpacing(6)
         self.doc_search = QLineEdit()
         self.doc_search.setPlaceholderText("搜索指令")
+        self.doc_search.setAccessibleName("搜索指令")
+        self.doc_search.setClearButtonEnabled(True)
         self.doc_search.textChanged.connect(self._filter_doc)
         doc_layout.addWidget(self.doc_search)
         self.doc_text = QPlainTextEdit()
+        self.doc_text.setAccessibleName("指令说明")
+        self.doc_text.setObjectName("commandText")
         self.doc_text.setReadOnly(True)
         self.doc_text.setFont(mono)
-        self.doc_text.setPlainText(self._build_command_doc())
+        self._command_doc = ""
         doc_layout.addWidget(self.doc_text, 1)
         self.doc_panel.hide()
         combo_body.addWidget(self.doc_panel)
@@ -591,14 +600,27 @@ class NteCharManagerPage(QWidget):
         except Exception as error:  # noqa: BLE001
             return f"生成指令说明失败：{error}"
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_commands()
+
+    def _layout_commands(self):
+        # Beside the editor on wide desktops, below it on smaller screens.
+        compact = self.width() < 1120
+        self.combo_body.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        self.doc_panel.setMinimumWidth(0 if compact else 320)
+        self.doc_panel.setMaximumWidth(16777215 if compact else 320)
+
     def _toggle_doc(self, checked: bool) -> None:
+        self._layout_commands()
         self.doc_panel.setVisible(bool(checked))
         if checked:
-            self.doc_text.setPlainText(self._build_command_doc())
+            self._command_doc = self._build_command_doc()
             self._filter_doc(self.doc_search.text())
+            self.doc_search.setFocus()
 
     def _filter_doc(self, text: str) -> None:
-        content = self._build_command_doc()
+        content = self._command_doc
         keyword = text.strip().lower()
         if not keyword:
             self.doc_text.setPlainText(content)
@@ -1219,6 +1241,8 @@ class NteTeamManagerPage(QWidget):
         left_layout.addLayout(list_header)
         self.preset_search = QLineEdit()
         self.preset_search.setPlaceholderText("搜索方案")
+        self.preset_search.setAccessibleName("搜索方案")
+        self.preset_search.setClearButtonEnabled(True)
         self.preset_search.textChanged.connect(self._filter_presets)
         left_layout.addWidget(self.preset_search)
         self.preset_list = QListWidget()

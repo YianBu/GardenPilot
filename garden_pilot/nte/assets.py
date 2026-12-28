@@ -12,6 +12,9 @@ import sys
 from pathlib import Path
 
 
+COMBAT_ASSETS = Path(__file__).resolve().parent / "combat_assets"
+
+
 def nte_home() -> Path:
     """Return the folder that holds ``assets``, ``i18n`` and ``custom_chars``."""
     local_home = Path(__file__).resolve().parent / "app_home"

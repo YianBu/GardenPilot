@@ -1532,9 +1532,17 @@ def check_orchestration() -> None:
         def _run_next_auto_plan(self) -> None:
             self.next_calls += 1
 
+    from garden_pilot import child_session as orch_child_session
+
     begin_host = _BeginHost()
     controller = AutoSequence(begin_host)
-    controller.begin_sequence(["daily", "dna_daily"], exit_after=False)
+    # 隔离真实 child_session.json：这里验证的是主桌面串行计划的启动。
+    original_dispatch = orch_child_session.dispatch_games
+    orch_child_session.dispatch_games = lambda: {}
+    try:
+        controller.begin_sequence(["daily", "dna_daily"], exit_after=False)
+    finally:
+        orch_child_session.dispatch_games = original_dispatch
     assert controller.run.pending is begin_host._auto_plans
     assert controller.run.keys == ("daily", "dna_daily")
     assert begin_host.auto_keys == ["daily", "dna_daily"]
@@ -1763,6 +1771,25 @@ def check_module_protocol() -> None:
         QTest.mouseClick(harvest.stamps["nte_routine"], Qt.MouseButton.LeftButton)
         QTest.mouseClick(harvest.stamps["ap_daily"], Qt.MouseButton.LeftButton)
         assert jumped == ["nte", "ap"], jumped
+        # 印章顺序跟随计划执行顺序，未列入计划的游戏保持原顺序排在末尾。
+        assert harvest.stamp_order() == [
+            "daily", "nte_routine", "dna_daily", "ap_daily", "sp_daily",
+        ]
+        harvest.set_order(["wuthering", "nte", "ap", "sp", "dna"])
+        assert harvest.stamp_order() == [
+            "daily", "nte_routine", "ap_daily", "sp_daily", "dna_daily",
+        ]
+        layout = harvest.layout()
+        assert [layout.itemAt(i).widget() for i in range(2, layout.count())] == [
+            harvest.stamps[key] for key in harvest.stamp_order()
+        ]
+        harvest.set_order(["dna", "unknown", "dna"])
+        assert harvest.stamp_order() == [
+            "dna_daily", "daily", "nte_routine", "ap_daily", "sp_daily",
+        ]
+        assert [layout.itemAt(i).widget() for i in range(2, layout.count())] == [
+            harvest.stamps[key] for key in harvest.stamp_order()
+        ]
     finally:
         harvest.hide()
         harvest.deleteLater()
@@ -1785,7 +1812,7 @@ def check_module_protocol() -> None:
     page = GenericGamePage(demo)
     try:
         assert page.objectName() == "demoPage"
-        assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务"]
+        assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务"]
         assert page.selected_keys() == ["demo_daily"]
         assert page.primary_board is page.panels[0]
         assert page.current_index() == 0
@@ -1845,7 +1872,7 @@ def check_module_protocol() -> None:
     grouped_page = GenericGamePage(_GroupedModule())
     try:
         assert [button.text() for button in grouped_page.tab_buttons] == [
-            "每日任务",
+            "日常任务",
             "周常任务",
             "活动",
         ]
@@ -3107,24 +3134,11 @@ def check_test_page() -> None:
 
     specs = test_center.all_test_specs()
     keys = [spec.key for spec in specs]
-    for expected in (
-        "ap_commission_preview",
-        "ap_home_order_preview",
-        "ap_claim_daily",
-        "sp_training_preview",
-        "sp_coffee_preview",
-        "sp_estate",
-        "sp_mail",
-        "sp_roam",
-        "sp_detective",
-        "nte_energy_probe",
-    ):
-        assert expected in keys, expected
+    # 2026-12-27：最近一次运行无告警的项目已移出测试页，只保留仍有告警的历练。
+    assert keys == ["sp_training_preview"], keys
+    assert [group[0] for group in test_center.specs_by_game()] == ["sp"]
     resource = {spec.key: spec.resource for spec in specs}
-    assert "不消耗体力" in resource["ap_commission_preview"]
     assert "不消耗精力" in resource["sp_training_preview"]
-    assert "不消耗行程" in resource["sp_coffee_preview"]
-    assert "不消耗活力" in resource["nte_energy_probe"]
     assert task_configs(ApSettings(), test_mode=True)["CommissionDailyTask"]["测试模式（不消耗体力）"] is True
     assert task_configs(ApSettings())["CommissionDailyTask"]["测试模式（不消耗体力）"] is False
     assert task_configs(ApSettings(), test_mode=True)["HomeOrderTask"]["测试模式（不提交订单）"] is True
@@ -3148,7 +3162,7 @@ def check_test_page() -> None:
     assert page.record_clips_checked() is True
     page.set_running("sp_training_preview")
     assert page.stop_button.isEnabled()
-    assert not page.rows["sp_estate"].run_button.isEnabled()
+    assert not page.rows["sp_training_preview"].run_button.isEnabled()
     page.apply_result(
         "sp_training_preview",
         {"ok": True, "outcome": "success", "evidence": "停在入场前（未消耗精力）"},

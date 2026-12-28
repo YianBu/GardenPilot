@@ -615,8 +615,12 @@ class RunnerServer:
                 self._send_to(conn, {"event": "task", "job_id": req["job_id"], "key": worker.current_key})
             on_log(message)
 
-        worker.log.connect(task_log)
-        worker.status.connect(on_status)
+        from PySide6.QtCore import Qt
+
+        # 运行器进程没有 Qt 事件循环：引擎在后台线程（日志尾随/信息轮询）发出的
+        # 日志和状态若走默认的排队连接会被直接丢掉，这里改为直连。
+        worker.log.connect(task_log, Qt.ConnectionType.DirectConnection)
+        worker.status.connect(on_status, Qt.ConnectionType.DirectConnection)
         last_preview = 0.0
 
         def preview(frame):
@@ -710,7 +714,10 @@ class RunnerServer:
         on_log, _on_status = self._event_sender(conn, req["job_id"])
         results: list = []
         with self._sampling(req, conn, "wuthering", 3):
-            ok = bool(run_engine(mode, settings, on_log, stop_event, results=results))
+            ok = bool(run_engine(
+                mode, settings, on_log, stop_event, results=results,
+                on_launcher_frame=lambda frame: self._send_preview(conn, req["job_id"], frame),
+            ))
         return {
             "ok": ok,
             "stopped": bool(stop_event.is_set()),
@@ -777,6 +784,9 @@ def run_server(project_dir: str, any_session: bool = False, elevated: bool = Fal
     if not is_child and not any_session:
         log("not in a child session, exiting")
         return 0
+    if not any_session and not win_api.current_user_matches_session():
+        log("子会话运行器身份与登录用户不符或登录尚未完成，拒绝接收任务")
+        return 1
     config = host.read_runner_config()
     if config.get("elevate", True) and not win_api.is_elevated() and not elevated and not no_elevate:
         if _relaunch_elevated(project_dir, log):

@@ -77,7 +77,7 @@ def check_dna_ui() -> None:
 
     app = _qt_app()
     page = DnaPage()
-    assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务"]
+    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务"]
     assert page.current_index() == 0 and page.current_board is page.daily
     assert page.stack.count() == 2
     assert page.panels == [page.daily, page.weekly]

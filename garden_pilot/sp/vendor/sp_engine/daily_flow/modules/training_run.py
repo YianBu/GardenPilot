@@ -1,15 +1,15 @@
 """国服历练。独立入口按场数与总预算连续挑战，默认单场；一键日常不设场数，按预算、余额和预留逐场续战。"""
 from dataclasses import dataclass, field, replace
 from itertools import count
-from time import monotonic
 import re
 from types import SimpleNamespace
-from sp_engine.resolution import supported_size
+from sp_engine.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
+from sp_engine.resolution import source_size, supported_size
 
 from sp_engine.daily_flow import reward_budget, turn_rate
 from sp_engine.daily_flow.key_runtime import check_key_runtime
 from sp_engine.daily_flow.contracts import ActionPlan
-from sp_engine.daily_flow.frame_gate import FrameGate
+from sp_engine.daily_flow.frame_gate import FrameGate, read_frame
 from sp_engine.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
 from sp_engine.daily_flow.modules.marker_walk import LAND, SLANT, SPEED, jump_forward
 from sp_engine.daily_flow.modules.street_vision import watching
@@ -183,8 +183,9 @@ def configure(task, *, daily=False):
     task.default_config[energy_refill.LIMIT] = 0
     task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX}
     if daily:
-        task.default_config[training_options.AUTO] = False
-        task.config_type[training_options.AUTO] = {'sub_configs': {True: [TARGET, ALLOW]}}
+        task.default_config.update({training_options.AUTO: False, training_options.GOAL: True, training_options.ONLY: True})
+        task.config_type[training_options.AUTO] = {'sub_configs': {True: [training_options.GOAL, TARGET, ALLOW]}}
+        task.config_type[training_options.GOAL] = {'sub_configs': {True: [training_options.ONLY]}}
     descriptions = {
         RATE: '单倍 30 精力/场，双倍 60 精力/场。',
         RESERVE: '领奖后至少保留的精力，0 不预留。',
@@ -198,6 +199,8 @@ def configure(task, *, daily=False):
     if daily:
         descriptions.update({
             training_options.AUTO: '开启后选择副本；消耗精力需另行授权。',
+            training_options.GOAL: '整轮打培养目标里第一个能直达的副本。关闭或没有可打目标时用手选副本。',
+            training_options.ONLY: '只看当前危情等级所需材料，关闭看全部。同步修改游戏内设置，结束后不改回。',
             ALLOW: '关闭时不消耗精力。',
             BUDGET: '本轮最多消耗的精力，含首场。',
         })
@@ -424,7 +427,8 @@ def estimate(config, *, daily=False):
     target = training_options.selected(config, daily=daily)
     if daily and target == OFF:
         return CostEstimate(reason='历练未启用')
-    if target not in TARGETS:
+    goal = daily and config.get(training_options.GOAL) is True and config.get(training_options.AUTO) is True
+    if target not in TARGETS and not (goal and target is None):
         return CostEstimate(reason='重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '未选择可执行的分类和副本')
     if config.get(ALLOW) is not True:
         return CostEstimate(reason='未授权消耗精力（「允许消耗精力领奖」未开启）')
@@ -441,8 +445,9 @@ def estimate(config, *, daily=False):
     if not rounds:
         return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget,
                             reason='本轮精力预算低于单场费用，不入场' + ('' if daily else '；'+TAKEOVER_HINT))
-    return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
-                        reserve=policy.reserve, daily=daily)
+    estimate = CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost,
+                            reserve=policy.reserve, daily=daily)
+    return replace(estimate, summary='按培养目标 · ' + estimate.text()) if goal else estimate
 
 
 def locked_detail(frame, hit):
@@ -556,14 +561,27 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     def mark(name, x, y, r, b, threshold=.90):
         return hit('training_'+name, x, y, r, b, threshold)
 
+    def result_text(text, box):
+        if source_size() != (1280, 720):
+            return None
+        words = _read(task, frame, box)
+        if len(words) == 1 and words[0].text == text:
+            return round(words[0].x*1920), round(words[0].y*1080)
+
     unknown = Scene()
     if target not in TARGETS:
         return unknown
-    if mark('done', 838,185,1090,296,.84):
-        leave = mark('exit', 601,936,809,1037,.83)
-        if leave and mark('got', 895,253,1033,333):
+    # 720p 放大后字形会变。标题只读到「获得」上方，退出位置取实读文字中心。
+    if mark('done', 838,185,1090,296,.84) or result_text('历练成功', (850,206,1070,268)):
+        leave = mark('exit', 601,936,809,1037,.83) or result_text('退出历练', (601,936,809,1037))
+        if leave and (mark('got', 895,253,1033,333) or result_text('获得', (895,253,1033,333))):
+            # 只找首件物品的角标。两种排布同时命中时不能确认倍率。
+            two_rows = mark('double', 575,410,687,492,.84)
+            one_row = mark('double', 575,494,687,576,.84)
+            if two_rows and one_row:
+                return unknown
             retry_point, label_cost = _retry_cta(frame, task) if in_run else (None, None)
-            return Scene('result', leave, double_badge=bool(mark('double', 575,410,687,492,.84)),
+            return Scene('result', leave, double_badge=bool(two_rows or one_row),
                          retry_point=retry_point, retry_label_cost=label_cost)
         return unknown
     if mark('payout', 438,246,701,351):
@@ -701,11 +719,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              reason='未确认历练下一步，停止操作'):
         until = monotonic()+timeout
-        last = None
+        last, seen = None, recoveries()
         stable_world = False
         while monotonic() < until:
             guard()
             view = sample(reward)
+            if seen != recoveries():     # 断线前后的画面不算连续两帧
+                last, seen = None, recoveries()
             if view.page == 'result' and 'result' in accepted:
                 # 成功过场中角标可能稍晚出现。缺少角标本身不能证明单倍到账。
                 if limit == 30 and view.double_badge:
@@ -926,7 +946,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 seen = sample(True)
                 return (same_target(seen) != 'w' or seen.reward_recovered or seen.reward_distance is None
                         or not 5 < seen.reward_distance <= distance)
-            native.activity_keys(('w',), min(LAND, (distance-3)/SPEED), check_budget, release_when=release)
+            with release_on_reconnect():
+                native.activity_keys(('w',), min(LAND, (distance-3)/SPEED), check_budget, release_when=release)
 
         active_pages = {'reward_walk','reward_adjacent','reward_prompt','reward_world',
                         'reward_search_world','unknown',*TURNS}
@@ -1651,11 +1672,13 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
     def sample(reward=False, *, leaving=False, with_frame=False):
         nonlocal checked, turn_last, turn_pending, marker_last, near_hint
         guard()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, guard)
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('历练窗口或客户区变化')
+        if gate.resumed:
+            turn_pending = turn_last = marker_last = near_hint = None
         if not checked:
             from sp_engine.daily_flow.modules.training_level import NEEDS as LEVEL_NEEDS
             if not features.check_size(frame) or not all(
@@ -1763,7 +1786,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if shared is not None and reward_budget.shared_resource(task, 'energy') is not shared:
             raise RuntimeError('共享精力预算已变化，已停止历练')
         chosen_target = chosen() if chosen else training_options.selected(task.config, daily=direct_only)
-        if not explicit and chosen_target != target:
+        if (chosen or not explicit) and chosen_target != target:
             raise RuntimeError('历练目标已变化，本轮停止')
         if (cost(task) != original_rate or authorized(task) != original_allow
                 or explicit and plan_settings() != original_plan):

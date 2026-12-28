@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ..games import NTE
 from ..task_spec import TaskSpec
-from ..test_spec import TestSpec
 from .base import BaseGameModule, RunContext
 
 
@@ -194,24 +193,6 @@ NTE_TASKS: tuple[TaskSpec, ...] = (
 )
 
 
-NTE_TEST_SPECS: tuple[TestSpec, ...] = (
-    TestSpec(
-        key="nte_energy_probe",
-        game="nte",
-        name="排球清活力 · 活力余额只读探测（不开赛）",
-        description=(
-            "只读打开地图并识别排球活力余额后关闭地图（引擎 probe_only 路径）；"
-            "不进入球场、不开赛、不消耗活力。"
-        ),
-        resource="不消耗活力",
-        task_key="",
-        runner="garden_pilot.test_center:run_nte_energy_probe",
-        expect="日志出现「余额已核验，延后开赛」或活力读数",
-        order=10,
-    ),
-)
-
-
 class NteModule(BaseGameModule):
     legacy_screenshots = (
         "nte_wait_world", "gift_count_unreadable", "gift_count_unchanged",
@@ -228,9 +209,6 @@ class NteModule(BaseGameModule):
 
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return NTE_TASKS
-
-    def test_specs(self) -> tuple[TestSpec, ...]:
-        return NTE_TEST_SPECS
 
     def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (

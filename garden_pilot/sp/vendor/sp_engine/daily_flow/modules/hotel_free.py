@@ -1,10 +1,10 @@
 """最后一轮退房后，按大厅红点领取两项免费奖励。"""
 import re
-from time import monotonic
 
 import cv2
 import numpy as np
 
+from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.daily_flow.contracts import ActionPlan
 from sp_engine.daily_flow.journal_parse import HOTEL_FREE
 from sp_engine.daily_flow.modules import gift_ui, hotel_entry
@@ -25,6 +25,11 @@ INFO_WEEKLY = '旅馆每周报酬'
 INFO_POINTS = '旅馆积分兑换'
 # 「旅馆每周报酬」的已完成状态：本次领到、页面核实已无待领，或大厅没有可领红点。
 WEEKLY_DONE_STATES = ('已领取', '已核验领完', '无红点')
+
+
+def _points_level(text):
+    # 区域 OCR 已做全半角归一化。仍要求完整等级标记，不能只凭红点或数字点击。
+    return re.fullmatch(r'lv\.?[0-9]+', ''.join(text.split()), re.IGNORECASE) is not None
 
 
 def parse_weekly_progress(text):
@@ -203,10 +208,18 @@ def collect(task, native, journal, read, guard):
 
     def claim(kind, record):
         name = HOTEL_FREE[kind]
+        last_level = None
+        level_frame = None
 
         def entry(frame):
-            return ((lobby(frame, task) or {}).get(kind)
-                    and (kind == WEEKLY or re.fullmatch(r'Lv\.?[0-9]+', _text(frame, task, (69, 385, 185, 436)))))
+            nonlocal last_level, level_frame
+            if not (lobby(frame, task) or {}).get(kind):
+                return False
+            if kind == WEEKLY:
+                return True
+            last_level = _text(frame, task, (69, 385, 185, 436))
+            level_frame = frame
+            return _points_level(last_level)
 
         def opened(frame):
             return page(frame, task, kind)
@@ -216,7 +229,16 @@ def collect(task, native, journal, read, guard):
                 ready = rewards(frame, kind)[0]
                 return ready[0] if ready else None
 
-        if not entry(read()):
+        if wait(entry, 1) is None:
+            if last_level is not None:
+                task.info_set('旅馆积分入口识别', repr(last_level[:40]))
+                save = getattr(task, 'screenshot', None)
+                if callable(save):
+                    guard()
+                    try:
+                        save(name='旅馆积分入口未识别', frame=level_frame)
+                    except Exception as error:
+                        task.info_set('旅馆积分入口截图失败', str(error))
             return '入口没认准，未领取'
         click(name, ENTRIES[kind], entry)
         last = None
@@ -287,6 +309,7 @@ def collect(task, native, journal, read, guard):
                 continue
             record = journal.for_module(kind)
             if record.has_pending():
+                task.info_set(INFO_WEEKLY if kind == WEEKLY else INFO_POINTS, '有待核验记录，已跳过')
                 notes.append(name + '有待核验记录，已跳过')
                 continue
             result = claim(kind, record)

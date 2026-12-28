@@ -1,5 +1,5 @@
 """希尔伯特旅馆独立实验入口。"""
-from time import monotonic
+from sp_engine.daily_flow.reconnect import monotonic
 
 from sp_engine import task_settings
 from sp_engine.daily_flow import stop_outcome
@@ -163,7 +163,7 @@ class HotelTask(CombatTask):
             return f'旅馆未能继续：{reason}；已保留进度并退回大世界'
         return f'旅馆未能继续：{reason}；已退回大世界'
 
-    def _return_home(self, native, lease, journal, message):
+    def _return_home(self, native, lease, journal, message, *, skipped=False):
         """本任务结束后退回大世界（接管模式 / 设置要求时）；回不去标记兜底失败。"""
         self._hotel_deadline = monotonic() + 180
         try:
@@ -171,6 +171,8 @@ class HotelTask(CombatTask):
             hotel_bail.go_home(self, native, lease, journal, sample)
         except Exception as error:  # noqa: BLE001
             self.info_set('旅馆兜底失败', str(error))
+            if skipped:
+                return f'旅馆已跳过，但未能退回大世界：{error}'
             return f'旅馆已完成，但未能退回大世界：{error}'
         return message + '已退回大世界。'
 
@@ -201,6 +203,12 @@ class HotelTask(CombatTask):
                     if str(error) != HOTEL_TIMEOUT:
                         raise
                     return self._recover_timeout(native, lease, journal, error)
+                if receipt.entry_short is not None:
+                    if completed:
+                        last_result = f'已完成 {completed}/{max(total, idx)} 轮旅馆，{last_result}'
+                    else:
+                        self.info_set('旅馆跳过', last_result)
+                    return self._return_home(native, lease, journal, last_result, skipped=True)
                 perks_failed = receipt.perks_failed
                 if not receipt.complete:  # 没打赢、中途放弃或兜底退出，都不算完成一整轮
                     return last_result if completed == 0 else f'第 {idx} 轮中止：{last_result}'

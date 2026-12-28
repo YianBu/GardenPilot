@@ -1,8 +1,8 @@
 """城市地产自动适配器：复用 EstateRun、EstateSession 和现有 LiveInput。"""
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
 
+from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.daily_flow.actions import check_task_runtime
 from sp_engine.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from sp_engine.daily_flow.estate_runner import (
@@ -10,7 +10,7 @@ from sp_engine.daily_flow.estate_runner import (
     estate_error_types,
     run_estate_cycle,
 )
-from sp_engine.daily_flow.frame_gate import FrameGate
+from sp_engine.daily_flow.frame_gate import FrameGate, read_frame
 from sp_engine.daily_flow.window_retry import INTERRUPTIONS
 from sp_engine.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from sp_engine.estate_run import BONUS, ESC, INCOME, TAKEOVER, EstateRun, button
@@ -47,13 +47,24 @@ class EstateModule:
         self._resume = None
 
     @staticmethod
+    def pending_exit_page(frame, task):
+        # 协助总览也有城市地产标题。只认地产和城中动向，不从遮挡或冲突的画面返回。
+        from sp_engine.daily_flow.modules import estate_assist_ui
+        from sp_engine.estate_run import PAGE_CONFIRMED, rejection
+        if estate_assist_ui.page(frame, task):
+            return None
+        view, _, logs = _read_estate(task, frame, .75)
+        if rejection(logs) in PAGE_CONFIRMED:
+            return ESTATE
+        return view.page if view.page in (ESTATE, CITY) else None
+
+    @staticmethod
     def _next_image(task, driver):
         gate = FrameGate()
 
         def next_image():
             driver.check()
-            frame = task.next_frame()
-            frame = gate.accept(frame, task.executor, client_size=driver.size)
+            frame = read_frame(gate, task, driver, lambda: check_task_runtime(task))
             from sp_engine.resolution import supported_size
             if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
                     or task.executor.method.hwnd_window is not driver.hwnd_window

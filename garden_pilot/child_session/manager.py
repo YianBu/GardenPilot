@@ -17,7 +17,7 @@ import time
 
 from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, QTimer, Signal, Slot
 
-from . import config, credentials, host, launcher, win_api
+from . import config, credentials, host, launcher, protocol, win_api
 from .client import RunnerClient
 
 logger = logging.getLogger(__name__)
@@ -317,13 +317,16 @@ class ChildSessionManager(QObject):
     # ------------------------------------------------------------ 运行器
     def _ping_runner(self, timeout: float = 1.0) -> bool:
         reply = self._client.ping(timeout=timeout)
-        if reply:
+        if (reply and reply.get("session") is not None
+                and reply["session"] == win_api.child_session_id()
+                and win_api.session_state(reply["session"]) == "Active"):
             self._runner_info = {
                 "pid": reply.get("pid"),
                 "session": reply.get("session"),
                 "elevated": bool(reply.get("elevated")),
                 "version": reply.get("version"),
                 "build": reply.get("build"),
+                "busy": bool(reply.get("busy")),
             }
             return True
         self._runner_info = {}
@@ -331,6 +334,24 @@ class ChildSessionManager(QObject):
 
     def _launch_runner_and_wait(self, session_id: int, elevate, on_log=None, cancelled=None) -> tuple[bool, str]:
         if self._ping_runner():
+            return True, ""
+        # WTSGetChildSessionId 早于登录完成。只在后台线程等桌面，不能阻塞 RDP 控件。
+        deadline = time.monotonic() + 30.0
+        waiting = False
+        while True:
+            if cancelled and cancelled():
+                return False, "已取消子会话启动"
+            if win_api.child_session_id() != session_id:
+                return False, "子会话已断开或切换，已取消启动"
+            if win_api.session_user_sid(session_id) is not None and launcher.desktop_process_ids(session_id):
+                break
+            if time.monotonic() >= deadline:
+                return False, "等待子会话用户登录和桌面就绪超时，未启动运行器"
+            if not waiting and on_log:
+                on_log("子会话：正在等待 Windows 用户登录和桌面就绪…")
+            waiting = True
+            time.sleep(0.4)
+        if waiting and self._ping_runner():
             return True, ""
         if elevate is None:
             elevate = bool(config.load_settings().get("elevate", True))
@@ -347,6 +368,8 @@ class ChildSessionManager(QObject):
         while time.monotonic() < deadline:
             if cancelled and cancelled():
                 return False, "已取消等待子会话运行器"
+            if win_api.child_session_id() != session_id:
+                return False, "子会话已断开或切换，已取消等待运行器"
             if self._ping_runner(timeout=1.5):
                 return True, ""
             now = time.monotonic()
@@ -394,6 +417,43 @@ class ChildSessionManager(QObject):
             return self._launch_runner_and_wait(int(session_id), elevate, on_log=on_log, cancelled=cancelled)
         finally:
             self._ensure_lock.release()
+
+    def prepare_plan(self, on_ready, on_log, cancelled) -> None:
+        """连接与握手不占用界面线程，结果按顺序交回计划所在的 Qt 线程。"""
+        epoch = self._cancel_epoch
+
+        def stopping():
+            return epoch is not self._cancel_epoch or cancelled()
+
+        def log(message):
+            self._gui_call.emit(lambda: on_log(message))
+
+        def work():
+            try:
+                ok, err = self.ensure_ready(on_log=log, cancelled=stopping)
+                info = self._runner_info
+                if ok and info.get("busy"):
+                    ok, err = False, "子会话仍有任务运行，未启动新计划"
+                if ok and info.get("build") != protocol.BUILD_ID:
+                    ok, err = False, "子会话运行器版本与主程序不一致，请在当前任务结束后重新连接子会话"
+            except Exception as exc:
+                ok, err = False, str(exc)
+
+            def deliver():
+                if cancelled():
+                    return
+                if stopping():
+                    on_ready(False, "已取消子会话连接")
+                elif ok and (info["session"] != win_api.child_session_id()
+                             or win_api.session_state(info["session"]) != "Active"):
+                    on_ready(False, "子会话已断开或切换，未启动计划")
+                else:
+                    on_ready(ok, err)
+
+            if not cancelled():
+                self._gui_call.emit(deliver)
+
+        threading.Thread(target=work, name="PlanChildSession", daemon=True).start()
 
     def runner_connected(self) -> bool:
         return self._ping_runner(timeout=0.8)
@@ -570,6 +630,7 @@ class ChildSessionManager(QObject):
         self._launching_runner = True
         session_id = win_api.child_session_id()
         elevate = bool(config.load_settings().get("elevate", True))
+        epoch = self._cancel_epoch
 
         def work() -> None:
             ok, err = False, ""
@@ -577,7 +638,10 @@ class ChildSessionManager(QObject):
                 if session_id is None:
                     err = "子会话未登录"
                 else:
-                    ok, err = self._launch_runner_and_wait(int(session_id), elevate)
+                    ok, err = self.ensure_ready(
+                        elevate=elevate,
+                        cancelled=lambda: epoch is not self._cancel_epoch or win_api.child_session_id() != session_id,
+                    )
             except Exception as exc:  # noqa: BLE001
                 err = str(exc)
             finally:

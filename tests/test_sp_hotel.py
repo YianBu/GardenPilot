@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from garden_pilot import weekly
 from garden_pilot.sp import engine_config, hotel_state, runtime
@@ -13,7 +13,7 @@ from garden_pilot.sp.settings import SpSettings, daily_actions
 
 engine_config.prepare_paths()
 from sp_engine.daily_flow import failure
-from sp_engine.daily_flow.modules import hotel_bail, hotel_door, hotel_free, hotel_progress
+from sp_engine.daily_flow.modules import hotel_bail, hotel_door, hotel_free, hotel_progress, hotel_walk
 from sp_engine.daily_flow.modules import hotel_reward as reward
 
 
@@ -50,7 +50,154 @@ def _claim_task():
     )
 
 
+class HotelEntryEnergyTests(unittest.TestCase):
+    def test_entry_reads_unique_energy_including_zero(self):
+        import numpy as np
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        for words, expected in ((["0/240"], 0), (["59 / 240+"], 59), (["60/240"], 60),
+                                (["99/120"], None), (["45/240", "145/240"], None), ([], None)):
+            boxes = [SimpleNamespace(name=t, x=400, y=60, width=120, height=48) for t in words]
+            task = SimpleNamespace(ocr=lambda **kw: boxes)
+            self.assertEqual(reward.entry_energy(frame, task), expected)
+
+    def _entry_fixture(self, label, readings):
+        import numpy as np
+        from sp_engine.daily_flow.modules import hotel
+
+        task, native = Mock(config={"总超时（秒）": 1800}, info={}), Mock()
+        self.lease = Mock(spec=["assert_valid"])
+        self.journal = FakeJournal()
+        task.ocr.return_value = []
+        task.info_set.side_effect = task.info.__setitem__
+        native.target = native.hwnd_window.hwnd
+        task.executor.method.hwnd_window = native.hwnd_window
+        task.next_frame.side_effect = (np.zeros((1080, 1920, 3), dtype=np.uint8) for _ in range(6))
+        for owner, key, value in (
+            (hotel, "check_key_runtime", None), (hotel, "CharacterRecognizer", None),
+            (hotel.fight_icon, "visible", False), (hotel.hotel_cards, "picking", None),
+            (hotel.hotel_cards, "cards_action", None), (hotel.hotel_special, "summary_exit", None),
+            (hotel.hotel_special, "stop_reason", None), (hotel.hotel_roster, "roster_action", None),
+            (hotel.hotel_door, "room_evidence", (None, None)),
+            (hotel.hotel_entry, "entry_action", (label, (1518, 988))),
+        ):
+            self.enterContext(patch.object(owner, key, return_value=value))
+        self.enterContext(patch.object(hotel.hotel_fight, "RoomPlayer")).return_value.step.return_value = {"page": "other"}
+        self.enterContext(patch.object(hotel, "FrameGate")).return_value.accept.side_effect = lambda f, *a, **kw: f
+        self.enterContext(patch.object(reward, "entry_energy", side_effect=readings))
+        return task, native
+
+    def test_short_before_renewal_returns_home_without_entering_or_training(self):
+        from sp_engine.daily_flow import stop_outcome
+        from sp_engine.tasks.HotelTask import HotelTask
+        from garden_pilot.sp import tasks
+
+        task, native = self._entry_fixture("续订客房", [0, 0])
+        task._return_home.side_effect = lambda *a, **kw: HotelTask._return_home(task, *a, **kw)
+        with patch.object(hotel_bail, "go_home") as home:
+            message = HotelTask.run_flow(task, native, self.lease, self.journal)
+        home.assert_called_once()
+        native.click_client.assert_not_called()
+        native.activity_keys.assert_not_called()
+        self.assertIn("已跳过旅馆", message)
+        outcome = stop_outcome.hotel_result("旅馆", message, task.info, stop_outcome.Run())
+        self.assertEqual(outcome.kind, failure.Kind.FINISHED)
+        task.info["结果"] = outcome.headline()
+        logs = []
+        with patch.object(hotel_state, "record_result") as record:
+            result = runtime._hotel_outcome({"ok": True, "info": task.info}, SpSettings(hotel_mode="weekly"), logs.append)
+        record.assert_not_called()
+        self.assertTrue(result["ok"] and task.info["已安全返回"])
+        self.assertNotIn("旅馆需补跑历练", task.info)
+        self.assertTrue(any("精力 0" in line for line in logs))
+        runner = Mock(key="sp_hotel")
+        runner.stopped.return_value = False
+        with patch.object(tasks, "load_settings"), patch.object(tasks, "run_sp_task", return_value=result):
+            tasks.SpHotelTask.run(runner)
+        self.assertEqual(runner.result_state, "empty")
+        runner._run_follow_up_training.assert_not_called()
+
+    def test_short_before_registration_never_clicks(self):
+        from sp_engine.daily_flow.modules import hotel
+
+        task, native = self._entry_fixture("登记入住难度IV", [59, 59])
+        receipt = hotel_progress.HotelRound()
+        hotel.run_hotel(task, native, self.lease, self.journal, receipt)
+        self.assertEqual(receipt.entry_short, 59)
+        self.assertFalse(receipt.complete)
+        native.click_client.assert_not_called()
+
+    def test_recovery_to_60_allows_registration(self):
+        from sp_engine.daily_flow.modules import hotel
+
+        task, native = self._entry_fixture("登记入住难度IV", [59, 60])
+        native.click_client.side_effect = StopIteration("确认派发")
+        with self.assertRaisesRegex(StopIteration, "确认派发"):
+            hotel.run_hotel(task, native, self.lease, self.journal)
+        self.assertIn("60/240", task.info["旅馆入场精力"])
+        self.assertNotIn("旅馆跳过", task.info)
+
+    def test_unreadable_balance_does_not_mean_zero(self):
+        from sp_engine.daily_flow.modules import hotel
+
+        task, native = self._entry_fixture("登记入住难度IV", [None] * 4)
+        native.click_client.side_effect = StopIteration("确认派发")
+        with self.assertRaisesRegex(StopIteration, "确认派发"):
+            hotel.run_hotel(task, native, self.lease, self.journal)
+        self.assertIn("未读到稳定", task.info["旅馆入场精力"])
+
+    def test_reconnect_invalidates_first_low_reading(self):
+        from sp_engine.daily_flow.modules import hotel
+
+        task, native = self._entry_fixture("登记入住难度IV", [59, 59, 60])
+        native.click_client.side_effect = StopIteration("确认派发")
+        with patch.object(hotel, "recoveries", side_effect=lambda: int(task.next_frame.call_count >= 2)), \
+                self.assertRaisesRegex(StopIteration, "确认派发"):
+            hotel.run_hotel(task, native, self.lease, self.journal)
+        self.assertIn("60/240", task.info["旅馆入场精力"])
+
+    def test_return_home_failure_cannot_be_treated_as_a_safe_skip(self):
+        from sp_engine.tasks.HotelTask import HotelTask
+
+        task = Mock(info={})
+        task.info_set.side_effect = task.info.__setitem__
+        with patch.object(hotel_bail, "go_home", side_effect=hotel_bail.BailFailed("未确认大世界")):
+            message = HotelTask._return_home(task, Mock(), Mock(), Mock(), "低精力", skipped=True)
+        self.assertIn("旅馆兜底失败", task.info)
+        self.assertNotEqual(failure.known_cause(message).kind, failure.Kind.FINISHED)
+
+
 class HotelDoorTests(unittest.TestCase):
+    def test_chest_direction_hint_is_short_lived_and_never_authorizes_interaction(self):
+        marker = hotel_walk.Door("住宿激励", 960, 300, 18)
+        for now, here, tracked in ((10.5, True, True), (12, True, False), (10.5, False, False)):
+            walker = hotel_walk.ChestSearch(allow_missing=False, hint=(10, marker))
+            choice = walker.decide(hotel_walk.Look(now, 1, full=True, here=here))
+            self.assertEqual(walker.goal is not None, tracked)
+            self.assertNotEqual(choice.action, hotel_walk.ARRIVED)
+
+    def test_late_chest_marker_leaves_time_to_approach(self):
+        marker = hotel_walk.Door("住宿激励", 960, 300, 18)
+        for allow_missing in (True, False):
+            walker = hotel_walk.ChestSearch(allow_missing=allow_missing)
+            walker.decide(hotel_walk.Look(0, 1, full=True))
+            walker.decide(hotel_walk.Look(55, 2, doors=(marker,), full=True))
+            self.assertTrue(walker.found)
+            self.assertEqual(walker.seconds, 75)
+            result = walker.decide(hotel_walk.Look(65, 3, prompt=True))
+            self.assertEqual(result.action, hotel_walk.ARRIVED)
+
+    def test_chest_search_is_bounded_and_other_walkers_keep_their_limits(self):
+        marker = hotel_walk.Door("住宿激励", 960, 300, 18)
+        walker = hotel_walk.ChestSearch(allow_missing=False)
+        for index, t in enumerate((0, 55, 71, 79)):
+            walker.decide(hotel_walk.Look(t, index, doors=(marker,), full=True))
+        self.assertEqual(walker.seconds, 80)
+        self.assertEqual(walker.decide(hotel_walk.Look(81, 4, prompt=True)).action, hotel_walk.STOP)
+        for walker in (hotel_walk.ChestSearch(), hotel_walk.DoorWalker(), hotel_walk.ThingWalker("退房离店", 60)):
+            walker.decide(hotel_walk.Look(0, 1))
+            self.assertEqual(walker.decide(hotel_walk.Look(61, 2)).action, hotel_walk.STOP)
+
     def test_final_room_bare_counter_with_boss_title(self):
         # 实录 OCR：首领房「进度」被大字「首领战斗」盖住读成「进关领战斗」，只剩 12/12。
         self.assertEqual(
@@ -160,6 +307,31 @@ class AutoRewardTests(unittest.TestCase):
 
 
 class HotelProgressAndFreeTests(unittest.TestCase):
+    def test_points_level_requires_a_whole_label(self):
+        for text in ("Lv.1", "lv 2", "LV. 18", "L v . 19"):
+            self.assertTrue(hotel_free._points_level(text))
+        for text in ("", "Lv.", "12", "Lv.2/3", "购买Lv.1"):
+            self.assertFalse(hotel_free._points_level(text))
+
+    def test_unreadable_points_level_saves_evidence_without_clicking(self):
+        task = _claim_task()
+        task.info_set = task.info.__setitem__
+        task.screenshot = Mock()
+        native, journal, frame = Mock(), Mock(), object()
+        journal.for_module.return_value.has_pending.return_value = False
+        dots = {hotel_free.WEEKLY: False, hotel_free.POINTS: True}
+        with patch.object(hotel_free, "lobby", return_value=dots), \
+                patch.object(hotel_free, "_difficulty", return_value=None), \
+                patch.object(hotel_free, "can_close", return_value=False), \
+                patch.object(hotel_free, "_text", return_value="L?") as ocr:
+            note = hotel_free.collect(task, native, journal, lambda: frame, lambda: None)
+        self.assertGreater(ocr.call_count, 1)
+        self.assertIn("积分兑换入口没认准", note)
+        self.assertIn("L?", task.info["旅馆积分入口识别"])
+        task.screenshot.assert_called_once_with(name="旅馆积分入口未识别", frame=frame)
+        native.click_client.assert_not_called()
+        journal.for_module.return_value.begin.assert_not_called()
+
     def test_round_completion_with_short_final_room(self):
         receipt = hotel_progress.HotelRound(
             won={(5, 12), (12, 12)},
@@ -190,6 +362,18 @@ class HotelProgressAndFreeTests(unittest.TestCase):
 
 
 class OutcomeClassificationTests(unittest.TestCase):
+    def test_failed_free_reward_warns_without_replaying_completed_hotel(self):
+        logs = []
+        info = {"结果": "旅馆｜已结束：旅馆已完成，积分兑换入口没认准，未领取｜建议：无需操作",
+                "旅馆每周报酬": "已领取", "旅馆积分兑换": "入口没认准，未领取"}
+        result = runtime._hotel_outcome({"ok": True, "info": info}, SpSettings(hotel_mode="off"), logs.append)
+        self.assertTrue(result["ok"] and info["已安全返回"])
+        self.assertNotIn("旅馆需补跑历练", info)
+        self.assertNotIn("无需操作", info["任务结果"])
+        self.assertEqual(len(logs), 1)
+        self.assertIn("警告：", logs[0])
+        self.assertIn("积分兑换", logs[0])
+
     def test_new_hotel_messages_are_recognized(self):
         short = '旅馆中止：住宿激励精力不足，已放弃本局并退出（精力 40 不够单倍的 60，未领取住宿激励）'
         cause = failure.known_cause(short)

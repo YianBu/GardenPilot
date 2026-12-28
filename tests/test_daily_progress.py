@@ -142,6 +142,27 @@ class DailyProgressFlowTests(TestCase):
         self.assertEqual(page._step_states.get("farm"), "failed")
         self.assertNotIn("farm", self._done("wuthering"))
 
+    def test_skipped_rows_preserve_confirmed_progress_only(self):
+        from garden_pilot.sp.ui.daily import SpDailyRunPage
+
+        done = ["sp_mail", "sp_roam", "sp_detective"]
+        keys = ["sp_hotel", *done, "sp_reputation"]
+        daily_progress.mark_done("sp", done)
+        before = self._done("sp")
+        with patch.object(SpDailyRunPage, "selected_keys", return_value=keys):
+            page = SpDailyRunPage()
+            self.addCleanup(page.deleteLater)
+            page.set_running(True)
+            page.set_running(False)
+            page.set_status("运行失败")
+            page.apply_results([
+                {"key": key, "outcome": state} for key, state in zip(
+                    keys, ["failed", "blocked", "unstarted", "deferred", "blocked"]
+                )
+            ])
+        self.assertEqual(self._done("sp"), before)
+        self.assertEqual([page._step_states[k] for k in keys], ["failed", "done", "done", "done", "pending"])
+
     def test_ww_all_work_done_note(self):
         from garden_pilot.ww.daily_page import WwDailyPage
 
@@ -208,6 +229,33 @@ class DailyProgressFlowTests(TestCase):
             reset_hour_value=self.reset_hour, now=datetime.now(),
         )
         self.assertEqual(page.remaining_daily_keys(keys), ["nte_cinema"])
+
+    def test_nte_flow_progress_counts_done_steps(self):
+        from garden_pilot.nte.settings import NteSettings
+        from garden_pilot.nte.ui import daily as nte_daily_ui
+
+        with patch.object(
+            nte_daily_ui, "load_nte_settings",
+            lambda: NteSettings(
+                routine_steps=["domain", "coffee", "claim"], extra_tasks=[],
+            ),
+        ), patch.object(nte_daily_ui, "save_nte_settings", lambda settings: None):
+            page = nte_daily_ui.NteDailyPage()
+        self.addCleanup(page.deleteLater)
+        page._reset_flow_to_config()
+        self.assertEqual(page.daily_flow_progress(), (0, 3, ""))
+
+        now = datetime(2026, 12, 28, 7, 11)
+        daily_progress.mark_done(
+            "nte", ["domain", "coffee"],
+            reset_hour_value=self.reset_hour, now=now,
+        )
+        self.assertEqual(page.daily_flow_progress(), (2, 3, "07:11"))
+        daily_progress.mark_done(
+            "nte", ["claim"],
+            reset_hour_value=self.reset_hour, now=datetime(2026, 12, 28, 9, 46),
+        )
+        self.assertEqual(page.daily_flow_progress(), (3, 3, "09:46"))
 
     def test_ap_sp_dna_filter_done_keys(self):
         from garden_pilot.ap.ui.daily import ApDailyRunPage

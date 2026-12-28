@@ -36,7 +36,7 @@ _TOKEN_ELEVATION_TYPE_LIMITED = 3
 _SEE_MASK_NOCLOSEPROCESS = 0x00000040
 _ERROR_CANCELLED = 1223
 
-_ANCHOR_PROCESSES = ("explorer.exe", "sihost.exe", "ctfmon.exe", "taskhostw.exe")
+_ANCHOR_PROCESSES = ("explorer.exe", "sihost.exe")
 
 
 class _LUID(ctypes.Structure):
@@ -239,12 +239,15 @@ def _try_get_linked_elevated_token(token: wintypes.HANDLE):
 def _create_process_as_user(
     primary_token: wintypes.HANDLE, session_id: int, command_line: str, work_dir: str, elevated: bool
 ) -> tuple[bool, int, str]:
+    if not win_api.token_matches_session(primary_token.value, session_id):
+        return False, 0, f"子会话 {session_id} 的令牌与登录用户不符或用户尚未就绪"
     advapi = _advapi32()
     kernel = _kernel32()
     userenv = _userenv()
     env_block = ctypes.c_void_p()
     try:
-        userenv.CreateEnvironmentBlock(ctypes.byref(env_block), primary_token, False)
+        if not userenv.CreateEnvironmentBlock(ctypes.byref(env_block), primary_token, False) or not env_block.value:
+            return False, 0, f"子会话 {session_id} 用户环境尚未就绪（错误 {ctypes.get_last_error()}）"
         si = _STARTUPINFOW()
         si.cb = ctypes.sizeof(_STARTUPINFOW)
         si.lpDesktop = r"winsta0\default"
@@ -304,7 +307,7 @@ def _launch_from_token(
             kernel.CloseHandle(linked)
 
 
-def _find_anchor_pids(session_id: int) -> list[int]:
+def desktop_process_ids(session_id: int) -> list[int]:
     import psutil
 
     by_name = {name: [] for name in _ANCHOR_PROCESSES}
@@ -348,7 +351,7 @@ def launch_in_session(
         finally:
             kernel.CloseHandle(wts_token)
 
-    anchor_pids = _find_anchor_pids(session_id)
+    anchor_pids = desktop_process_ids(session_id)
     if not anchor_pids:
         return False, 0, f"子会话 {session_id} 里还没有交互桌面进程"
     last_error = "未尝试启动"

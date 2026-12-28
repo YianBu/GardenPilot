@@ -89,7 +89,9 @@ class SettingsPage(QWidget):
         self.child_session_panel = child_session
         self.notification_panel = notification
         self.maintenance_panel = maintenance
-        self.theme_panel = ThemePanel(app_settings.theme)
+        self.theme_panel = ThemePanel(
+            app_settings.theme, app_settings.interface_motion, app_settings.ambient_motion
+        )
         self.theme_panel.requested.connect(self.theme_requested.emit)
         self.panels = [hotkeys, background, child_session, notification, maintenance, self.theme_panel]
 

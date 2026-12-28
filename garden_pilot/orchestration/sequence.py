@@ -58,6 +58,24 @@ class AutoSequence(RunCoordinator):
         self._compile_issues = []
         return build_plan_groups(keys, issues=self._compile_issues)
 
+    def _daily_retry_steps(self, keys):
+        """保留每日入口做报告，只过滤一次展开后的执行步骤，避免历练等入口再次展开。"""
+        groups = self.build_auto_plans(keys)
+        if self._compile_issues:
+            raise ValueError("；".join(self._compile_issues))
+        pending = []
+        for kind, actions in groups:
+            game = plan_target_game(kind, actions)
+            if kind == ENGINE_STEP:
+                if REGISTRY.get(game).daily_complete(self.win, actions):
+                    continue
+            else:
+                board = self.win._lane_board_for_keys([REGISTRY.get(game).daily_entry()])
+                actions = board.remaining_daily_keys(actions)
+            if actions:
+                pending.append((kind, actions))
+        return pending
+
     def try_auto_lock(self, quiet: bool = False) -> bool:
         """Acquire the cross-process lock or schedule a retry when waiting."""
         try:
@@ -429,11 +447,13 @@ class AutoSequence(RunCoordinator):
         self,
         keys: list[str],
         exit_after: bool,
+        *,
+        steps=None,
     ) -> None:
         keys = normalize_plan_keys(keys)
         self.win._last_schedule_status = ""
         self.timing = None
-        self.begin_run(keys, self.build_auto_plans(list(keys)),
+        self.begin_run(keys, self.build_auto_plans(list(keys)) if steps is None else steps,
                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"), exit_after=exit_after)
         if self._compile_issues:
             self.state._auto_run_failed = True
@@ -457,7 +477,49 @@ class AutoSequence(RunCoordinator):
         )
         self.win.append_log("自动模式顺序：" + sequence_text)
         self.win._append_schedule_log("计划顺序（按卡片依次执行）：" + sequence_text)
-        self.win._run_next_auto_plan()
+        from .. import child_session
+
+        remote = child_session.dispatch_games()
+        if any(remote.get(plan_target_game(kind, group)) for kind, group in self.state._auto_plans):
+            self._prepare_child_session(child_session.get_manager())
+        else:
+            self.win._run_next_auto_plan()
+
+    def _prepare_child_session(self, manager):
+        """持有计划锁等待连接，第一张卡片保持待执行，直至运行器握手成功。"""
+        run = self.run
+        run.begin_connection()
+        token = run.token
+        self.state._active_auto_label = "连接子会话"
+
+        def cancelled():
+            return self.run is not run or not run.accepts(token)
+
+        def progress(message):
+            if not cancelled():
+                self.win._last_schedule_status = message
+                self.win._append_schedule_log(message)
+                self.win.append_log(message)
+
+        def ready(ok, error):
+            try:
+                if not ok:
+                    self.state._auto_run_failed = True
+                    self.state._auto_error = "计划启动失败，子会话未就绪：" + (error or "连接失败")
+                    progress(self.state._auto_error)
+                    self.win._finish_auto_sequence()
+                    return
+                progress("子会话已连接，运行器已就绪。")
+                run.connected()
+                self.state._active_auto_label = None
+                self.win._last_schedule_status = ""
+                self.win._run_next_auto_plan()
+            except Exception as exc:
+                self.startup_failed(exc)
+
+        progress("正在连接子会话，等待桌面和运行器就绪…")
+        self.win._refresh_run_indicators()
+        manager.prepare_plan(self.guarded(ready), progress, cancelled)
 
     def _skip_auto_start(self, message=None):
         """等待锁期间若计划失效，撤销等待状态及重试，释放手动运行入口。"""
@@ -533,10 +595,25 @@ class AutoSequence(RunCoordinator):
         except Exception as refresh_error:
             win.append_log(f"刷新运行状态失败：{refresh_error}")
 
-    def _begin_locked(self, keys, exit_after, name=None, marker=None) -> bool:
+    def _prune_old_reports(self) -> None:
+        """每天计划任务启动时清理过期运行报告；清理失败不能挡住计划启动。"""
+        prune = getattr(self.win, "_prune_reports_async", None)
+        if callable(prune):
+            try:
+                prune()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _begin_locked(self, keys, exit_after, name=None, marker=None, *, retry_daily=False) -> bool:
         self._startup_error = False
         try:
+            steps = self._daily_retry_steps(keys) if retry_daily else None
+            if steps == []:
+                self._empty_plan = True
+                self.win._release_auto_lock()
+                return False
             self.state._auto_started = True
+            self._prune_old_reports()
             if self.state._auto_waiting:
                 self.state._auto_waiting = False
                 self.win.append_log("自动模式：上一个任务已结束，开始本次任务。")
@@ -546,13 +623,13 @@ class AutoSequence(RunCoordinator):
                 self.win.append_log(f"后台计划触发：{name}（{task_names(keys)}）")
                 self.win._append_schedule_log(f"后台计划触发：{name}")
                 self.win._refresh_run_indicators()
-            self.win._begin_auto_sequence(keys, exit_after=exit_after)
+            self.win._begin_auto_sequence(keys, exit_after=exit_after, steps=steps)
             return not self._startup_error
         except Exception as exc:
             self.startup_failed(exc)
             return False
 
-    def dispatch(self, keys, name, marker=None, plan=None) -> bool | StartResult:
+    def dispatch(self, keys, name, marker=None, plan=None, *, retry_daily=False) -> bool | StartResult:
         """为这次派发固定超时和完成选项，启动失败时撤销其定时器。"""
         from .plan_limits import PlanLimits
 
@@ -567,7 +644,7 @@ class AutoSequence(RunCoordinator):
         self._startup_error = self._empty_plan = False
         started = False
         try:
-            started = self.start_background_plan(keys, name, marker=marker)
+            started = self.start_background_plan(keys, name, marker=marker, retry_daily=retry_daily)
             if self._empty_plan:
                 return StartResult.EMPTY
             return StartResult.FAILED if self._startup_error else started
@@ -581,6 +658,8 @@ class AutoSequence(RunCoordinator):
         keys: list[str],
         name: str,
         marker: str | None = None,
+        *,
+        retry_daily: bool = False,
     ) -> bool:
         if any_run_active(self.win):
             return False
@@ -593,7 +672,7 @@ class AutoSequence(RunCoordinator):
                 self.win._schedule_skip_logged_at = now
                 self.win.append_log("后台计划：另一个 GardenPilot 任务正在运行，稍后重试。")
             return False
-        return self._begin_locked(keys, False, name, marker)
+        return self._begin_locked(keys, False, name, marker, retry_daily=retry_daily)
 
     def continue_after_worker(self, stopped: bool, outcome: str) -> None:
         if self.state.auto_mode and self.state._auto_sequence_active:

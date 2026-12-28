@@ -17,7 +17,8 @@ from garden_pilot.child_session import config
 from garden_pilot.child_session.client import RunnerClient
 from garden_pilot.child_session.runner import RunnerServer
 from garden_pilot.orchestration.lanes import ParallelLanes
-from garden_pilot.orchestration.plan import build_plan_groups, plan_target_game
+from garden_pilot.orchestration.plan import build_plan_groups, plan_target_game, report_keys
+from garden_pilot.orchestration.schedule import StartResult
 from garden_pilot.orchestration.sequence import AutoSequence
 from garden_pilot.orchestration.serial import Phase
 from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
@@ -27,6 +28,8 @@ from garden_pilot.window_reports import ReportsWindowMixin
 
 class SerialTests(unittest.TestCase):
     def setUp(self):
+        # 隔离真实 child_session.json：本组用例只验证主桌面串行计划。
+        self.enterContext(patch.object(child_session, "dispatch_games", return_value={}))
         win = self.win = Mock(
             _test_thread=None, _background_run_active=False, _auto_sequence_active=False,
             _auto_release_pending=False, _pending_closes=0, _parallel_run=None,
@@ -44,6 +47,51 @@ class SerialTests(unittest.TestCase):
         win._apply_one_off_skips.side_effect = list
         win._plan_done_recently.return_value = False
 
+    def test_daily_retry_filters_expanded_actions_once_and_keeps_entry(self):
+        from garden_pilot.modules import REGISTRY
+        from garden_pilot.sp.ui.daily import SpDailyRunPage
+
+        done = ["sp_hotel", "sp_estate", "sp_mail", "sp_roam", "sp_detective"]
+        remaining = ["sp_reputation", "sp_achievement", "sp_coffee"]
+        board = self.win._lane_board_for_keys.return_value
+        board._daily_done.return_value = dict.fromkeys(done, "09:01")
+        board.result_keys = SpDailyRunPage.result_keys
+        board.remaining_daily_keys.side_effect = lambda keys: SpDailyRunPage.remaining_daily_keys(board, keys)
+        module = REGISTRY.get("sp")
+        with patch.object(module, "validate_run_settings"), patch.object(
+            module, "daily_actions", return_value=done + remaining
+        ) as expand:
+            self.assertTrue(GardenWindow._start_background_plan(
+                self.win, ["sp_daily"], "重试白银之城", retry_daily=True))
+            expand.assert_called_once()
+        self.assertEqual(self.win._auto_plans, [("worker", remaining)])
+        self.assertEqual(self.win.auto_keys, ["sp_daily"])
+        self.assertEqual(report_keys(remaining, self.win.auto_keys), ["sp_daily", *remaining])
+
+    def test_retry_never_reexpands_remaining_entry_or_starts_empty_game(self):
+        from garden_pilot.modules import REGISTRY
+
+        board = self.win._lane_board_for_keys.return_value
+        board.remaining_daily_keys.return_value = []
+        module = REGISTRY.get("sp")
+        with patch.object(module, "validate_run_settings"), patch.object(
+            module, "daily_actions", return_value=["sp_daily", "sp_mail"]
+        ):
+            self.assertIs(self.seq.dispatch(["sp_daily"], "重试", retry_daily=True), StartResult.EMPTY)
+            self.win._auto_lock.release.assert_called_once()
+            self.win._begin_auto_sequence.assert_not_called()
+            self.assertIsNone(self.win._plan_limits)
+            board.remaining_daily_keys.return_value = ["sp_daily"]
+            self.assertTrue(self.seq.dispatch(["sp_daily"], "重试", retry_daily=True))
+            self.assertEqual(self.win._auto_plans, [("worker", ["sp_daily"])])
+
+    def test_engine_retry_and_extra_only_report(self):
+        self.win.ww_page.daily.all_work_done_note.return_value = ""
+        self.assertTrue(self.seq.dispatch(["daily"], "重试", retry_daily=True))
+        self.assertEqual(self.win._auto_plans, [("engine", ["daily"])])
+        self.assertEqual(report_keys(["nte_gift"], ["nte_routine"]), ["nte_routine", "nte_gift"])
+        self.assertEqual(report_keys(["nte_gift"]), ["nte_gift"])
+
     def test_order_from_plan_and_both_launch_paths(self):
         keys = ["dna_daily", "sp_daily", "daily", "nte_routine", "ap_daily"]
         expected = ["sp", "wuthering", "nte", "ap", "dna"]
@@ -58,6 +106,23 @@ class SerialTests(unittest.TestCase):
         self.win.auto_keys = keys
         self.seq.start_auto()
         self.assertEqual([plan_target_game(*g) for g in self.win._auto_plans], expected)
+
+    def test_plan_start_prunes_expired_reports(self):
+        self.assertTrue(self.seq.start_background_plan(["daily"], "test"))
+        self.win._prune_reports_async.assert_called_once()
+        self.setUp()
+        self.win._prune_reports_async.side_effect = RuntimeError("清理失败")
+        self.assertTrue(self.seq.start_background_plan(["daily"], "test"))
+        self.setUp()
+        self.win._plan_done_recently.return_value = True
+        self.win.auto_keys = ["daily"]
+        self.seq.start_auto()
+        self.win._begin_auto_sequence.assert_not_called()
+        self.win._prune_reports_async.assert_not_called()
+        self.setUp()
+        self.win._auto_lock.try_acquire.return_value = False
+        self.assertFalse(self.seq.start_background_plan(["daily"], "test"))
+        self.win._prune_reports_async.assert_not_called()
 
     def test_tail_once_before_final_game(self):
         self.win._schedule_queue.clear()

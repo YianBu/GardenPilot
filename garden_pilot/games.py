@@ -25,7 +25,7 @@ class GameProfile:
     launcher_path_markers: tuple[str, ...] = ()
     # 侧栏圆点、收获印章等使用的信号色；留空时使用主题交互色。
     signal_color: str = ""
-    library_summary: tuple[str, str] = ("", "")  # 每日、周常的短说明
+    library_summary: tuple[str, str] = ("", "")  # 日常、周常的短说明
 
     def matches(self, exe: str, title: str, class_name: str) -> int:
         """Score a top-level window; higher is a better candidate."""
@@ -44,8 +44,8 @@ class GameProfile:
 WW = GameProfile(
     key="wuthering",
     name="鸣潮",
-    library_summary=("登录、月卡、体力副本、日常领奖", "周常乐园"),
-    subtitle="每日任务自动完成登录、月卡、体力副本与日常领奖；周常任务为周常乐园。",
+    library_summary=("培养目标、凝素领域、铸境研炼、模拟领域等", "乐园"),
+    subtitle="日常任务自动完成登录、月卡、体力副本与日常领奖；周常任务为周常乐园。",
     exe_names=("client-win64-shipping.exe",),
     title_hints=("鸣潮", "wuthering waves", "鳴潮"),
     foreground_default=False,
@@ -59,8 +59,8 @@ WW = GameProfile(
 NTE = GameProfile(
     key="nte",
     name="异环",
-    library_summary=("按所选目标与附加任务执行", "排球之星、排球清活力、钓鱼"),
-    subtitle="每日任务按所选目标与附加任务执行；周常任务为排球之星、排球清活力与钓鱼。",
+    library_summary=("异象巡礼、异象界域、异象追猎、羁遇赠礼等", "排球之星、排球清活力"),
+    subtitle="日常任务按所选目标与附加任务执行；周常任务包括排球、钓鱼与渔获大作战。",
     exe_names=("htgame.exe",),
     title_hints=("异环", "neverness", "nte"),
     foreground_default=False,
@@ -80,8 +80,8 @@ NTE = GameProfile(
 DNA = GameProfile(
     key="dna",
     name="二重螺旋",
-    library_summary=("云游戏登录、夜航手册、每日领奖", "迷津"),
-    subtitle="每日任务自动启动云游戏并完成夜航手册与每日领奖；周常任务为迷津。",
+    library_summary=("夜航手册", "迷津"),
+    subtitle="日常任务自动启动云游戏并完成夜航手册与每日领奖；周常任务为迷津。",
     exe_names=("em-win64-shipping.exe",),
     title_hints=("二重螺旋", "duet night abyss"),
     window_classes=("UnrealWindow",),
@@ -95,8 +95,8 @@ DNA = GameProfile(
 AP = GameProfile(
     key="ap",
     name="蓝色星原",
-    library_summary=("家园每日、委托每日、收菜、家园订单", "暂未接入"),
-    subtitle="每日任务为一键日常的家园每日、委托每日、每日收菜与一键家园订单；周常任务暂未接入。",
+    library_summary=("基础材料、首领挑战、武备获取、活动委托等", "暂未接入"),
+    subtitle="日常任务可配置家园、委托、收菜与家园订单。周常任务暂未接入。",
     exe_names=("azurpromilia.exe", "azurpromiliajp.exe"),
     title_hints=("蓝色星原", "azur promilia", "azurpromilia"),
     window_classes=("UnityWndClass",),
@@ -112,8 +112,8 @@ AP = GameProfile(
 SP = GameProfile(
     key="sp",
     name="白银之城",
-    library_summary=("城市地产、邮件、历练、城中漫游、侦探行令", "咖啡工坊"),
-    subtitle="每日任务为一键日常的城市地产、邮件、历练、城中漫游/足迹与侦探行令；咖啡工坊从周一起随每日检查，完成后本周跳过。",
+    library_summary=("日常筹备、潜质探索、行装整顿、手法积累等", "咖啡工坊、旅馆"),
+    subtitle="日常任务按配置执行重案回顾、历练与附加任务；周常任务包括咖啡工坊与旅馆。",
     exe_names=("silverpalaceclient-win64-shipping.exe",),
     title_hints=("白银之城", "silver palace", "silverpalace"),
     window_classes=("UnrealWindow",),

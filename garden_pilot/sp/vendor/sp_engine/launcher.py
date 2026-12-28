@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sp_engine.child_session_agent import LAUNCHER_EXES, _launcher_control
 from sp_engine.config import GAME_EXE, game_window
+from sp_engine.daily_flow.reconnect import task_clock
 
 
 LOG = logging.getLogger(__name__)
@@ -272,6 +273,7 @@ def _global_title_point(boxes):
 
 
 def enter_game(interaction, task, *, already_running):
+    from sp_engine import game_start
     from sp_engine.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
@@ -281,7 +283,7 @@ def enter_game(interaction, task, *, already_running):
         title_screen,
     )
 
-    from sp_engine.daily_flow.frame_gate import FrameGate
+    from sp_engine.daily_flow.frame_gate import FrameGate, read_frame
     from sp_engine.daily_flow.window_retry import (
         INTERRUPTIONS,
         WindowTemporarilyBlocked,
@@ -312,8 +314,10 @@ def enter_game(interaction, task, *, already_running):
         current = title_target(frame)
         return current and max(abs(a - b) for a, b in zip(current, point)) <= 8
 
+    now = task_clock(time.monotonic)
+
     try:
-        deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
+        deadline = now() + TITLE_LOAD_TIMEOUT
         previous = None
         attempts = 0
         waiting = False
@@ -323,9 +327,11 @@ def enter_game(interaction, task, *, already_running):
         gate = FrameGate()
 
         def next_frame():
-            return gate.accept(
-                task.next_frame(), task.executor, client_size=driver.size
-            )
+            nonlocal previous
+            frame = read_frame(gate, task, driver, driver.check)
+            if gate.resumed:
+                previous = card.previous = None
+            return frame
 
         def guard():
             driver.check()
@@ -349,13 +355,13 @@ def enter_game(interaction, task, *, already_running):
                 window_ready,
                 check=still_bound,
                 sleep=task.sleep,
-                clock=time.monotonic,
-                timeout=max(deadline - time.monotonic(), 0),
+                clock=now,
+                timeout=max(deadline - now(), 0),
             )
 
         # 只有 WindowTemporarilyBlocked 可在原窗口恢复后继续；F10、用户接管、窗口身份
         # 变化等其他异常直接向外抛出。暂停与恢复沿用同一截止时间和点击次数。
-        while time.monotonic() < deadline:
+        while now() < deadline:
             try:
                 driver.check()
                 frame = next_frame()
@@ -385,7 +391,7 @@ def enter_game(interaction, task, *, already_running):
                     not page
                     and not card.sent
                     and attempts < 2
-                    and time.monotonic() >= retry_at
+                    and now() >= retry_at
                     and (point := title_target(frame))
                 ):
                     task.log_info("识别到标题页，等待 3 秒复核")
@@ -404,7 +410,7 @@ def enter_game(interaction, task, *, already_running):
                         task.log_info("进入点击前失焦或被遮挡，未发出点击")
                         raise
                     attempts += 1
-                    retry_at = time.monotonic() + 10
+                    retry_at = now() + 10
                     task.log_info(f"已发送第 {attempts} 次进入点击，等待大世界或主菜单")
             except WindowTemporarilyBlocked:
                 task.log_info("登录期间暂时失焦，等待原游戏窗口恢复")

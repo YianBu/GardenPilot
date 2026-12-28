@@ -71,6 +71,7 @@ class ProgressViews(TestCase):
                 patch.object(window, "_apply_one_off_skips", side_effect=lambda keys: keys):
             panel.retry.click()
             self.assertEqual(start.call_args.args[0], [self.keys[1]])
+            self.assertTrue(start.call_args.kwargs["retry_daily"])
             history.return_value.append(self.entry(1, "success"))
             panel.retry.click()
             self.assertEqual(start.call_count, 1)
@@ -105,6 +106,32 @@ class ProgressViews(TestCase):
             self.assertIn("超时", rows["失败"].text(5))
             self.assertFalse(rows["成功"].icon(2).isNull())
             page.hide()
+
+    def test_harvest_stamp_follows_daily_flow_completion(self):
+        from types import SimpleNamespace
+
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        now = datetime.now()
+        failed = {
+            "task_keys": ["nte_routine", "nte_volleyball"], "outcome": "failed",
+            "label": "异环每日", "started_at": now.isoformat(),
+            "ended_at": (now + timedelta(seconds=65)).isoformat(),
+            "report_path": __file__, "issues": [],
+        }
+        daily = SimpleNamespace(daily_flow_progress=lambda: (2, 3, "06:58"))
+        window.game_pages = {"nte": SimpleNamespace(daily=daily)}
+        with patch.object(window_schedule, "load_history", return_value=[failed]):
+            window._refresh_harvest()
+        stamp = window.harvest_card.stamps["nte_routine"]
+        self.assertEqual(stamp._state, "failed")
+
+        # 当日执行流程全部步骤完成后，即使整轮运行历史为失败也盖「已领」章。
+        daily.daily_flow_progress = lambda: (3, 3, "09:46")
+        with patch.object(window_schedule, "load_history", return_value=[failed]):
+            window._refresh_harvest()
+        self.assertEqual(stamp._state, "done")
+        self.assertIn("09:46 完成", stamp.toolTip())
 
     def test_all_five_daily_timelines(self):
         from garden_pilot.ap.ui.daily import ApDailyRunPage

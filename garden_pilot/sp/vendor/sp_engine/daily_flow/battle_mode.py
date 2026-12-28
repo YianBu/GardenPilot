@@ -1,11 +1,11 @@
 """只调整战斗设置的操作模式。验证后交还原任务，不触碰其他开关。"""
-from time import monotonic
 from pathlib import Path
+from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.resolution import supported_size
 
 from sp_engine.daily_flow.menu import first_page_mark
 from sp_engine.daily_flow.key_runtime import check_key_runtime
-from sp_engine.daily_flow.frame_gate import FrameGate
+from sp_engine.daily_flow.frame_gate import FrameGate, read_frame
 from sp_engine.daily_flow.template_match import Feature, unique_hit
 from sp_engine.daily_flow.modules import fight_icon
 from sp_engine.daily_flow.key_vision import hud_key
@@ -61,7 +61,8 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False):
             and hit('combat_shift',1740,601,1920,667,.67)):
         return 'in_combat', None
     if ((hit('hud_h',310,25,365,88,.80) or bright_key and bright_key())
-            and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_j',38,134,108,220,.81)
+            and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_tab',1780,966,1895,1027,.80)    # 骑着马时高一格
+                 or hit('hud_j',38,134,108,220,.81)
                  or tab_key and tab_key())
             and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81))):
         return 'world', None
@@ -134,7 +135,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
     def read(hover=False):
         guard()
-        frame = gate.accept(capture(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, guard, capture=capture)
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):

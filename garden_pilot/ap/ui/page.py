@@ -16,7 +16,7 @@ class ApPage(SegmentedGamePage):
         self.daily = ApDailyRunPage()
         self.weekly = ApWeeklyPage()
         self.home = ApHomePage()
-        self.add_tab("每日任务", self.daily)
+        self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
         self.add_tab("家园", self.home)
         self.primary_board = self.daily

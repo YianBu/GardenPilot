@@ -35,23 +35,15 @@ class ChildSessionPanel(QWidget):
         self.setMaximumWidth(820)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
         status_group = QGroupBox("Windows 子会话")
         status_layout = QVBoxLayout(status_group)
         status_layout.setContentsMargins(16, 12, 16, 14)
         status_layout.setSpacing(8)
         hint = QLabel(
-            "把占用鼠标键盘的游戏自动化放进独立的 Windows 子会话里运行"
-            "（游戏、启动器、截图与点击都在子会话内完成），"
-            "GardenPilot 主界面、计划和日志留在当前桌面，电脑可以照常使用。"
-            "哪些游戏使用子会话，请在「游戏库」页对应游戏卡片右下角的「运行位置」下拉框选择"
-            "「主桌面」或「子会话」。"
-            "二重螺旋云游戏选择子会话后，引擎辅助进程与 Playwright 接管的云游戏 Edge 也都在子会话里运行。"
-            "任务运行时可用屏幕右上角悬浮窗的「子会话监控」开关独立打开或关闭监控窗口；"
-            "下方的「连接子会话并打开画面」用于空闲时连接并查看。"
-            "需要 Windows 10/11 专业版或更高版本；首次启用 Windows 子会话需要管理员权限"
-            "（可能需重启电脑）。"
+            "游戏和启动器在独立的 Windows 子会话中运行，主桌面仍可正常使用。"
+            "需要 Windows 10/11 专业版或更高版本，首次启用需管理员权限，可能需要重启。"
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -86,6 +78,9 @@ class ChildSessionPanel(QWidget):
         actions.setSpacing(8)
         self.connect_button = QPushButton("连接子会话并打开画面")
         self.connect_button.setObjectName("start")
+        self.connect_button.setToolTip(
+            "空闲时可连接并查看画面。运行期间请使用悬浮窗的「子会话监控」开关。"
+        )
         self.connect_button.clicked.connect(self._on_connect_preview)
         actions.addWidget(self.connect_button)
         self.disconnect_button = QPushButton("关闭并注销子会话")
@@ -106,10 +101,8 @@ class ChildSessionPanel(QWidget):
         games_layout.setSpacing(6)
         settings = child_session.load_settings()
         games_hint = QLabel(
-            "每款游戏是否使用子会话在「游戏库」页对应游戏卡片右下角的「运行位置」下拉框里选择"
-            "（「主桌面」或「子会话」，具体选项按游戏支持情况提供），选择后立即生效并保存；"
-            "选择子会话后该游戏的启动器、每日任务与引擎都会交给子会话运行器执行，"
-            "主界面仍显示日志、进度、报告与通知。选择主桌面的游戏保持原来的桌面运行方式。"
+            "在「游戏库」中为每款游戏选择「主桌面」或「子会话」，选择后自动保存。"
+            "以下选项适用于所有在子会话中运行的游戏。"
         )
         games_hint.setObjectName("hint")
         games_hint.setWordWrap(True)
@@ -139,9 +132,8 @@ class ChildSessionPanel(QWidget):
         password_layout.setContentsMargins(16, 12, 16, 14)
         password_layout.setSpacing(8)
         password_hint = QLabel(
-            "Windows 自动登录子会话失败时（例如微软账户使用 PIN 登录），在这里填写该账户的"
-            " Windows 密码（不是 PIN）；密码只保存在当前用户的 Windows 凭据管理器里，"
-            "日志不会输出密码。也可以点「连接子会话并打开画面」，取消「只读预览」后手动登录。"
+            "自动登录失败时，可保存当前 Windows 账户密码（请勿填写 PIN），"
+            "也可以连接子会话，取消「只读预览」后手动登录。"
         )
         password_hint.setObjectName("hint")
         password_hint.setWordWrap(True)
@@ -156,13 +148,14 @@ class ChildSessionPanel(QWidget):
         self.user_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         pwd_row.addWidget(self.user_label)
         self.password_edit = QLineEdit()
+        self.password_edit.setAccessibleName("Windows 账户密码")
         self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.password_edit.setPlaceholderText("Windows 账户密码（不是 PIN）")
         pwd_row.addWidget(self.password_edit, 1)
         self.save_password_button = QPushButton("保存密码")
         self.save_password_button.clicked.connect(self._on_save_password)
         pwd_row.addWidget(self.save_password_button)
-        self.forget_password_button = QPushButton("忘记密码")
+        self.forget_password_button = QPushButton("删除已存密码")
         self.forget_password_button.setObjectName("ghost")
         self.forget_password_button.clicked.connect(self._on_forget_password)
         pwd_row.addWidget(self.forget_password_button)
@@ -203,6 +196,10 @@ class ChildSessionPanel(QWidget):
         if self.manager is None:
             self.enabled_label.setText("不可用")
             self.enable_button.setVisible(False)
+            for control in (self.connect_button, self.disconnect_button, self.password_edit,
+                            self.save_password_button, self.forget_password_button):
+                control.setEnabled(False)
+            self.set_status("子会话服务不可用，暂时无法连接或管理密码。", error=True)
             return
         try:
             snap = snapshot if snapshot is not None else self.manager.snapshot()

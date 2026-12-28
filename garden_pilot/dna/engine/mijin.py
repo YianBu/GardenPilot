@@ -7,7 +7,7 @@ from .ui_defs import COORD, REF_HEIGHT, REF_WIDTH
 from .one_time import DNAOneTimeTask
 from .base_combat import BaseCombatTask
 from .commissions import CommissionsTask
-from .menu_nav import DnaMenuNavigationMixin
+from .menu_nav import DnaMenuNavigationMixin, ocr_label
 from .char_rotation import rotations_for
 from .char_rotation_mixin import CharacterRotationMixin
 
@@ -660,18 +660,29 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
     # ------------------------------------------------------------------
 
     def _on_commission_page(self):
-        """用同一帧的历练顶栏和委托子页签确认页面，不依赖被网络信息遮挡的文字。"""
-        header = set()
-        tabs = set()
+        """用同一帧的历练顶栏和委托子页签确认页面，不依赖被网络信息遮挡的文字。
+
+        OCR 可能把快捷键并进「历练」（历练Q），或把相邻顶栏连读成「日委托」，
+        所以顶栏用包含关系匹配；再用同帧的委托子页签交叉确认，避免在其它含
+        「历练」字样的页面误触发。
+        """
+        header = []
+        tabs = []
         scale_y = REF_HEIGHT / self.height
         for box in self.screen_boxes:
             y = box.center()[1] * scale_y
+            label = ocr_label(box.name)
             if y < 50:
-                header.add(box.name.strip())
+                header.append(label)
             elif 110 <= y <= 170:
-                tabs.add(box.name.strip())
-        return ("历练" in header and "委托" in header
-                and len(tabs & {"夜航手册", "委托密函", "悬赏委托"}) >= 2)
+                tabs.append(label)
+        has_header = (any("历练" in name for name in header)
+                      and any("委托" in name for name in header))
+        sub_tabs = sum(
+            1 for tab in ("夜航手册", "委托密函", "悬赏委托")
+            if any(tab in name for name in tabs)
+        )
+        return has_header and sub_tabs >= 2
 
     def _mijin_go_box(self):
         """页签被遮挡时，仍可用迷津卡片及其按钮位置确认入口。"""

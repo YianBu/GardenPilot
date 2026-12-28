@@ -149,6 +149,33 @@ class SharedCaptureTests(unittest.TestCase):
         self.capture.close.assert_called_once()
         self.assertIsNone(self.source.latest_frame())
 
+    def test_never_valid_frames_switch_capture_backend(self):
+        black = np.zeros((40, 60, 3), np.uint8)
+        good = np.full((40, 60, 3), 120, np.uint8)
+        calls = []
+
+        def create(window, screen, prefer_wgc=True):
+            calls.append(prefer_wgc)
+            capture = Mock(last_black_frame=True if prefer_wgc else False)
+            capture.grab.return_value = black if prefer_wgc else good
+            return capture, ("WGC" if prefer_wgc else "PrintWindow")
+
+        with patch("garden_pilot.capture.create_capture", side_effect=create):
+            source = WindowFrameSource("wuthering")
+            for _ in range(source.FAILURES_BEFORE_SWITCH):
+                self.assertIsNone(source())
+            self.assertEqual(calls, [True])
+            frame = source()
+            self.assertIsNotNone(frame)
+            self.assertEqual(calls, [True, False])
+
+    def test_transient_black_after_valid_frame_keeps_backend(self):
+        self.assertIsNotNone(self.source())
+        self.capture.last_black_frame = True
+        for _ in range(self.source.FAILURES_BEFORE_SWITCH + 2):
+            self.assertIsNone(self.source())
+        self.assertTrue(self.source.prefer_wgc)
+
     def test_grab_returns_none_clears_cache(self):
         self.source()
         self.capture.grab.return_value = None

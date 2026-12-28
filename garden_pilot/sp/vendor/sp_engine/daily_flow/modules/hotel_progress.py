@@ -17,6 +17,7 @@ class HotelRound:
     resumed: bool = False                        # 本局是从「保留进度」续订接着打的
     collect_free: bool = False
     between_rounds: bool = False
+    entry_short: int | None = None  # 入场前精力不足，本轮未登记也未续订
     perks_failed: bool = False  # 加点没认准，本次启动的后几轮也跳过
 
     @property

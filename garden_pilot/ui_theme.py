@@ -139,20 +139,20 @@ QWidget#__ROOT__ QLabel#status[tone="done"] { color: #1F5C40; }
 QWidget#__ROOT__ QLabel#status[tone="failed"] { color: #9F1C1C; }
 QWidget#__ROOT__ QLabel#status[tone="stopped"] { color: #78716C; }
 QWidget#__ROOT__ QLabel#daElapsed {
-    color: #8A8474; font-size: 11px; font-family: "Cascadia Mono", Consolas, monospace;
+    color: #62695E; font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace;
 }
 QWidget#__ROOT__ QLabel#sectionTitle {
     color: #1B4332; font-size: 14px; font-weight: 700; font-family: "Noto Serif SC";
 }
-QWidget#__ROOT__ QLabel#hint { color: #8A8474; font-size: 12px; }
+QWidget#__ROOT__ QLabel#hint { color: #62695E; font-size: 12px; }
 QWidget#__ROOT__ QLabel#badge {
     color: #57534E; background: #F3EFE4; border: 1px solid #CDC3AB;
     border-radius: 6px; padding: 1px 8px; font-size: 11px;
 }
 QWidget#__ROOT__ QLabel#error { color: #9F1C1C; }
 QWidget#__ROOT__ QLabel#settingTitle { font-weight: 700; color: #1F2A24; font-size: 13px; }
-QWidget#__ROOT__ QLabel#settingHint { color: #8A8474; font-size: 11px; }
-QWidget#__ROOT__ QLabel#preview { background: #12211B; color: #9DB5A8; font-size: 13px; }
+QWidget#__ROOT__ QLabel#settingHint { color: #62695E; font-size: 12px; }
+QWidget#__ROOT__ QLabel#preview { background: #12211B; color: #B2CFC3; font-size: 13px; border-radius: 8px; }
 QWidget#__ROOT__ QFrame#previewFrame {
     background: #12211B; border: 1px solid #1F352C; border-radius: 12px;
 }
@@ -166,8 +166,17 @@ QWidget#__ROOT__ QGroupBox::title {
     background-color: transparent;
 }
 QWidget#__ROOT__ QFrame#settingRow {
-    background: #FFFDF8; border: 1px solid #CFC5AE; border-radius: 12px;
+    background: transparent; border: none; border-bottom: 1px solid #E2E0D4;
 }
+QWidget#__ROOT__ QFrame#settingRow:hover { background: #FAF9F3; }
+QWidget#__ROOT__ QFrame#taskCard:focus { border-color: #276A4D; }
+QWidget#__ROOT__ QFrame#testRow {
+    background: #FFFDF8; border: 1px solid #E2E0D4; border-radius: 12px;
+}
+QWidget#__ROOT__ QLabel#resourceNote { color: #276A4D; font-size: 12px; font-weight: 600; }
+QWidget#__ROOT__ QLabel#testEvidence { color: #1F5C40; font-size: 12px; }
+QWidget#__ROOT__ QLabel#testEvidence[tone="failed"] { color: #9F1C1C; }
+QWidget#__ROOT__ QLabel#status[tone="running"] { color: #B45309; }
 QWidget#__ROOT__ QFrame#taskCard {
     background: #FFFDF8; border: 1px solid #CFC5AE; border-radius: 14px;
 }
@@ -214,6 +223,9 @@ QWidget#__ROOT__ QPushButton#danger { color: #9F1C1C; }
 QWidget#__ROOT__ QPushButton#danger:hover {
     background: #FBEAE8; border-color: #DE9C95; color: #9F1C1C;
 }
+QWidget#__ROOT__ QPushButton#danger:disabled, QWidget#__ROOT__ QPushButton#ghost:disabled {
+    background: #F6F3EA; border-color: #E1D9C7; color: #B5AF9F;
+}
 QWidget#__ROOT__ QPushButton#runSmall {
     background: #E7EFE3; border: 1px solid #9DBF93; color: #1F5C40;
     padding: 2px 12px; font-size: 12px; font-weight: 700;
@@ -257,10 +269,10 @@ QWidget#__ROOT__ QPushButton#segment:checked {
     background: #1B4332; border: 1px solid #1B4332; color: #FFFFFF; font-weight: 700;
 }
 QWidget#__ROOT__ QPushButton#daLink {
-    background: transparent; border: none; padding: 2px 2px;
-    color: #2F7D5B; font-size: 12px; font-weight: 600;
+    background: #E7EFE3; border: 1px solid transparent; padding: 5px 10px;
+    color: #276A4D; font-size: 12px; font-weight: 600;
 }
-QWidget#__ROOT__ QPushButton#daLink:hover { color: #276A4D; background: transparent; }
+QWidget#__ROOT__ QPushButton#daLink:hover { color: #1B4332; border-color: #B7CFAF; }
 QWidget#__ROOT__ QFrame#daEditor {
     background: transparent; border: 0; border-top: 1px solid #E1D9C7;
 }
@@ -323,6 +335,9 @@ QWidget#__ROOT__ QCalendarWidget QAbstractItemView:disabled { color: #C2BCAC; }
 QWidget#__ROOT__ QSpinBox, QWidget#__ROOT__ QDoubleSpinBox, QWidget#__ROOT__ QTimeEdit {
     padding-right: 24px; min-width: 56px;
 }
+QWidget#__ROOT__ QFrame#settingRow QSpinBox, QWidget#__ROOT__ QFrame#settingRow QDoubleSpinBox {
+    min-width: 146px;
+}
 QWidget#__ROOT__ QSpinBox::up-button, QWidget#__ROOT__ QDoubleSpinBox::up-button,
 QWidget#__ROOT__ QTimeEdit::up-button {
     subcontrol-origin: padding; subcontrol-position: top right; width: 20px;
@@ -363,7 +378,7 @@ QWidget#__ROOT__ QComboBox QAbstractItemView {
 }
 QWidget#__ROOT__ QPlainTextEdit#log {
     background: #FFFDF8; border: 1px solid #E1D9C7; border-radius: 10px; padding: 5px;
-    color: #57534E; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px;
+    color: #21372C; font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI"; font-size: 13px;
     selection-background-color: #DCE9D6; selection-color: #12261C;
 }
 QWidget#__ROOT__ QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
@@ -448,10 +463,21 @@ QListWidget#editorLane::item:selected {
     background: #E1ECDF; color: #1B4332; border-color: #2F7D5B;
 }
 QFrame#daActionBar { background: transparent; border: none; }
+QFrame#daEditor { border: none; }
+QFrame#daEditor QGroupBox {
+    background: transparent; border: none; border-top: 1px solid #E2E0D4;
+    border-radius: 0; padding-top: 26px;
+}
+QFrame#daEditor QGroupBox::title { left: 0; top: 9px; }
+QWidget#settingsPage QGroupBox { padding-top: 32px; border-color: #E2E0D4; }
+QWidget#settingsPage QGroupBox::title { font-size: 15px; }
+QWidget#settingsPage QSpinBox { max-width: 160px; }
+QWidget#settingsPage QComboBox { max-width: 340px; }
+QWidget#settingsPage QLineEdit { min-height: 20px; }
 QLabel#daProgressCaption { color: #1B4332; font-size: 14px; font-weight: 600; }
 QLabel#daSummaryExtra { color: #57534E; font-size: 13px; padding-top: 2px; }
 QLabel#daCardTitle { font-size: 16px; }
-QLabel#daMuted, QLabel#daCaption { color: #62695E; font-size: 12px; }
+QLabel#daShortcut, QLabel#daMuted, QLabel#daCaption { color: #62695E; font-size: 12px; }
 QLabel#daStepTitle[state="pending"] { color: #21372C; }
 QLabel#daStepDetail[state="pending"] { color: #62695E; }
 QFrame#daCard QPlainTextEdit#log {
@@ -487,12 +513,42 @@ QFrame#paperRule { background: #E4E2D7; border: none; }
 QLabel#paperHint, QLabel#libraryCaption, QLabel#laneTag { color: #62695E; font-size: 13px; }
 QFrame#libraryCard:hover { border-color: #A8BDA8; }
 QFrame#libraryCard:focus { border-color: #2F7D5B; }
+QPushButton#librarySection {
+    padding: 3px 0; background: transparent; color: #276A4D;
+    border: 1px solid transparent; text-align: left; font-size: 13px; font-weight: 600;
+}
+QPushButton#librarySection:hover { text-decoration: underline; color: #1B4332; }
+QPushButton#librarySection:disabled { color: #62695E; }
+QPushButton#librarySection:focus, QPushButton#daLink:focus { border-color: #276A4D; }
+QFrame#testRow[single="true"] QLabel#settingTitle {
+    font-size: 17px; font-weight: 700; color: #1B4332;
+}
+QFrame#testRow[single="true"] QLabel#hint, QFrame#testRow[single="true"] QLabel#settingHint {
+    font-size: 13px;
+}
+QLabel#giftEmpty {
+    background: #FFFDF8; color: #62695E; font-size: 14px; padding: 20px;
+    border: 1px solid #E2E0D4; border-radius: 14px;
+}
+QPlainTextEdit#commandText {
+    background: #FAF9F3; border: 1px solid #E2E0D4; border-radius: 8px; padding: 8px;
+    color: #21372C; font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI"; font-size: 13px;
+    selection-background-color: #DCE9D6; selection-color: #12261C;
+}
+QPlainTextEdit#commandText:focus { border-color: #2F7D5B; }
+QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QLineEdit:disabled {
+    background: #F6F3EA; color: #756F63; border-color: #E2E0D4;
+}
+QCheckBox:disabled, QRadioButton:disabled { color: #756F63; }
+QCheckBox::indicator:unchecked:disabled, QRadioButton::indicator:unchecked:disabled {
+    border-color: #CFC5AE; background: #F6F3EA;
+}
 QLabel#libraryName {
     font-family: "Noto Serif SC"; color: #1B4332; font-size: 21px; font-weight: 700;
 }
 QLabel#librarySub, QLabel#moduleName { color: #21372C; font-size: 14px; }
 QLabel#libraryEnter { color: #276A4D; font-size: 14px; font-weight: 700; }
-QLabel#libraryState { font-size: 13px; color: #57534E; }
+QLabel#libraryState { font-size: 13px; font-weight: 600; color: #62695E; }
 QLabel#libraryState[state="done"] { color: #276A4D; }
 QLabel#libraryState[state="running"] { color: #B45309; }
 QLabel#libraryState[state="failed"] { color: #9F1C1C; }
@@ -627,6 +683,20 @@ def app_qss() -> str:
 
 
 _active_theme = theme_for(DEFAULT_THEME)
+
+
+def motion_enabled() -> bool:
+    """Respect system motion preferences, including on older Qt versions."""
+    from PySide6.QtWidgets import QApplication, QStyle
+
+    if not getattr(QApplication.instance(), "_gp_motion", True):
+        return False
+    hints = QApplication.styleHints()
+    if hasattr(hints, "accessibility"):
+        accessibility = hints.accessibility()
+        if hasattr(accessibility, "motionPreference"):
+            return accessibility.motionPreference().name != "ReducedMotion"
+    return QApplication.style().styleHint(QStyle.SH_Widget_Animation_Duration) > 0
 
 
 def current_theme() -> Theme:

@@ -92,10 +92,10 @@ def run_ap_task(
     if stop_requested is None:
         stop_requested = lambda: False  # noqa: E731
     if task_key == "ap_daily" and "ap_commission_daily" not in settings.daily_tasks:
-        on_log("未选择委托类型，请在每日任务页勾选一种委托。")
+        on_log("未选择委托类型，请在日常任务页勾选一种委托。")
         return {"ok": False, "stopped": False, "error": "未选择委托类型", "info": {}}
     if task_key in ("ap_daily", "ap_commission_daily") and settings.commission_target not in COMMISSION_TARGETS:
-        message = "委托目标已失效，请在每日任务页重新选择关卡。"
+        message = "委托目标已失效，请在日常任务页重新选择关卡。"
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
     config = engine_config.build_engine_config()

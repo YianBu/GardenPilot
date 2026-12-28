@@ -63,8 +63,6 @@ TRAINING_DUNGEONS: dict[str, tuple[str, ...]] = {
         "证人的裁决",
     ),
 }
-# 只勾「培养目标」、没选分类与副本时，引擎清单用的合法占位本（「培养目标无回退」开启，不会真去打它）。
-TRAINING_FALLBACK_TARGET = "实战锻炼"
 TRAINING_AUTO_RATE = "自动（按实时精力）"
 COFFEE_AUTO_CLAIMS = "自动（剩余行程≥单笔消耗）"
 

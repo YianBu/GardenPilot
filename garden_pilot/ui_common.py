@@ -5,9 +5,10 @@ from __future__ import annotations
 import time
 
 import numpy as np
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QRectF, QSize, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QPainterPath, QImage, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -36,6 +37,7 @@ from .themes import STAMP_COLORS
 from .ui_art import glyph, illustration, set_symbol, symbol_pixmap
 from .ui_theme import (
     current_theme,
+    motion_enabled,
     ink as theme_ink,
     set_themed_style,
     ACCENT,
@@ -83,18 +85,68 @@ def repolish(widget) -> None:
         pass
 
 
+def log_heading(title: str, view: QPlainTextEdit) -> QHBoxLayout:
+    """Keep log actions local to the board whose output they affect."""
+    bar = QHBoxLayout()
+    label = QLabel(title)
+    label.setObjectName("daCardTitle")
+    bar.addWidget(label, 1)
+    view.setAccessibleName(title)
+    copy = QPushButton("复制日志")
+    copy.setObjectName("paperLink")
+    copy.setEnabled(not view.document().isEmpty())
+    copy.clicked.connect(lambda: QApplication.clipboard().setText(view.toPlainText()))
+    view.textChanged.connect(lambda: copy.setEnabled(not view.document().isEmpty()))
+    bar.addWidget(copy)
+    return bar
+
+
+class TaskLogPanel(QFrame):
+    """Separate scrolling output from the settings and keep status visible."""
+
+    def __init__(self, limit: int = 2000) -> None:
+        super().__init__()
+        self.setObjectName("panel")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 8, 16, 10)
+        layout.setSpacing(4)
+        self.view = QPlainTextEdit()
+        self.view.setObjectName("log")
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(limit)
+        self.view.setFixedHeight(84)
+        self.view.setPlaceholderText("运行后显示任务日志。")
+        header = log_heading("运行日志", self.view)
+        self.status = QLabel("空闲")
+        self.status.setObjectName("status")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status.setTextFormat(Qt.PlainText)
+        header.setSpacing(12)
+        header.setStretch(0, 0)
+        header.insertWidget(1, self.status, 1)
+        toggle = QPushButton("收起日志")
+        toggle.setObjectName("paperLink")
+        toggle.setCheckable(True)
+        toggle.toggled.connect(self.view.setHidden)
+        toggle.toggled.connect(lambda hidden: toggle.setText("展开日志" if hidden else "收起日志"))
+        header.addWidget(toggle)
+        layout.addLayout(header)
+        layout.addWidget(self.view)
+
+
 def append_log_line(view: QPlainTextEdit, message: str) -> None:
     """Append one timestamped line, collapsing back-to-back repeats."""
     stamp = time.strftime("%H:%M:%S ")
     now = time.time()
     state = getattr(view, "_last_log_line", None)
-    if state is not None and state[0] == message and now - state[1] <= 30:
+    if (state is not None and state[0] == message and now - state[1] <= 30
+            and "\n" not in message and "\r" not in message and not view.document().isEmpty()):
         count = state[2] + 1
         view._last_log_line = (message, now, count)
         cursor = view.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
-        cursor.removeSelectedText()
+        # BlockUnderCursor 还会选中上一段的换行符，重复刷新会逐行吞掉历史。
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
         cursor.insertText(f"{stamp}{message}（×{count}）")
         view.setTextCursor(cursor)
         if getattr(view, "_auto_scroll", False):
@@ -164,6 +216,12 @@ def setting_row(
     text.setSpacing(2)
     label = QLabel(title)
     label.setObjectName("settingTitle")
+    label.setWordWrap(True)
+    label.setBuddy(widget)
+    if not widget.accessibleName():
+        widget.setAccessibleName(title)
+    if hint and not widget.accessibleDescription():
+        widget.setAccessibleDescription(hint)
     text.addWidget(label)
     if hint:
         hint_label = QLabel(hint)
@@ -204,6 +262,9 @@ def option_row(
     row_layout.setSpacing(spacing)
     label = QLabel(title)
     label.setMinimumWidth(label_width)
+    label.setBuddy(widget)
+    if not widget.accessibleName():
+        widget.setAccessibleName(title)
     row_layout.addWidget(label, 0)
     widget.setMinimumWidth(min_width)
     widget.setMaximumWidth(max_width)
@@ -552,6 +613,8 @@ class WeeklyTaskRow(QFrame):
         self.setObjectName("taskCard")
         self.setCursor(Qt.PointingHandCursor)
         self.setProperty("selected", False)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(f"选择{title}")
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 10, 10)
@@ -575,10 +638,18 @@ class WeeklyTaskRow(QFrame):
         self.play.setObjectName("play")
         self.play.setFixedSize(30, 30)
         self.play.setToolTip("运行这个任务")
+        self.play.setAccessibleName(f"运行{title}")
         self.play.setCursor(Qt.PointingHandCursor)
         self.play.clicked.connect(lambda: self.play_requested.emit(self.key))
         layout.addWidget(self.play)
         self.refresh_result()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.activated.emit(self.key)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def set_selected(self, selected: bool) -> None:
         self.setProperty("selected", bool(selected))
@@ -675,7 +746,7 @@ class WeeklyTasksPage(QWidget):
         right.setObjectName("panel")
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(20, 18, 20, 16)
-        right_layout.setSpacing(12)
+        right_layout.setSpacing(8)
         header = QHBoxLayout()
         header.setSpacing(10)
         titles = QVBoxLayout()
@@ -685,6 +756,7 @@ class WeeklyTasksPage(QWidget):
         titles.addWidget(self.task_title)
         self.task_subtitle = QLabel("")
         self.task_subtitle.setObjectName("hint")
+        self.task_subtitle.setWordWrap(True)
         titles.addWidget(self.task_subtitle)
         header.addLayout(titles, 1)
         self.run_button = QPushButton("运行任务")
@@ -719,21 +791,11 @@ class WeeklyTasksPage(QWidget):
             self.stack.addWidget(page)
         right_layout.addWidget(self.stack, 1)
 
-        self.status_label = QLabel("空闲")
-        self.status_label.setObjectName("status")
-        right_layout.addWidget(self.status_label)
         layout.addWidget(right, 0, 1)
-
-        log_group = QGroupBox("运行日志")
-        log_layout = QVBoxLayout(log_group)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setObjectName("log")
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(3000)
-        self.log_view.setMinimumHeight(100)
-        self.log_view.setMaximumHeight(140)
-        log_layout.addWidget(self.log_view)
-        layout.addWidget(log_group, 1, 0, 1, 2)
+        log_panel = TaskLogPanel(limit=3000)
+        self.status_label = log_panel.status
+        self.log_view = log_panel.view
+        layout.addWidget(log_panel, 1, 0, 1, 2)
 
         # Hidden controls kept for the shared start() contract.  Subclasses
         # may provide visible controls instead.
@@ -806,6 +868,7 @@ class WeeklyTasksPage(QWidget):
 
     def set_status(self, message: str) -> None:
         self.status_label.setText(message)
+        self.status_label.setToolTip(message)
         set_themed_style(self.status_label,
             f"color: {status_color(message, fallback=ACCENT)};"
         )
@@ -849,6 +912,12 @@ class HarvestStamp(QWidget):
         self._game_key = game_key
         self._title = title
         self._angle = float(angle)
+        self._imprint = QVariantAnimation(self)
+        self._imprint.setDuration(280)
+        self._imprint.setEasingCurve(QEasingCurve.OutCubic)
+        self._imprint.setStartValue(0.0)
+        self._imprint.setEndValue(1.0)
+        self._imprint.valueChanged.connect(lambda _: self.update())
         self._state = "pending"
         self._hover = False
         self.setMinimumWidth(78)
@@ -860,11 +929,15 @@ class HarvestStamp(QWidget):
     def set_state(self, state: str, detail: str = "") -> None:
         if state not in self.STATES:
             state = "pending"
+        if state != self._state:
+            self._imprint.stop()
+            if state == "done" and self.isVisible() and motion_enabled():
+                self._imprint.start()
         self._state = state
         label = self.STATES[state]
-        self.setAccessibleName(f"{self._title}，{label}")
+        self.setAccessibleName(f"{self._title}，{label}" if self._title else f"盖章预览，{label}")
         info = detail or f"{self._title}：{label}。"
-        self.setToolTip(f"{info}\n点击打开{self._title}页面")
+        self.setToolTip(f"{info}\n点击打开{self._title}页面" if self._title else "")
         self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -899,6 +972,12 @@ class HarvestStamp(QWidget):
             painter.setRenderHint(QPainter.Antialiasing)
             painter.save()
             painter.translate(self.width() / 2, 34)
+            if self._imprint.state() == QVariantAnimation.Running:
+                amount = self._imprint.currentValue()
+                scale = 0.76 + 0.24 * amount
+                painter.scale(scale, scale)
+                painter.rotate(-12 * (1 - amount))
+                painter.setOpacity(0.55 + 0.45 * amount)
             painter.rotate(0 if self._state == "pending" else self._angle)
             painter.setBrush(QColor(fill))
             pen = QPen(QColor(border))
@@ -970,12 +1049,40 @@ class HarvestCard(QFrame):
         layout.addLayout(heading)
         layout.addSpacing(38)
         self.stamps: dict[str, HarvestStamp] = {}
+        self._layout = layout
+        self._game_tasks = {
+            game_key: task_key for game_key, _title, task_key, _angle in self.GAMES
+        }
+        self._stamp_order = [task_key for _game, _title, task_key, _angle in self.GAMES]
+        self._default_order = list(self._stamp_order)
         for game_key, game_title, task_key, angle in self.GAMES:
             stamp = HarvestStamp(game_key, game_title, angle)
             stamp.clicked.connect(self.game_clicked.emit)
             self.stamps[task_key] = stamp
             layout.addWidget(stamp, 1)
         self.set_harvest({}, "今日尚未盖章。")
+
+    def set_order(self, game_keys) -> None:
+        """按计划执行顺序排列印章；未列入计划的游戏保持原顺序排在末尾。"""
+        wanted: list[str] = []
+        for game_key in game_keys:
+            task_key = self._game_tasks.get(game_key)
+            if task_key and task_key not in wanted:
+                wanted.append(task_key)
+        for task_key in self._default_order:
+            if task_key not in wanted:
+                wanted.append(task_key)
+        if wanted == self._stamp_order:
+            return
+        self._stamp_order = wanted
+        for task_key in wanted:
+            self._layout.removeWidget(self.stamps[task_key])
+        for offset, task_key in enumerate(wanted):
+            self._layout.insertWidget(2 + offset, self.stamps[task_key], 1)
+
+    def stamp_order(self) -> list[str]:
+        """当前印章从左到右的每日入口 task key 顺序。"""
+        return list(self._stamp_order)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -998,6 +1105,13 @@ class HarvestCard(QFrame):
         self.meta_label.setToolTip(summary)
 
 
+class _BoardLayout(QVBoxLayout):
+    # The tab panels have their own scroll areas. Propagating their preferred
+    # wrapped height to the outer scroll area pushes controls below the window.
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+
 class SegmentedGamePage(QWidget):
     """分段游戏页基类：顶部页签 + ``QStackedWidget`` + 当前任务板跟踪。
 
@@ -1018,7 +1132,7 @@ class SegmentedGamePage(QWidget):
         self.setObjectName(page_name)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(page_qss(page_name))
-        self._outer_layout = QVBoxLayout(self)
+        self._outer_layout = _BoardLayout(self)
         self._outer_layout.setContentsMargins(0, 0, 0, 0)
         self._outer_layout.setSpacing(10)
         self.tab_frame = QFrame()
@@ -1097,7 +1211,7 @@ class SegmentedGamePage(QWidget):
 class GenericGamePage(SegmentedGamePage):
     """没有专属页面的游戏模块使用的通用分段页。
 
-    按 ``TaskSpec.group`` 自动生成分段，默认打开「每日任务」；每个分段是一个
+    按 ``TaskSpec.group`` 自动生成分段，默认打开「日常任务」；每个分段是一个
     ``TaskBoard``（任务卡片、实时预览、运行设置与日志）。没有分组信息时回退到
     单个任务列表。页面接口与 ``WwPage`` / ``NtePage`` / ``DnaPage`` 保持一致：
     ``panels`` / ``primary_board`` / ``current_board`` / ``show_tab`` /
@@ -1124,6 +1238,7 @@ class GenericGamePage(SegmentedGamePage):
         profile = getattr(module, "profile", None)
         game_name = str(getattr(profile, "name", "") or self.game_key)
         self.group_boards: dict[str, TaskBoard] = {}
+        group_labels = {"每日任务": "日常任务"}
         for group_name in group_names:
             board = TaskBoard(
                 self.game_key,
@@ -1133,7 +1248,7 @@ class GenericGamePage(SegmentedGamePage):
                 specs=tuple(grouped[group_name]),
             )
             self.group_boards[group_name] = board
-            self.add_tab(group_name, board)
+            self.add_tab(group_labels.get(group_name, group_name), board)
         self.finish_tabs()
         self.primary_board = self.panels[0]
         self.settings_box = None

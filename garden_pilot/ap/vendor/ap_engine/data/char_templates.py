@@ -1,4 +1,4 @@
-"""本机头像 PNG 和 UUID → 稳定 Char 名索引。"""
+"""内置透明头像和本机头像 PNG 各自使用独立的稳定 Char 名索引。"""
 
 from __future__ import annotations
 
@@ -15,19 +15,24 @@ import numpy as np
 
 from ap_engine.char import normalize_binding_name
 from ap_engine.core.user_data import CHAR_DIR, LEGACY_CHAR_DIR
-from ap_engine.image.team_portraits import PORTRAIT_SIZE
+from ap_engine.image.team_portraits import PORTRAIT_SIZE, builtin_portrait
 
 from .._paths import ASSETS_DIR as _AP_ASSETS_DIR
 BUILTIN_CHAR_PORTRAITS_DIR = _AP_ASSETS_DIR / "char_portraits"
 
 
-def _decode_portrait(path: Path) -> np.ndarray | None:
+def _decode_portrait(path: Path, *, builtin: bool = False) -> np.ndarray | None:
     try:
         encoded = np.frombuffer(path.read_bytes(), np.uint8)
-        image = cv2.imdecode(encoded, cv2.IMREAD_COLOR) if encoded.size else None
+        mode = cv2.IMREAD_UNCHANGED if builtin else cv2.IMREAD_COLOR
+        image = cv2.imdecode(encoded, mode) if encoded.size else None
     except (FileNotFoundError, cv2.error):
         return None
-    if image is not None and image.shape[:2] != (PORTRAIT_SIZE, PORTRAIT_SIZE):
+    if image is None:
+        return None
+    if builtin:
+        return builtin_portrait(image)
+    if image.shape[:2] != (PORTRAIT_SIZE, PORTRAIT_SIZE):
         image = cv2.resize(image, (PORTRAIT_SIZE, PORTRAIT_SIZE), interpolation=cv2.INTER_AREA)
     return image
 
@@ -45,7 +50,7 @@ def load_builtin_char_templates(directory: Path = BUILTIN_CHAR_PORTRAITS_DIR) ->
     for filename, name in data.items():
         if not isinstance(filename, str) or not isinstance(name, str) or not name:
             continue
-        image = _decode_portrait(directory / filename)
+        image = _decode_portrait(directory / filename, builtin=True)
         if image is None:
             continue
         result.append(CharTemplate("", normalize_binding_name(name), image))

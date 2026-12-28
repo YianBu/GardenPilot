@@ -42,21 +42,23 @@ class ApWeeklyPage(QWidget):
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(20, 18, 20, 18)
         card_layout.setSpacing(8)
-        title = QLabel("周常任务")
+        title = QLabel("暂未接入周常任务")
         title.setObjectName("sectionTitle")
         card_layout.addWidget(title)
-        hint = QLabel("蓝色星原的周常任务暂未接入，后续版本再补充。")
+        hint = QLabel("委托、收菜与家园订单可在「日常任务」中配置。更多家园操作请打开「家园」。")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         card_layout.addWidget(hint)
         self.status_label = QLabel("空闲")
         self.status_label.setObjectName("status")
+        self.status_label.hide()
         card_layout.addWidget(self.status_label)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(1000)
         self.log_view.setMaximumHeight(110)
+        self.log_view.hide()
         card_layout.addWidget(self.log_view)
         layout.addWidget(card)
         layout.addStretch(1)
@@ -71,9 +73,11 @@ class ApWeeklyPage(QWidget):
         return []
 
     def append_log(self, message: str) -> None:
+        self.log_view.show()
         append_log_line(self.log_view, message)
 
     def set_status(self, message: str) -> None:
+        self.status_label.setVisible(bool(message) and message != "空闲")
         self.status_label.setText(message)
 
     def show_frame(self, frame) -> None:

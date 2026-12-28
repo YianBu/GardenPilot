@@ -77,6 +77,31 @@ class TemporaryReports(unittest.TestCase):
         self.assertTrue(recorder.folder.is_dir())
         recorder.finish("success")
 
+    def test_plan_start_prune_removes_expired_reports(self):
+        recorder = self.recorder()
+        recorder.finish("success")
+        rows = reports.load_history()
+        rows[0]["started_at"] = "2000-01-01T00:00:00"
+        reports.save_history(rows)
+        old = time.time() - 10 * 86400
+        os.utime(recorder.folder, (old, old))
+
+        class FakeTask:
+            def __init__(self, parent=None):
+                pass
+
+            def start(self, work, on_log=None, on_result=None, on_error=None):
+                on_result(work(on_log))
+                return self
+
+        win = Mock()
+        with patch("garden_pilot.window_reports.BackgroundTask", FakeTask):
+            ReportsWindowMixin._prune_reports_async(win)
+        self.assertFalse(recorder.folder.exists())
+        self.assertEqual(reports.load_history(), [])
+        win.append_log.assert_called_once_with("已清理过期运行报告：1 条")
+        win._schedule_reports_refresh.assert_called_once()
+
     def test_repair_orphan_preserves_legacy_and_damaged_files(self):
         recorder = self.recorder()
         recorder.finish("success")

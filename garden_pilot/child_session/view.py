@@ -8,10 +8,53 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .rdp import RdpView
+
+
+class AspectBox(QWidget):
+    """把 16:9 的子会话画面居中放进可用空间，多出来的部分留边，不拉伸画面。
+
+    子会话桌面是 1920×1080，RDP 控件开启 SmartSizing 后会铺满自己的矩形；
+    控件矩形与 16:9 不一致时（例如监控窗口下方还有状态栏/提示文字）画面会被
+    压扁或拉宽，这里固定画面区域为 16:9 来保持等比显示。
+    """
+
+    ASPECT = 16 / 9
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(320, 180)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._view: QWidget | None = None
+
+    def set_view(self, view: QWidget) -> None:
+        self._view = view
+        self._fit()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._fit()
+
+    def fit_rect(self, width: int, height: int):
+        """在 ``width × height`` 里按 16:9 居中放下的最大矩形（x, y, w, h）。"""
+        if width <= 0 or height <= 0:
+            return (0, 0, 0, 0)
+        if width / height > self.ASPECT:
+            view_w, view_h = int(round(height * self.ASPECT)), height
+        else:
+            view_w, view_h = width, int(round(width / self.ASPECT))
+        return ((width - view_w) // 2, (height - view_h) // 2, view_w, view_h)
+
+    def _fit(self) -> None:
+        view = self._view
+        if view is None:
+            return
+        rect = QRect(*self.fit_rect(self.width(), self.height()))
+        if view.geometry() != rect:
+            view.setGeometry(rect)
 
 
 class ChildSessionPreview(QWidget):
@@ -22,7 +65,8 @@ class ChildSessionPreview(QWidget):
     def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Tool)
         self.setWindowTitle("GardenPilot · 子会话监控")
-        self.resize(960, 620)
+        # 画面区 16:9 之外还给状态标签、只读勾选和提示文字留出高度。
+        self.resize(980, 700)
         self._closing_to_hide = True
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
@@ -33,8 +77,10 @@ class ChildSessionPreview(QWidget):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        self.view = RdpView(self)
-        layout.addWidget(self.view, 1)
+        self.frame = AspectBox(self)
+        self.view = RdpView(self.frame)
+        self.frame.set_view(self.view)
+        layout.addWidget(self.frame, 1)
 
         bar = QHBoxLayout()
         bar.setSpacing(10)

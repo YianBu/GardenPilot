@@ -26,7 +26,6 @@ def check_sp_assets() -> None:
     assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "weekly_review_runner.py").is_file()
     assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "menu_rewards.py").is_file()
     assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "training_run.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "garden_training.py").is_file()
     assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "garden_weekly_review.py").is_file()
     assert (VENDOR_ENGINE_DIR / "monthly_card.py").is_file()
     assert (VENDOR_ENGINE_DIR / "daily_flow" / "mode_prompt.py").is_file()
@@ -391,7 +390,6 @@ def check_sp_runtime_mapping() -> None:
     assert config["左键长按普攻"] is True
     assert config["按培养目标选副本"] is False
     assert config["仅显示当前危情等级所需材料"] is True  # 新默认打开
-    assert config[runtime.TRAINING_GOAL_NO_FALLBACK_KEY] is False
     goal_settings = SpSettings(
         daily_tasks=["sp_training"],
         extra_tasks=["sp_estate"],
@@ -405,7 +403,6 @@ def check_sp_runtime_mapping() -> None:
     assert goal_config["历练目标"] == "日常筹备" and goal_config["日常筹备"] == "实战锻炼"
     assert goal_config["按培养目标选副本"] is True
     assert goal_config["仅显示当前危情等级所需材料"] is True
-    assert goal_config[runtime.TRAINING_GOAL_NO_FALLBACK_KEY] is False
     assert runtime.daily_unified_config(SpSettings(), "daily")["按培养目标选副本"] is False
     assert runtime.daily_unified_config(SpSettings(), "daily")["仅显示当前危情等级所需材料"] is True
     assert config["保存执行报告"] is False
@@ -413,7 +410,7 @@ def check_sp_runtime_mapping() -> None:
     default_core = runtime.daily_unified_config(SpSettings(), "daily")
     assert default_core["自动历练"] is False
     assert default_core["允许消耗精力领奖"] is False
-    # 只勾培养目标、没选分类与副本：仍算历练就绪；用合法占位本进入「按培养目标」分支并标记无回退。
+    # 只勾培养目标、没选分类与副本：仍算历练就绪；空清单表示不回退。
     goal_only = SpSettings(
         daily_tasks=["sp_training"], extra_tasks=["sp_estate"],
         training_by_goal=True, training_target="不刷",
@@ -423,9 +420,8 @@ def check_sp_runtime_mapping() -> None:
     assert goal_only_config["自动历练"] is True
     assert goal_only_config["按培养目标选副本"] is True
     assert goal_only_config["历练目标"] == "日常筹备"
-    assert goal_only_config["日常筹备"] == "实战锻炼"
-    assert goal_only_config[runtime.TRAINING_GOAL_NO_FALLBACK_KEY] is True
-    assert json.loads(goal_only_config["_历练全部消耗清单"]) == [{"target": "实战锻炼"}]
+    assert goal_only_config["日常筹备"] == "请选择副本"
+    assert json.loads(goal_only_config["_历练全部消耗清单"]) == []
     # 未选好副本且未勾培养目标时不启用历练，也不会顺带启用其他模块。
     no_dungeon = SpSettings(
         daily_tasks=["sp_training"],
@@ -791,11 +787,8 @@ def check_sp_engine() -> None:
     assert training_goal.GOAL == "按培养目标选副本"
     assert training_goal.ONLY == "仅显示当前危情等级所需材料"
     assert callable(training_goal.choose) and callable(training_goal.leave)
-    # GardenPilot 兼容区：「按培养目标选副本」由 DailyTrainingGoalAll 包装全部消耗计划。
-    from sp_engine.daily_flow.modules import garden_training
-
-    assert issubclass(garden_training.DailyTrainingGoalAll, daily_training.DailyTrainingAll)
-    assert "training_goal.choose" in inspect.getsource(garden_training.DailyTrainingGoalAll)
+    assert callable(training_goal.Selection.run)
+    assert callable(daily_training.DailyTrainingAll.use_goal)
     # GardenPilot 兼容区：重案回顾（每周）每周最多 3 次、一次只打一种本；培养目标重案回顾行识别与优先选本。
     from sp_engine.daily_flow.modules import garden_weekly_review, weekly_plan_runner
 
@@ -813,7 +806,6 @@ def check_sp_engine() -> None:
         assert f"'{key}'" in weekly_init_src and f"'{key}'" in weekly_arrange_src, key
     assert training_goal.WEEKLY_DUNGEONS == ("永恒与瞬息", "告别与焚毁")
     assert callable(training_goal.prefer_weekly)
-    assert garden_training.NO_FALLBACK_KEY == "培养目标无回退"
     assert hasattr(training_run_module, "TrainingPreview")
     templates = ASSETS_DIR / "templates"
     for name in (
@@ -1099,7 +1091,7 @@ def check_sp_page() -> None:
     page = SpPage()
     try:
         assert [button.text() for button in page.tab_buttons] == [
-            "每日任务",
+            "日常任务",
             "周常任务",
         ]
         assert len(page.panels) == 2
@@ -1445,7 +1437,7 @@ def check_sp_module_specs() -> None:
     page.primary_board.run_requested.emit(page.primary_board)
     assert host.calls == ["start"]
     assert [button.text() for button in page.tab_buttons] == [
-        "每日任务",
+        "日常任务",
         "周常任务",
     ]
     assert len(page.panels) == 2

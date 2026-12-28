@@ -9,5 +9,6 @@
   - 蓝色星原 / 白银之城：今日已完成的任务 key 不再派发（`委托每日`、`历练` 分别对应 `ap_daily`、`sp_daily`）。
   - 二重螺旋：工作步骤全部完成时整轮跳过；部分完成时通过 `engine_main.py --skip` 跳过对应阶段，`DnaDailyTask` 传入跳过列表。
   - 鸣潮：`WwModule.engine_executor` 把当天已完成的引擎步骤写入每日设置 `_skip_steps`，`ww/settings.py` 生成到 `DailyTask.json` 的 `GardenPilot Skip Steps`，`DailyTask._run_step` 对跳过步骤记录「今日已完成，已跳过」；全部完成时模块在启动前提示并跳过。
-- 自动/后台计划仍按原任务清单派发，但页面恢复已完成进度；鸣潮与二重螺旋的引擎内部跳过同样作用于自动运行。
+- 计划页的「重试某游戏」在取得运行锁后，按当前配置展开一次每日任务，再按当日进度过滤。仅将剩余操作交给执行器，报告和任务页仍使用原来的每日入口。全部完成时释放运行锁并提示，无需启动游戏。受阻、未启动、延后的步骤保留当日已确认的完成记录。
+- 定时计划、计划卡片的「立即运行」和命令行自动运行仍按原任务清单派发。鸣潮与二重螺旋的引擎内部跳过同样作用于自动运行。
 - 离线自检：`tests/test_daily_progress.py`；各游戏 `selftest.py` 用 `selftest_kit.isolated_daily_progress()` 把进度文件指向临时目录，`selftest_refactor` 在隔离配置中同样指向临时文件并在每条页面轨迹前清空。

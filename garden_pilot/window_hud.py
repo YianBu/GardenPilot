@@ -9,7 +9,7 @@ from PySide6.QtCore import QRect, Slot
 from garden_pilot.orchestration import hud as orch_hud
 from garden_pilot.run_hud import RunHud
 from garden_pilot.runtime_log import append_runtime_log as _append_runtime_log
-from garden_pilot.ui_theme import ACCENT, TEXT_MUTED
+from garden_pilot.ui_theme import ACCENT, TEXT_MUTED, set_themed_style
 from garden_pilot.window import find_game_window
 
 
@@ -20,7 +20,9 @@ class HudWindowMixin:
     def _ensure_run_hud(self) -> RunHud:
         hud = self._run_hud
         if hud is None:
-            hud = RunHud(self)
+            # 不传主窗口作为 parent：悬浮窗是独立顶层窗口，主窗口最小化/隐藏时
+            # 仍保持置顶可见；生命周期由 self._run_hud 持有。
+            hud = RunHud()
             hud.run_requested.connect(self._on_hud_run)
             hud.stop_requested.connect(self._on_hud_stop)
             hud.dismissed.connect(self._on_hud_dismissed)
@@ -104,7 +106,7 @@ class HudWindowMixin:
             label.setToolTip(detail)
         if getattr(self, "_child_session_label_style", "") != style:
             self._child_session_label_style = style
-            label.setStyleSheet(style)
+            set_themed_style(label, style)
 
     def _hud_session_row(self) -> dict | None:
         location = getattr(self, "_run_location", None)

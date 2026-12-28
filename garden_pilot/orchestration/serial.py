@@ -12,6 +12,7 @@ from .plan import Step
 
 
 class Phase(Enum):
+    CONNECTING = auto()
     READY = auto()
     SWITCHING = auto()
     RUNNING = auto()
@@ -52,6 +53,15 @@ class SerialRun:
     def accepts(self, token):
         return self.phase != Phase.FINISHED and token is self.token
 
+    def begin_connection(self):
+        if self.phase != Phase.READY or self.attempt or not self.pending:
+            raise RuntimeError("不能在运行步骤中准备子会话")
+        self._enter(Phase.CONNECTING)
+
+    def connected(self):
+        if self.phase == Phase.CONNECTING:
+            self._enter(Phase.READY)
+
     def take(self) -> Step | None:
         if self.phase != Phase.READY or not self.pending:
             return None
@@ -75,7 +85,7 @@ class SerialRun:
         return True
 
     def drain(self, now: float, *, timeout: float = 120):
-        if self.phase in (Phase.DRAINING, Phase.FINISHED):
+        if self.phase in (Phase.CONNECTING, Phase.DRAINING, Phase.FINISHED):
             return False
         self._deadline = now + timeout
         self._notify_at = now + 2
@@ -83,6 +93,8 @@ class SerialRun:
         return True
 
     def advance(self, now: float, *, busy: bool, queued: bool, pending_group: Callable) -> Advance:
+        if self.phase == Phase.CONNECTING:
+            return Advance.WAIT
         if self.phase == Phase.FINISHED:
             return Advance.COMPLETE
         if busy:

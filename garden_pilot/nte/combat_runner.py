@@ -13,11 +13,10 @@ from ..engine_scope import engine_entry, preparing_imports
 from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
 from ..vendor_engine import HeadlessEngineSession
 from ..window import ensure_game_window_size, watch_game_window_size
-from .assets import ensure_nte_home, nte_home
+from .assets import COMBAT_ASSETS, ensure_nte_home, nte_home
 
 VENDOR_ROOT = Path(__file__).resolve().parent / "combat_vendor"
 RUNTIME_DIR = Path(__file__).resolve().parents[1] / "runtime"
-COMBAT_ASSETS = Path(__file__).resolve().parent / "combat_assets"
 NTE_HOME = nte_home()
 NTE_ASSETS = NTE_HOME / "assets"
 NTE_ENTRY = NTE_HOME / "garden_app.py"

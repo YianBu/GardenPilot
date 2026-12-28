@@ -3,13 +3,14 @@
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QButtonGroup, QGridLayout, QHBoxLayout, QLabel,
+    QAbstractButton, QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, QLabel,
     QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ..themes import DEFAULT_THEME, THEMES, Theme, theme_for
 from ..ui_landscapes import landscape
-from ..ui_theme import current_theme
+from ..ui_common import HarvestStamp
+from ..ui_theme import current_theme, motion_enabled
 
 
 class ThemeCard(QAbstractButton):
@@ -27,7 +28,7 @@ class ThemeCard(QAbstractButton):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def sizeHint(self):
-        return QSize(280, 214)
+        return QSize(280, 196)
 
     def paintEvent(self, event):
         style = self.theme
@@ -85,7 +86,7 @@ class ThemeCard(QAbstractButton):
 class ThemePanel(QWidget):
     requested = Signal(str)
 
-    def __init__(self, key: str):
+    def __init__(self, key: str, interface_motion: bool = True, ambient_motion: bool = True):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 6, 6, 6)
@@ -116,10 +117,53 @@ class ThemePanel(QWidget):
             grid.addWidget(card, i // 3, i % 3)
         self.group.buttonClicked.connect(lambda card: self.requested.emit(card.theme.key))
         layout.addLayout(grid, 1)
+        motion = QHBoxLayout()
+        self.motion_check = QCheckBox("界面动效")
+        self.motion_check.setChecked(interface_motion)
+        self.motion_check.setToolTip("切换后立即保存。系统开启减少动态效果时，界面始终使用静态反馈。")
+        motion.addWidget(self.motion_check)
+        self.ambient_check = QCheckBox("侧栏环境动效")
+        self.ambient_check.setChecked(ambient_motion)
+        self.ambient_check.setToolTip("随主题切换。任务运行、窗口隐藏或最小化时暂停。")
+        motion.setSpacing(14)
+        motion.addWidget(self.ambient_check)
+        self.motion_hint = QLabel()
+        self.motion_hint.setObjectName("paperHint")
+        self.motion_hint.setWordWrap(True)
+        motion.addWidget(self.motion_hint, 1)
+        self.preview_button = QPushButton("预览盖章")
+        self.preview_button.setObjectName("ghost")
+        self.preview_button.clicked.connect(self._preview_imprint)
+        motion.addWidget(self.preview_button)
+        self.preview_stamp = HarvestStamp("", "", -8)
+        self.preview_stamp.setFixedSize(82, 68)
+        self.preview_stamp.setFocusPolicy(Qt.NoFocus)
+        self.preview_stamp.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.preview_stamp.set_state("done")
+        motion.addWidget(self.preview_stamp)
+        layout.addLayout(motion)
+        self.motion_check.toggled.connect(self._sync_motion)
         self.set_current(key)
+
+    def _sync_motion(self):
+        enabled = self.motion_check.isChecked()
+        available = enabled and motion_enabled()
+        self.preview_button.setEnabled(available)
+        self.ambient_check.setEnabled(available)
+        if not enabled:
+            self.motion_hint.setText("已关闭全部动效。开启后恢复原来的侧栏偏好。")
+        elif not available:
+            self.motion_hint.setText("系统已启用减少动态效果，当前使用静态反馈。")
+        else:
+            self.motion_hint.setText("界面动效包括卡片悬停、步骤进度和盖章。侧栏动效在任务运行时暂停。")
+
+    def _preview_imprint(self):
+        self.preview_stamp.set_state("pending")
+        self.preview_stamp.set_state("done")
 
     def set_current(self, key, error=""):
         theme = theme_for(key)
+        self._sync_motion()
         self.cards[theme.key].setChecked(True)
         self.status.setText(error or f"当前使用「{theme.name}」。选择后立即生效并自动保存。")
         self.reset.setVisible(theme.key != DEFAULT_THEME)

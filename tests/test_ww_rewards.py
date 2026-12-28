@@ -168,6 +168,38 @@ class GardenLogicTests(unittest.TestCase):
         self.assertTrue(garden_logic.is_weekly_garden_completed(["6000/6000"]))
         self.assertEqual([garden_logic.is_garden_settlement_done(x) for x in (["0/6000"], ["6000/6000"], [])], [False, True, True])
 
+    def test_cap_needs_label_and_split_fraction_needs_one_row(self):
+        for names in (["本週遊歷值", "已達到上限"], ["本周游历值已达上限"], ["Weekly Points", "Limit Reached"]):
+            self.assertEqual(garden_logic.garden_weekly_progress(names), 6000)
+        for names in (["已达上限"], ["票券", "6000/6000"], ["-6000/6000"], ["6000/6000次"],
+                      ["1.6000/6000"], ["本周游历值", "0/6000", "6000/6000"]):
+            self.assertIsNone(garden_logic.garden_weekly_progress(names))
+        row = [Box(i * 70, 10, 64, 22, name=s) for i, s in enumerate(("120", "／", "6000"))]
+        self.assertEqual(garden_logic.garden_weekly_progress(row), 120)
+        row[-1].y += 40
+        self.assertIsNone(garden_logic.garden_weekly_progress(row))
+
+    def test_cultivation_names_and_clipped_reward(self):
+        from src.task.CultivationTask import CultivationTask, material_name
+        self.assertEqual(material_name(" 決 心 "), material_name("决心"))
+        slots = [Box(round((.209 + .0878 * i + .032) * 1920) - 40, 595, 40, 28, name=f"x{i+1}")
+                 for i in range(7)]
+        task = _bare(CultivationTask, ocr=lambda *args: slots)
+        self.assertEqual(task.read_reward_slot()[1], 5)
+        del slots[2]
+        self.assertIsNone(task.read_reward_slot())
+
+    def test_low_confidence_noise_cannot_break_split_progress(self):
+        zero = Box(0, 0, 10, 10, confidence=1.0, name="0")
+        label = Box(0, 0, 10, 10, confidence=1.0, name="游历值")
+        noise = Box(0, 0, 10, 10, confidence=0.69, name="420222")
+        total = Box(0, 0, 10, 10, confidence=0.98, name="6000")
+        self.assertTrue(garden_logic.garden_progress_needs_milestone([zero, label, noise]))
+        self.assertEqual(garden_logic.garden_weekly_progress([zero, label, noise], [total]), 0)
+        # 高置信度的第二个数字仍然视为矛盾读数。
+        solid = Box(0, 0, 10, 10, confidence=0.95, name="420222")
+        self.assertIsNone(garden_logic.garden_weekly_progress([zero, label, solid], [total]))
+
 
 def _garden(data, next_frames):
     cls = type("TestGardenTask", (GardenTask,), {"width": 1920, "height": 1080, "frame": None, "__init__": lambda self: None})
@@ -180,6 +212,13 @@ def _garden(data, next_frames):
 
 
 class GardenTaskWeeklyTests(unittest.TestCase):
+    def test_watchdog_matches_host_limits(self):
+        self.assertIsNone(GardenTask.garden_watchdog_error(10, 10))
+        idle = GardenTask.garden_watchdog_error(10, garden_logic.DEFAULT_INACTIVITY_TIMEOUT + 1)
+        self.assertIn("没有进度", idle)
+        runtime = GardenTask.garden_watchdog_error(garden_logic.DEFAULT_MAX_RUNTIME_SECONDS + 1, 0)
+        self.assertIn("上限", runtime)
+
     def test_two_frames_same_frame_and_none_breaks_evidence(self):
         f1, f2 = object(), object()
         data = {f1: (["6000", "游历值", "470%122"], ["6000"]), f2: (["6000", "游历值"], ["6000"])}

@@ -127,8 +127,8 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         self._wc_completed = False
         self._wc_complete_checked_at = 0.0
         self._wc_select_attempts = 0
-        self._overhead_view_attempted = False
         self._player_view_selected = False
+        self._reset_camera_for_match()
         self._receive_key = "j"
         self._move_keys: set[str] = set()
         self.RECORD_NOTIFICATION = (
@@ -141,6 +141,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
 
     def run(self):
         super().run()
+        self._player_view_selected = False
         try:
             self.do_run()
         except TaskDisabledException:
@@ -597,8 +598,10 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             self.handle_monthly_card()
 
     def _reset_camera_for_match(self) -> None:
-        """Apply the overhead view and down pitch again for every new match."""
-        self._overhead_view_attempted = False
+        """连赛保留远视角，只重新下压镜头。清活力重入 auto_play 也沿用同一选择。"""
+        self._camera_attempts = 0
+        self._camera_ready = False
+        self._next_camera_attempt = 0.0
 
     # ------------------------------------------------- upstream auto chase
     def auto_chase_enabled(self) -> bool:
@@ -613,32 +616,45 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
     def prepare_overhead_view(self) -> bool:
         if not self._player_view_selected:
             self._player_view_selected = self.select_player_view()
-            if not self._player_view_selected:
-                return False
+        # 切换后右侧鼠标提示可能暂时消失。回到比赛画面就可以压镜头，
+        # 不能因为提示缺失一直跳过移动，也不能在过场或结算页移动。
+        self.next_frame()
+        if not self._player_view_selected or not self.find_exit() or self.exit_is_set():
+            return False
         if not self.move_mouse_relative(0, 4800):
+            self.log_warning("排球下压镜头输入未成功")
             return False
         self.sleep(0.25)
+        self.log_info("排球已发送下压镜头操作")
         return True
 
     def select_player_view(self) -> bool:
-        # 主控和主控远都有鼠标图标, 先找到无图标的排球视角再切一次。
-        for step in range(6):
-            self.next_frame()
-            if not self.find_exit():
-                return False
-            ball_view = not self.find_one(Labels.volleyball_mouse_icon)
-            if step == 2 and not ball_view:
-                return False
-            self.send_key("z", after_sleep=0.5)
-            if ball_view:
-                break
-        return bool(
-            self.wait_until(
-                lambda: self.find_exit() and self.find_one(Labels.volleyball_mouse_icon),
-                time_out=1,
-                settle_time=0,
-            )
-        )
+        self.next_frame()
+        if self.exit_is_set() or not self.find_exit():
+            return False
+        # 主控和主控远共用鼠标图标，不能靠图标有无循环按 Z。
+        items = self._ocr_items((0.25, 0.10, 1.0, 0.88))
+        for item in items:
+            text = "".join(str(item.name).split()).replace("（", "").replace("(", "")
+            if "主控远" in text or "远视角" in text:
+                self.log_info("排球已在远视角，保留当前视角")
+                return True
+        if self.exit_is_set():
+            return False
+        return self.send_key("z", after_sleep=0.5)
+
+    def _adjust_match_camera(self) -> None:
+        if self._camera_ready or self._camera_attempts >= 3 or not self.auto_chase_enabled():
+            return
+        if time.monotonic() < self._next_camera_attempt:
+            return
+        self._camera_attempts += 1
+        if self._camera_attempts == 1:
+            self.sleep(0.5)
+        self._camera_ready = self.prepare_overhead_view()
+        if not self._camera_ready:
+            self._next_camera_attempt = time.monotonic() + 3
+            self.log_warning(f"排球视角调整未完成（{self._camera_attempts}/3），继续落点搜索")
 
     def find_landing(self):
         return self.find_one(
@@ -699,7 +715,6 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
 
     def auto_play(self):
         self._reset_camera_for_match()
-        self._player_view_selected = False
         self._receive_key = "j"
         skip_task = self.get_task_by_class(SkipDialogTask)
         in_game = True
@@ -708,13 +723,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
             self.next_frame()
             if self.find_exit():
                 idle_since = None
-                if not self._overhead_view_attempted:
-                    if self.auto_chase_enabled():
-                        # 自动追球：每局开始切前台调整视角并下压镜头观察落点。
-                        self.sleep(0.5)
-                        if not self.prepare_overhead_view():
-                            self.log_warning("排球视角调整失败，继续落点搜索")
-                    self._overhead_view_attempted = True
+                self._adjust_match_camera()
                 if not in_game:
                     self._wc_next = False
                     self.log_info("round begin")

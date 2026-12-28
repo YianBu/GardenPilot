@@ -14,6 +14,8 @@ import time
 import winreg
 from ctypes import wintypes
 
+import pywintypes
+
 NO_SESSION = 0xFFFFFFFF
 _WTS_CONNECT_STATE = 14
 _WTS_CLIENT_NAME = 10
@@ -94,6 +96,57 @@ def session_state(session: int):
         return None
     value = int.from_bytes(raw[:4], "little")
     return _STATES[value] if value < len(_STATES) else str(value)
+
+
+def session_user_sid(session: int):
+    """只接受已登录的交互用户。WTS 分配会话号时用户信息可能还没就绪。"""
+    import win32security
+    import win32ts
+
+    if session <= 0 or session == NO_SESSION or session_state(session) != "Active":
+        return None
+    try:
+        user = win32ts.WTSQuerySessionInformation(0, session, win32ts.WTSUserName)
+        domain = win32ts.WTSQuerySessionInformation(0, session, win32ts.WTSDomainName)
+        if not user or not domain:
+            return None
+        sid, _, kind = win32security.LookupAccountName(None, f"{domain}{BS}{user}")
+        if kind != win32security.SidTypeUser:
+            return None
+        return sid
+    except (OSError, pywintypes.error):
+        return None
+
+
+def token_matches_session(token, session: int) -> bool:
+    """校验最终用于创建进程的令牌，管理员权限标志无法区分用户和 SYSTEM。"""
+    import win32security
+
+    try:
+        if win32security.GetTokenInformation(token, win32security.TokenSessionId) != session:
+            return False
+        sid, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
+        if win32security.ConvertSidToStringSid(sid) in {"S-1-5-18", "S-1-5-19", "S-1-5-20"}:
+            return False
+        expected = session_user_sid(session)
+        return expected is not None and sid == expected
+    except (OSError, pywintypes.error):
+        return False
+
+
+def current_user_matches_session() -> bool:
+    import win32api
+    import win32con
+    import win32security
+
+    try:
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        try:
+            return token_matches_session(token, current_session_id())
+        finally:
+            token.Close()
+    except (OSError, pywintypes.error):
+        return False
 
 
 def in_child_session():

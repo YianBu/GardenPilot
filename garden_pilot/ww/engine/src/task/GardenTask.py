@@ -1,6 +1,10 @@
+import time
+
 from gpcore import Logger, run_task
 from config import config
 from garden_pilot.ww.garden_logic import (
+    DEFAULT_INACTIVITY_TIMEOUT,
+    DEFAULT_MAX_RUNTIME_SECONDS,
     GARDEN_BACK_PAGE_CLICKS,
     GARDEN_BLESSING_CLICKS,
     GARDEN_ENTER_CLICK,
@@ -38,6 +42,15 @@ class GardenTask(WWOneTimeTask, BaseWWTask):
         ]
         self.garden_priority_features = list(PRIORITY_FEATURES)
 
+    @staticmethod
+    def garden_watchdog_error(elapsed: float, idle: float):
+        """与宿主 GardenRunner 同一套上限，避免认不出画面时无限空转。"""
+        if DEFAULT_MAX_RUNTIME_SECONDS > 0 and elapsed > DEFAULT_MAX_RUNTIME_SECONDS:
+            return f"周常乐园运行超过 {DEFAULT_MAX_RUNTIME_SECONDS:.0f} 秒上限，已停止"
+        if DEFAULT_INACTIVITY_TIMEOUT > 0 and idle > DEFAULT_INACTIVITY_TIMEOUT:
+            return f"周常乐园超过 {DEFAULT_INACTIVITY_TIMEOUT:.0f} 秒没有进度，已停止"
+        return None
+
     def run(self):
         WWOneTimeTask.run(self)
         self.ensure_main()
@@ -46,11 +59,20 @@ class GardenTask(WWOneTimeTask, BaseWWTask):
             self.log_info(self.tr('Garden task completed; limit reached'), notify=True)
             return
         self.click(*GARDEN_ENTER_CLICK, after_sleep=1)
+        started = time.monotonic()
+        last_progress = started
         while True:
             self.sleep(0.02)
+            now = time.monotonic()
+            message = self.garden_watchdog_error(now - started, now - last_progress)
+            if message:
+                # 保留当时的画面，便于之后确认卡在什么界面。
+                self.log_warning(message, screenshot=True)
+                raise RuntimeError(message)
             target = self.find_best_garden_feature()
             self.sleep(0.05)
             if target:
+                last_progress = time.monotonic()
                 self.info_set("current task", target.name)
                 if target.name == 'garden_get_skip':
                     self.sleep(1)
@@ -78,6 +100,7 @@ class GardenTask(WWOneTimeTask, BaseWWTask):
                 garden_restart = self.find_one('a_garden_restart')
                 garden_back = self.find_one('a_garden_back')
                 if garden_restart and garden_back:
+                    last_progress = time.monotonic()
                     # 避免因点击太快，导致[挑战失败]页面中点击[返回主页]失败
                     self.sleep(2)
                     texts = self.ocr(*GARDEN_SETTLEMENT_REGION)

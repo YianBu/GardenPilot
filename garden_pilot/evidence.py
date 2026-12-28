@@ -406,18 +406,28 @@ class EvidenceRecorder:
 
 
 class WindowFrameSource:
-    """按游戏 key 懒创建截图会话的帧源；窗口不存在时返回 None。"""
+    """按游戏 key 懒创建截图会话的帧源；窗口不存在时返回 None。
+
+    子会话里鸣潮窗口用 WGC（windows_capture）可能一直拿到黑帧或超时，而同一
+    进程里引擎自带的 WGC 正常。从未拿到有效画面时，连续失败多次就切换到另一种
+    截图方式（WGC ↔ PrintWindow）再试，避免整场报告没有画面证据。
+    """
+
+    FAILURES_BEFORE_SWITCH = 3
 
     def __init__(self, game_key: str, *, prefer_wgc: bool = True) -> None:
         self.game_key = str(game_key)
         self.prefer_wgc = bool(prefer_wgc)
         self.last_error = ''
         self._capture = None
+        self._backend = ""
         self._hwnd = None
         self._game = None
         self._lock = threading.Lock()
         self._cached = None
         self._cached_at = 0.0
+        self._failures = 0
+        self._ever_valid = False
 
     def __call__(self):
         from .capture import create_capture
@@ -436,7 +446,7 @@ class WindowFrameSource:
             self.close()
             try:
                 self._game = get_game(self.game_key)
-                capture, _backend = create_capture(
+                capture, backend = create_capture(
                     window, self._game.screen, prefer_wgc=self.prefer_wgc
                 )
             except Exception as exc:
@@ -444,7 +454,9 @@ class WindowFrameSource:
                 self.close()
                 return None
             self._capture = capture
+            self._backend = str(backend or "")
             self._hwnd = window.hwnd
+            self._failures = 0
         capture = self._capture
         if capture is None:
             return None
@@ -461,8 +473,15 @@ class WindowFrameSource:
         ):
             self.last_error = "检测到黑帧" if getattr(capture, "last_black_frame", False) else "未收到有效画面"
             self._clear_cache()
+            self._failures += 1
+            if self._failures >= self.FAILURES_BEFORE_SWITCH and not self._ever_valid:
+                # 这种截图方式一直没给出有效画面：换另一种再试（WGC ↔ PrintWindow）。
+                self.prefer_wgc = self._backend != "WGC"
+                self.close()
             return None
         self.last_error = ""
+        self._failures = 0
+        self._ever_valid = True
         with self._lock:
             if self._capture is capture:
                 self._cached = frame

@@ -75,7 +75,7 @@ class ReviewTests(unittest.TestCase):
 
         server = TestServer(Mock())
         server.session = 7
-        spec = test_center.get_test_spec("sp_estate")
+        spec = test_center.get_test_spec("sp_training_preview")
         loc = RunLocation(spec.game, True)
         with channel(server) as client, patch.object(
             test_center, "run_test_spec", return_value={"ok": True, "evidence": "确认"}

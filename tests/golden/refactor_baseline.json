@@ -541,7 +541,6 @@
       "地产协助": false,
       "城中漫游/足迹": false,
       "城市地产": false,
-      "培养目标无回退": false,
       "声望奖励": false,
       "左键长按普攻": true,
       "希尔伯特旅馆": false,
@@ -968,12 +967,12 @@
     "sp_training_ready_default": false
   },
   "frozen_trees": {
-    "ap/vendor": "898:03c9d2242331a7821252102a4560a6eaeed910903fa1acde172a51d2855138a5",
-    "dna/engine": "24:2876faf0d7258273422222b1011aea910f956ee3b09320be28b8ac76ba15f17f",
+    "ap/vendor": "927:0e103a837436f7b1f49dec2a185655faa6efb9aeda87648fb12e4731d51e3098",
+    "dna/engine": "24:8acc75fd9253f315674987271fb6a22dbff0f754c696a455cef88151224a9eda",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
-    "nte/combat_vendor": "203:292f39a9fc3605ed67e8dcd42660a139088231bfe4316c306ca6831da8daf6a3",
-    "sp/vendor": "739:56bdf77b0d6d9a1a5acfd1e02e7a6e944f11f93fb5c1e8e9a84a6a16d6440f24",
-    "ww/engine": "435:be97ed42f6c5b8d74676fd6bba06a824099cbafc35ba4950f837777a57e9e145"
+    "nte/combat_vendor": "203:981451bb1f79f7746ea4f3ec8d7af82dfdb8871df4fa6b521a69bb3d97b6e690",
+    "sp/vendor": "740:ffdfbec463e2e4e3ac1b9f99ce5c37096ac792426125026143cfc1acdfed76fb",
+    "ww/engine": "480:bdbfa4c0c28a42f899304246a0f1ad5b205133e117aa24a91604914a48b5451a"
   },
   "log_translation": {
     "dna_engine_runner": [

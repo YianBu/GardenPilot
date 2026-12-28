@@ -93,7 +93,7 @@ class WwPage(SegmentedGamePage):
         super().__init__("wwPage", "wwTabs", parent)
         self.daily = WwDailyPage()
         self.weekly = WwWeeklyPage()
-        self.add_tab("每日任务", self.daily)
+        self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
         self.primary_board = self.weekly
         self.finish_tabs()

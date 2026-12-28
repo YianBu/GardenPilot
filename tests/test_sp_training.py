@@ -18,9 +18,8 @@ from sp_engine.daily_flow import consumption_plan as consumption
 from sp_engine.daily_flow import reward_budget
 from sp_engine.daily_flow.contracts import ModuleStatus
 from sp_engine.daily_flow.modules import combat, training_run as training
-from sp_engine.daily_flow.modules import daily_training, garden_training, training_goal, training_options
+from sp_engine.daily_flow.modules import daily_training, training_goal, training_options
 from sp_engine.daily_flow.modules import coffee_reward as coffee
-from sp_engine.daily_flow.modules.garden_training import DailyTrainingGoalAll
 from sp_engine.daily_flow.modules.training_vision import Scene
 
 
@@ -103,8 +102,8 @@ class TrainingPlanTests(unittest.TestCase):
 
 
 class GoalTrainingTests(unittest.TestCase):
-    def make(self, goal=True):
-        config = _plan_config(("实战锻炼",), **{training_goal.GOAL: goal, training_goal.ONLY: False})
+    def make(self, targets=("实战锻炼",)):
+        config = _plan_config(targets, **{training_goal.GOAL: True, training_goal.ONLY: False})
         journal = SimpleNamespace(assert_clear=Mock(), has_pending=Mock(return_value=False),
                                   begin=Mock(return_value="tok"), confirm=Mock(), mark_uncertain=Mock())
         gateway = SimpleNamespace(journal=journal, expired=lambda: False)
@@ -116,104 +115,130 @@ class GoalTrainingTests(unittest.TestCase):
             sleep=Mock(), next_frame=Mock(), ocr=Mock(return_value=[]), check_enabled=Mock(),
         )
         lease = Mock(assert_valid=Mock())
-        return DailyTrainingGoalAll(("实战锻炼",)), task, native, lease, gateway
+        if not targets:
+            config["日常筹备"] = training_options.CHOOSE
+        module = daily_training.DailyTrainingAll(targets)
+        module.use_goal(config)
+        return module, task, native, lease, gateway
 
-    def test_goal_chooses_target_then_runs_all_plan_for_it(self):
+    @staticmethod
+    def complete(task, native, lease, journal, *, target, receipt, **kwargs):
+        receipt.entered = receipt.submitted = receipt.verified = receipt.exited = True
+        task._daily_all_battles = ((target, 1, False),)
+        return "完成"
+
+    def test_host_goal_only_config_builds_an_empty_fallback_plan(self):
+        from garden_pilot.sp.runtime import daily_unified_config
+        from garden_pilot.sp.settings import SpSettings
+        from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+
+        settings = SpSettings(training_by_goal=True, training_target="不刷", weekly_review_enabled=False)
+        config = daily_unified_config(settings, "daily")
+        task = SimpleNamespace(config=config, info_set=Mock())
+        with patch("sp_engine.tasks.DailyUnifiedTask.load_local_profiles", return_value={}):
+            modules = DailyUnifiedTask.build_modules(task)
+        self.assertEqual(task._build_skips, [])
+        selected = [m for m in modules if isinstance(m, daily_training.DailyTrainingAll)]
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].targets, ())
+        self.assertIsInstance(selected[0].goal, training_goal.Selection)
+        self.assertTrue(training.authorized(task))
+
+    def test_goal_chooses_target_without_mutating_fallback(self):
         module, task, native, lease, gateway = self.make()
-        seen = {}
-
-        def fake_run(self_, task_, lease_, gateway_, *, keep_menu=False):
-            seen["targets"] = self_.targets
-            seen["plan"] = task_.config[consumption.TRAIN_ALL_PLAN_KEY]
-            seen["title"] = self_.title
-            return SimpleNamespace(status=ModuleStatus.COMPLETED, note="完成")
-
+        original = dict(task.config)
         with patch.object(training_goal, "choose", return_value="纯化实验") as choose, \
-                patch.object(daily_training.DailyTrainingAll, "run", fake_run):
+                patch.object(training, "run_training", side_effect=self.complete) as run, \
+                patch.object(daily_training, "_back_in_world", return_value=True):
             result = module.run(task, lease, gateway)
         choose.assert_called_once()
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
-        self.assertEqual(seen["targets"], ("纯化实验",))
-        self.assertEqual(json.loads(seen["plan"]), [{"target": "纯化实验"}])
-        self.assertIn("纯化实验", seen["title"])
-        # 结束后恢复调用方配置与回退目标。
+        self.assertEqual(run.call_args.kwargs["target"], "纯化实验")
+        self.assertEqual(run.call_args.kwargs["all_plan_targets"], ("纯化实验",))
+        self.assertTrue(run.call_args.kwargs["auto_rate"])
+        self.assertEqual(task.config, original)
         self.assertEqual(module.targets, ("实战锻炼",))
-        self.assertEqual(json.loads(task.config[consumption.TRAIN_ALL_PLAN_KEY]), [{"target": "实战锻炼"}])
 
     def test_no_goal_falls_back_to_selected_target(self):
         module, task, native, lease, gateway = self.make()
+        with patch.object(training_goal, "choose", side_effect=training_goal.NoGoal("无目标")), \
+                patch.object(training, "run_training", side_effect=self.complete) as run, \
+                patch.object(daily_training, "_back_in_world", return_value=True):
+            result = module.run(task, lease, gateway)
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual(run.call_args.kwargs["target"], "实战锻炼")
+
+    def test_no_goal_fallback_prepares_simple_mode_only_once(self):
+        # 回归（2026-12-28 补跑历练失败）：选培养目标时已确认简化模式，列表没有可打副本回退手选副本后，
+        # 不能再调用一次 prepare_daily/ensure_simple——此时人已停在历练页，二次识别会 6 秒超时报错。
+        module, task, native, lease, gateway = self.make()
+        task._daily_simple_confirmed = False
+        order = []
+
+        def prepare_daily(lease_, journal_):
+            order.append("prepare_daily")
+            task._daily_simple_confirmed = True
+
+        def choose(*args, **kwargs):
+            order.append("choose")
+            raise training_goal.NoGoal("无目标")
+
+        task.prepare_daily = prepare_daily
         seen = {}
 
-        def fake_run(self_, task_, lease_, gateway_, *, keep_menu=False):
-            seen["targets"] = self_.targets
-            seen["plan"] = json.loads(task_.config[consumption.TRAIN_ALL_PLAN_KEY])
-            return SimpleNamespace(status=ModuleStatus.COMPLETED, note="完成")
+        def complete(task_, native_, lease_, journal_, *, target, receipt, **kwargs):
+            order.append("run_training")
+            seen["simple"] = task_._daily_simple_confirmed
+            return self.complete(task_, native_, lease_, journal_, target=target, receipt=receipt)
 
-        with patch.object(training_goal, "choose", side_effect=training_goal.NoGoal("没有可打的副本")), \
-                patch.object(daily_training.DailyTrainingAll, "run", fake_run):
+        with patch.object(daily_training.battle_mode, "available", return_value=True), \
+                patch.object(training_goal, "choose", side_effect=choose), \
+                patch.object(training, "run_training", side_effect=complete) as run, \
+                patch.object(daily_training, "_back_in_world", return_value=True):
             result = module.run(task, lease, gateway)
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
-        self.assertEqual(seen["targets"], ("实战锻炼",))
-        self.assertEqual(seen["plan"], [{"target": "实战锻炼"}])
-        task.info_set.assert_any_call("培养目标", "没有可打的副本，改打所选分类与副本")
+        self.assertEqual(order, ["prepare_daily", "choose", "run_training"])
+        self.assertTrue(seen["simple"])
+        self.assertEqual(run.call_args.kwargs["target"], "实战锻炼")
 
-    def test_unavailable_target_is_skipped_and_next_tried(self):
-        module, task, native, lease, gateway = self.make()
-        picks, runs = [], []
+    def test_unavailable_target_is_skipped_only_after_return(self):
+        for returned in (True, False):
+            module, task, native, lease, gateway = self.make()
+            def play(*args, **kwargs):
+                if kwargs["target"] == "资金筹集":
+                    raise training.TargetUnavailable("没有副本直达按钮")
+                return self.complete(*args, **kwargs)
 
-        def fake_choose(task_, native_, lease_, journal_, prepare_, skipped):
-            picks.append(list(skipped))
-            return ("资金筹集", "纯化实验")[len(picks) - 1]
-
-        def fake_run(self_, task_, lease_, gateway_, *, keep_menu=False):
-            runs.append(self_.targets[0])
-            if len(runs) == 1:
-                return SimpleNamespace(status=ModuleStatus.COMPLETED,
-                                       note="本次历练未执行：没有副本直达按钮，未前往或追踪")
-            return SimpleNamespace(status=ModuleStatus.COMPLETED, note="完成")
-
-        with patch.object(training_goal, "choose", side_effect=fake_choose), \
-                patch.object(daily_training.DailyTrainingAll, "run", fake_run):
-            result = module.run(task, lease, gateway)
-        self.assertEqual(result.status, ModuleStatus.COMPLETED)
-        self.assertEqual(runs, ["资金筹集", "纯化实验"])
-        self.assertEqual(picks, [[], ["资金筹集"]])
+            with patch.object(training_goal, "choose", side_effect=["资金筹集", "纯化实验"]), \
+                    patch.object(training_goal, "leave", return_value=returned) as leave, \
+                    patch.object(training, "run_training", side_effect=play) as run, \
+                    patch.object(daily_training, "_back_in_world", return_value=True):
+                result = module.run(task, lease, gateway)
+            leave.assert_called_once()
+            self.assertEqual(run.call_count, 2 if returned else 1)
+            self.assertEqual(result.status, ModuleStatus.COMPLETED if returned else ModuleStatus.NOT_RETURNED)
+            self.assertEqual(module.goal.skipped, ["资金筹集"] if returned else [])
 
     def test_goal_only_without_fallback_ends_after_no_goal(self):
-        module, task, native, lease, gateway = self.make()
-        task.config[garden_training.NO_FALLBACK_KEY] = True
-        left = []
-
-        def fake_leave(task_, native_, lease_, journal_, target_):
-            left.append(target_)
-            return True
-
-        with patch.object(training_goal, "choose",
-                          side_effect=training_goal.NoGoal("培养目标列表里没有能自动打的副本")), \
-                patch.object(training_goal, "leave", side_effect=fake_leave), \
-                patch.object(daily_training.DailyTrainingAll, "run") as run_all:
+        module, task, native, lease, gateway = self.make(())
+        with patch.object(training_goal, "choose", side_effect=training_goal.NoGoal("无目标")), \
+                patch.object(daily_training.training_return, "back", return_value="world") as back, \
+                patch.object(training, "run_training") as run:
             result = module.run(task, lease, gateway)
-        run_all.assert_not_called()
-        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+        run.assert_not_called()
+        back.assert_called_once()
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
         self.assertTrue(result.returned_home)
         self.assertIn("不回退", result.note)
-        self.assertIn("未选分类与副本", result.note)
-        self.assertEqual(left, [training_goal.EXERCISE])
-        task.info_set.assert_any_call(training_goal.RESULT,
-                                      "培养目标列表里没有能自动打的副本，未选分类与副本，不回退")
-        # 没开「无回退」时仍走原来的回退逻辑。
-        module, task, native, lease, gateway = self.make()
-        seen = {}
 
-        def fake_run(self_, task_, lease_, gateway_, *, keep_menu=False):
-            seen["targets"] = self_.targets
-            return SimpleNamespace(status=ModuleStatus.COMPLETED, note="完成")
-
-        with patch.object(training_goal, "choose",
-                          side_effect=training_goal.NoGoal("没有可打的副本")), \
-                patch.object(daily_training.DailyTrainingAll, "run", fake_run):
-            module.run(task, lease, gateway)
-        self.assertEqual(seen["targets"], ("实战锻炼",))
+    def test_goal_only_preview_uses_actual_target(self):
+        module, task, native, lease, gateway = self.make(())
+        with patch.object(training_goal, "choose", return_value="纯化实验"), \
+                patch.object(training, "run_training", side_effect=training.TrainingPreview("测试")), \
+                patch.object(daily_training.training_return, "back", return_value="world") as back:
+            result = module.run(task, lease, gateway)
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual(back.call_args.args[-1], "纯化实验")
 
 
 class WeeklyReviewFlowTests(unittest.TestCase):
@@ -447,6 +472,15 @@ class CoffeeAutoTests(unittest.TestCase):
         self.assertIn("已核验剩余行程", source)
         task_source = inspect.getsource(ActivityTask._ActivityTask.run)
         self.assertIn("自动（剩余行程≥单笔消耗）", task_source)
+
+    def test_auto_coffee_imports_coffee_idle_for_settlement_exit(self):
+        # 回归（2026-12-28 实机 CoffeeTask UnboundLocalError）：自动领取不是速清模式（idle_clear=False），
+        # 结算页余额不足要调 coffee_idle.finish 退出并核验；该名字必须在 auto_count 分支就绑定。
+        from sp_engine.daily_flow import activities
+        source = inspect.getsource(activities._play)
+        start = source.index("if auto_count:")
+        head = source[start:source.index("task.max_claims", start)]
+        self.assertIn("import coffee_idle", head)
 
 
 class TrainingCombatTests(unittest.TestCase):

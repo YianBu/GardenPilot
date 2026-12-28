@@ -57,6 +57,7 @@ class HotkeyPanel(QWidget):
         form.setColumnStretch(1, 1)
 
         self.toggle_edit = HotkeyEdit()
+        self.toggle_edit.setAccessibleName("启动或停止快捷键")
         self.toggle_edit.set_hotkey(settings.toggle)
         form.addWidget(QLabel("启动 / 停止"), 0, 0)
         form.addLayout(self._binding_row(self.toggle_edit), 0, 1)
@@ -66,6 +67,7 @@ class HotkeyPanel(QWidget):
         form.addWidget(toggle_hint, 1, 1)
 
         self.stop_edit = HotkeyEdit()
+        self.stop_edit.setAccessibleName("仅停止快捷键")
         self.stop_edit.set_hotkey(settings.stop)
         form.addWidget(QLabel("仅停止"), 2, 0)
         form.addLayout(self._binding_row(self.stop_edit), 2, 1)
@@ -111,10 +113,10 @@ class HotkeyPanel(QWidget):
         behavior_grid.setHorizontalSpacing(14)
         behavior_grid.setVerticalSpacing(6)
         behavior_rows = (
-            ("鸣潮 · 每日任务", "启动登录、刷取、领奖的完整流程"),
-            ("鸣潮 · 周常任务", "运行「周常任务」中选中的项目"),
-            ("异环", "按当前分段运行每日任务、周常任务或羁遇赠礼"),
-            ("二重螺旋", "按当前分段运行每日任务或周常任务"),
+            ("日常任务", "启动当前游戏的日常流程"),
+            ("周常任务", "运行左侧选中的任务"),
+            ("其他模块", "按当前分段运行羁遇赠礼、家园等任务"),
+            ("测试页", "请在页面中选择单项测试，快捷键可停止正在运行的测试"),
             ("运行中", "再次切换或按「仅停止」会停止全部脚本"),
         )
         for row, (label, text) in enumerate(behavior_rows):
@@ -126,7 +128,7 @@ class HotkeyPanel(QWidget):
             detail.setWordWrap(True)
             behavior_grid.addWidget(detail, row, 1)
         behavior_grid.setColumnStretch(1, 1)
-        scope = QLabel("在「设置」或「计划任务」页按快捷键时，会运行最近打开的鸣潮 / 异环 / 二重螺旋页面。")
+        scope = QLabel("在计划任务、游戏库、运行报告、日志或设置页按启动键，会切换到最近打开的游戏并启动任务。")
         scope.setObjectName("hint")
         scope.setWordWrap(True)
         behavior_grid.addWidget(scope, len(behavior_rows), 0, 1, 2)

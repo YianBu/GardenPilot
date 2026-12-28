@@ -64,7 +64,7 @@ def check_nte_ui() -> None:
     try:
         page = NtePage()
         assert [button.text() for button in page.tab_buttons] == [
-            "每日任务",
+            "日常任务",
             "周常任务",
             "羁遇赠礼",
             "角色中心",
@@ -1099,7 +1099,25 @@ def check_nte_claim_pills() -> None:
     icons = Probe(track).activity_reward_boxes()
     assert len(icons) == 1, icons
     assert abs(icons[0].x + icons[0].width // 2 - 1210) <= 3, icons
-    print("活跃度领取按钮识别通过")
+    from unittest.mock import Mock
+    from .assets import COMBAT_ASSETS
+    from nte_combat.Labels import Labels
+    from nte_combat.tasks.daily.CinemaDateTask import _normalize_target
+
+    assert _normalize_target(" Ａ　角 色 ") == "A角色"
+    for label in (Labels.box_f1_activity_100, Labels.box_f1_activity_claim, Labels.f1_activity_claimed):
+        assert len(list((COMBAT_ASSETS / "templates").glob(f"{label.value}_*.png"))) == 1
+    for confirmed in (False, True):
+        task = Probe(track)
+        task.open_f1_activity = task.sleep = task.send_key = Mock()
+        task.log_info = task.log_warning = Mock()
+        task.set_daily_failure_reason = Mock()
+        task._claim_pills = task.activity_reward_boxes = Mock(return_value=[])
+        task.find_one = Mock(side_effect=lambda feature, *, box: confirmed and feature == Labels.f1_activity_claimed)
+        assert task.claim_activity_rewards() is confirmed
+        task.find_one.assert_called_with(Labels.f1_activity_claimed, box=Labels.box_f1_activity_100)
+        task.set_daily_failure_reason.assert_called_with(None if confirmed else "100 活跃度奖励未确认领取")
+    print("活跃度领取按钮与 100 活跃度核验通过")
 
 
 def check_nte_boss_phase_detection() -> None:
@@ -1574,6 +1592,21 @@ def check_nte_interaction_click_order() -> None:
     interaction._cursor_sync = _CursorSync()
     interaction.cursor_position = None
     interaction.try_activate = lambda force=False: None
+    # 点击坐标改由 update_mouse_pos(activate=False) 换算（与目标窗口同步），这里给一个真实桌面句柄。
+    import win32gui
+
+    class _Window:
+        def __init__(self):
+            self.hwnd = self.top_hwnd = win32gui.GetDesktopWindow()
+            self.hwnds = []
+
+        @staticmethod
+        def get_top_window_cords(x, y):
+            return x, y
+
+    interaction.hwnd_window = _Window()
+    interaction._dynamic_target_hwnd = 0
+    interaction.mouse_pos = (0, 0)
     interaction.post = lambda message, wParam=0, lParam=0, hwnd=None: (
         events.append(("post", message, lParam)),
         True,

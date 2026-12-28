@@ -37,12 +37,14 @@ STATE_INK = {
 }
 
 
-def _daisy(ink: str) -> str:
-    petals = "".join(
-        f'<ellipse cx="18" cy="6.5" rx="3.35" ry="5.5" transform="rotate({angle} 18 18)"/>'
-        for angle in range(0, 360, 45)
+def _pavilion(mono: str) -> str:
+    """Jiangnan garden pavilion, simplified to remain legible on a small seal."""
+    return (
+        f'<path fill="{mono or "#1B4332"}" d="M1 10Q8 15 18 3Q28 15 35 10Q32 17 27 17H9Q4 17 1 10Z"/>'
+        f'<path stroke="{mono or "#347459"}" stroke-width="3.1" d="M9 16V28M27 16V28M4 28H32"/>'
+        f'<path fill="{mono or "#679A88"}" d="M1 32Q9 29 18 32T35 32Q27 37 18 35T1 32Z"/>'
+        f'<circle cx="18" cy="3" r="2" fill="{mono or "#D99437"}"/>'
     )
-    return f'<g fill="{ink}">{petals}<circle cx="18" cy="18" r="4"/></g>'
 
 
 def _blossom(mono: str) -> str:
@@ -72,12 +74,7 @@ def _sailboat(mono: str) -> str:
 def _brand_mark(key: str, size: int, mono: str = "") -> QPixmap:
     """Full colour on the rail, single-ink silhouettes for the harvest seals."""
     shapes = {
-        "paper": _daisy(mono) if mono else (
-            '<circle cx="10" cy="6" r="4.5" fill="#E8A03C"/>'
-            '<path fill="#387553" d="M17 26C4 26 2 18 2 12Q17 12 17 26"/>'
-            '<path fill="#78A657" d="M18 21Q15 5 34 4Q34 21 18 21"/>'
-            '<path d="M17 33Q15 20 27 11M17 28Q14 22 8 18" fill="none" stroke="#225B3F" stroke-width="2.2" stroke-linecap="round"/>'
-        ),
+        "paper": _pavilion(mono),
         "sakura": _blossom(mono),
         "coast": _sailboat(mono),
         "moon": (

@@ -88,7 +88,7 @@ def report_keys(keys, original=(), board=None):
     if keys:
         module: TaskCatalog = REGISTRY.get(get_spec(keys[0]).game)
         entry = module.daily_entry()
-        if (module.daily_alias and entry not in keys and
+        if (entry and entry not in keys and (module.daily_alias or set(keys) <= module.daily_group_keys()) and
                 (entry in original or entry == getattr(board, "daily_entry_key", None))):
             keys.insert(0, entry)
     return keys

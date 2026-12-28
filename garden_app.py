@@ -100,7 +100,7 @@ from garden_pilot.ui_common import (
 )
 from garden_pilot.ui_rail import RailGardenArt
 from garden_pilot.ui_art import set_symbol
-from garden_pilot.ui_theme import apply_theme
+from garden_pilot.ui_theme import apply_theme, motion_enabled
 from garden_pilot.ui_progress import ProgressPanel, next_plan
 from garden_pilot.config_backup import (
     export_config as export_config_backup,
@@ -392,6 +392,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.app_settings = load_app_settings()
+        QApplication.instance()._gp_motion = self.app_settings.interface_motion
         apply_theme(self.app_settings.theme)
         self.serverchan_settings = load_serverchan_settings()
         self._notification_bridge = NotificationBridge(self)
@@ -457,6 +458,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self.hotkey_settings = load_hotkey_settings()
         self.hotkey_manager: GlobalHotkeyManager | None = None
         self._build_ui()
+        self._refresh_shortcut_hints(self.hotkey_settings)
         self._bind_child_session_monitor()
         self._setup_hotkeys()
         self._setup_tray()
@@ -602,7 +604,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         titles.setSpacing(2)
         self.page_title = QLabel("游戏库")
         self.page_title.setObjectName("pageTitle")
-        self.page_subtitle = QLabel("选择游戏进入每日任务、周常任务与模块设置。")
+        self.page_subtitle = QLabel("选择游戏进入日常任务、周常任务与模块设置。")
         self.page_subtitle.setObjectName("pageSub")
         self.page_subtitle.setWordWrap(True)
         self.page_subtitle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -691,6 +693,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             session_specs=session_specs,
         )
         page.game_selected.connect(self._show_game_page)
+        page.section_requested.connect(self._show_game_section)
         page.session_mode_changed.connect(self._on_library_session_mode_changed)
         self.library_page = page
         return page
@@ -777,6 +780,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         )
         page.apply_requested.connect(self._apply_hotkey_settings_from_ui)
         page.theme_requested.connect(self._change_theme)
+        page.theme_panel.motion_check.clicked.connect(self._change_motion)
+        page.theme_panel.ambient_check.clicked.connect(self._change_motion)
         page.recording_changed.connect(self._on_hotkey_recording)
         page.serverchan_test_requested.connect(self._test_serverchan)
         page.diagnostics_requested.connect(self.run_diagnostics)
@@ -786,6 +791,23 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         page.restore_config_requested.connect(self.restore_config)
         self.settings_page = page
         return page
+
+    def _change_motion(self) -> None:
+        panel = self.settings_page.theme_panel
+        enabled = panel.motion_check.isChecked()
+        updated = replace(self.app_settings, interface_motion=enabled,
+                          ambient_motion=panel.ambient_check.isChecked())
+        try:
+            save_app_settings(updated)
+        except OSError as exc:
+            panel.motion_check.setChecked(self.app_settings.interface_motion)
+            panel.ambient_check.setChecked(self.app_settings.ambient_motion)
+            panel.set_current(self.app_settings.theme, error=f"保存动效设置失败：{exc}")
+            return
+        self.app_settings = updated
+        QApplication.instance()._gp_motion = enabled
+        self.rail_art.set_ambient(updated.ambient_motion and motion_enabled() and not self.is_busy())
+        panel.set_current(updated.theme)
 
     def _change_theme(self, key: str) -> None:
         panel = self.settings_page.theme_panel
@@ -838,7 +860,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             return
         if key == "library":
             self.page_title.setText("游戏库")
-            self.page_subtitle.setText("选择游戏进入每日任务、周常任务与模块设置。")
+            self.page_subtitle.setText("选择游戏进入日常任务、周常任务与模块设置。")
             self._refresh_harvest()
         elif key == "schedule":
             self.page_title.setText("计划任务")
@@ -849,7 +871,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         elif key == "test":
             self.page_title.setText("测试页")
             self.page_subtitle.setText(
-                "只跑单个模块的测试入口；涉及体力/精力/行程/活力的项目默认不消耗资源。"
+                "单项测试不写入周常或计划完成标记，也不触发通知。运行前请查看资源说明。"
             )
         elif key == "reports":
             self.page_title.setText("运行报告")
@@ -861,8 +883,16 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         elif key == "settings":
             self.page_title.setText("设置")
             self.page_subtitle.setText(
-                "管理快捷键、后台与启动、通知、运行维护和界面主题。"
+                "管理快捷键、后台与启动、子会话、通知、运行维护和界面主题。"
             )
+
+    def _show_game_section(self, key: str, label: str) -> None:
+        page = self.game_pages.get(key)
+        for index, button in enumerate(getattr(page, "tab_buttons", ())):
+            if button.text() == label:
+                page.show_tab(index)
+                break
+        self._show_game_page(key)
 
     def _show_game_page(self, key: str) -> None:
         if key not in self.game_modules:
@@ -1869,6 +1899,18 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self._sync_schedule_bootstrap()
         return True, "后台设置已保存。"
 
+    def _refresh_shortcut_hints(self, settings: HotkeySettings, errors=()) -> None:
+        parts = []
+        if settings.enabled:
+            if settings.toggle and ACTION_TOGGLE not in errors:
+                parts.append(f"{settings.toggle} 运行")
+            if settings.stop and ACTION_STOP not in errors:
+                parts.append(f"{settings.stop} 停止")
+        text = " · ".join(parts)
+        for label in self.pages.findChildren(QLabel, "daShortcut"):
+            label.setToolTip(text)
+            label.setText(text if label.fontMetrics().horizontalAdvance(text) <= 135 else "快捷键见设置")
+
     def _apply_hotkey_settings(
         self, settings: HotkeySettings, notify: bool = False
     ) -> tuple[str, bool]:
@@ -1879,6 +1921,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             {ACTION_TOGGLE: settings.toggle, ACTION_STOP: settings.stop},
             enabled=settings.enabled,
         )
+        self._refresh_shortcut_hints(settings, errors or ())
         if not settings.enabled:
             message = "全局快捷键已关闭。"
             is_error = False
@@ -2061,6 +2104,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             module = self.game_modules.get(game_key) if game_key else None
             profile = getattr(module, "profile", None)
             source = str(getattr(profile, "name", "") or "任务")
+            if target is not None and target is getattr(self, "test_page", None):
+                source = "测试页"
             known = {value for _label, value in LOG_SOURCES}
             if source not in known:
                 source = "任务"
@@ -2201,6 +2246,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
     def _refresh_run_indicators(self) -> None:
         """Keep the stop-all button and running plan cards in sync."""
         active = self._any_run_active()
+        if hasattr(self, "rail_art"):
+            self.rail_art.set_ambient(not active and getattr(self.app_settings, "ambient_motion", True) and motion_enabled())
         self._refresh_child_session_label()
         button = getattr(self, "stop_all_button", None)
         can_stop = active or bool(getattr(self, "_schedule_queue", ()))
@@ -2491,8 +2538,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
     def _aggregate_auto_summary(self, outcome: str | None = None) -> dict:
         return self.sequence.aggregate_summary(outcome)
 
-    def _begin_auto_sequence(self, keys: list[str], exit_after: bool) -> None:
-        self.sequence.begin_sequence(keys, exit_after)
+    def _begin_auto_sequence(self, keys: list[str], exit_after: bool, *, steps=None) -> None:
+        self.sequence.begin_sequence(keys, exit_after, steps=steps)
 
     def start_auto(self) -> None:
         self.sequence.start_auto()
@@ -2504,8 +2551,9 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         marker: str | None = None,
         *,
         plan=None,
+        retry_daily: bool = False,
     ) -> bool:
-        return self.sequence.dispatch(keys, name, marker, plan)
+        return self.sequence.dispatch(keys, name, marker, plan, retry_daily=retry_daily)
 
     # ------------------------------------------------ parallel plan lanes
     def _lane_callbacks(self, lane: AutoLaneState) -> AutoLaneCallbacks:
@@ -2734,6 +2782,9 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self.hotkey_manager = None
         if self.tray is not None:
             self.tray.hide()
+        if self._run_hud is not None:
+            # 悬浮窗是独立顶层窗口，退出时随主程序一起关掉。
+            self._run_hud.close()
         try:
             from garden_pilot import child_session
 

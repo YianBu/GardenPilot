@@ -4,10 +4,10 @@
 奖励页会盖住精力，读不到余额不要紧；同一个对不上的余额读到两次，就算有「已获得」也留待核验。"""
 from dataclasses import dataclass, replace
 import re
-from time import monotonic
 
 import numpy as np
 
+from sp_engine.daily_flow.reconnect import monotonic, recoveries
 from sp_engine.daily_flow import reward_budget
 from sp_engine.daily_flow.contracts import ActionPlan
 from sp_engine.daily_flow.modules import hotel_special as special
@@ -50,6 +50,15 @@ def popup(frame, task):
     """住宿激励的付费弹窗，不核对费用。"""
     return (getattr(frame, 'shape', ())[:2] == (1080, 1920)
             and _text(frame, task, special.MODAL_TITLE) == '住宿激励')
+
+
+def entry_energy(frame, task):
+    """待办、旅馆大厅和登记页的精力位置不同，只认右上角明确的 N/240。"""
+    from sp_engine.daily_flow.modules import training_vision
+
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    return training_vision._balance_span(task, frame, left=1420, right=1900)
 
 
 def energy(frame, task):
@@ -144,10 +153,12 @@ def claim_once(task, native, journal, read, guard):
 
     def quote():
         """跨过弹窗淡入，隔开的三帧完全一致才算核实。"""
-        seen, same = None, 0
+        seen, same, online = None, 0, recoveries()
         for _ in range(12):
             check()
             found = detect_offer(read(), task)
+            if online != recoveries():
+                seen, online = None, recoveries()
             same = same+1 if found is not None and found == seen else 0
             if same == 2:
                 return seen
@@ -194,9 +205,13 @@ def claim_once(task, native, journal, read, guard):
             deadline = monotonic()+10
             deducted = False
             got = wrong = 0
+            online = recoveries()
             odd = None                                   # 对不上的余额；同一个数读到几次记在 wrong 里
             while monotonic() < deadline:
                 frame = read()
+                if online != recoveries():
+                    got = wrong = 0
+                    online = recoveries()
                 now = energy(frame, task)
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
                 if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点

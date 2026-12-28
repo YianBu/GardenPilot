@@ -20,7 +20,7 @@ class NtePage(SegmentedGamePage):
         self.gift = NteGiftPanel()
         self._character_center = None
         self._character_center_placeholder = QWidget()
-        self.add_tab("每日任务", self.daily)
+        self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
         self.add_tab("羁遇赠礼", self.gift)
         self.add_tab("角色中心", self._character_center_placeholder, board=False)

@@ -8,6 +8,7 @@ from garden_pilot.weekly import week_key, weekly_due
 
 from gpcore import Logger, TaskDisabledException
 from src.Labels import Labels
+from src.task import guide_targets as guide
 from src.task.CultivationTask import CultivationTask
 from src.task.FarmEchoTask import FarmEchoTask
 from src.task.ForgeryTask import ForgeryTask
@@ -18,6 +19,7 @@ from src.task.SimulationTask import SimulationTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.BaseCombatTask import BaseCombatTask
 from src.task.EchoBoxMixin import EchoBoxMixin
+from src.task.BaseWWTask import CONTINUE_PROMPT_PATTERN
 
 logger = Logger.get_logger(__name__)
 
@@ -41,14 +43,7 @@ REWARD_POPUP = re.compile(
 )
 GIFT_RESTRICTIONS = re.compile(r'购买|購買|消耗|充值|自选|自選|兑换|兌換|purchase|spend|select one|exchange', re.I)
 # 「获得 … 点击空白处继续」式奖励展示弹窗（无按钮）的底部提示文字，按游戏语言匹配。
-BATTLE_PASS_CONTINUE = re.compile(
-    r'^(?:'
-    r'点击空白处继续|點擊空白處繼續|'
-    r'(?:Click|Tap)\s+(?:anywhere|(?:the\s+)?blank\s+(?:area|space))\s+to\s+(?:continue|close)|'
-    r'Click\s+to\s+Continue'
-    r')$',
-    re.I,
-)
+BATTLE_PASS_CONTINUE = CONTINUE_PROMPT_PATTERN
 # 同一个奖励弹窗在关闭动画期间不重复点击；同类弹窗连续出现时按这个间隔补点。
 BATTLE_PASS_POPUP_CLICK_INTERVAL = 1.2
 
@@ -109,6 +104,10 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
         }
         self.add_exit_after_config()
         self.description = "启动游戏，登录，领月卡，刷声骸，领日常任务奖励，领邮件。"
+
+    def post_init(self):
+        super().post_init()
+        guide.install_target_editor(self)
 
     def run(self):
         self.step_results = []
@@ -178,6 +177,8 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             return "已用波片达到 180"
         target = self.config.get('Which to Farm', self.support_tasks[0])
         if target == CULTIVATION_TARGET:
+            if self.game_lang != 'zh_CN':
+                raise RuntimeError("培养目标需要简体中文游戏界面，未消耗波片")
             cultivation = self.get_task_by_class(CultivationTask)
             if cultivation is None:
                 raise RuntimeError("未找到培养目标任务")

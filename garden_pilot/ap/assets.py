@@ -19,4 +19,8 @@ def ap_asset(*parts: str) -> Path:
 
 
 def ap_assets_ready() -> bool:
-    return (ASSETS_DIR / "templates").is_dir() and VENDOR_ENGINE_DIR.is_dir()
+    return (
+        ap_asset("templates").is_dir()
+        and ap_asset("char_portraits", "index.json").is_file()
+        and VENDOR_ENGINE_DIR.is_dir()
+    )

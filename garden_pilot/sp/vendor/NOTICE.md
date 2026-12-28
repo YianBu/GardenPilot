@@ -1,7 +1,8 @@
 # 第三方源码说明（白银之城随附引擎）
 
 - 本目录 `sp_engine/`、`assets/` 来自上游开源项目 ok-sp（白银之城自动化，基于 ok-script；
-  GardenPilot 引擎同步至上游 **v0.0.39 + 3 个提交**，`ed751e3`，2026-12-27），
+  GardenPilot 引擎同步至上游 **v0.0.40 + 主线提交**，`1ca0b56`，2026-12-28 定向合入网络重连、
+  一键日常按培养目标选副本、历练双倍/小窗结算与战斗识别修复；模板与素材本批无变更），
   许可证 GNU Affero General Public License v3.0，全文见本目录 `LICENSE`；
   其余第三方组件许可（含抽卡统计、YOLOX-Nano 模型与 ok-script）见 `licenses/`、`THIRD_PARTY.md`。
 - 为适配 GardenPilot 内置运行时，导入语句由上游 `ok.*` / `src.*` 重命名为 `gpcore.*` / `sp_engine.*`，
@@ -25,9 +26,9 @@
     投递（`post_click`/`post_key`，光标短暂落位后还原、不抢回用户挪走的鼠标）；真实键鼠路径
     （战斗/转向/滚动/活动按键）改走 `check_foreground()`，`prepare_foreground()` 仅在动作前尝试激活。
     `estate_input.py` 同样使用窗口消息点击；`compat_interaction/` 提供兼容 `keep_on_top` 的 pynput 基类。
-  - 历练：`daily_flow/modules/garden_training.py` 新增 `DailyTrainingGoalAll`，为 GardenPilot 的
-    「按培养目标选副本」在「全部消耗」计划上先读游戏内培养目标列表选第一个可直达的副本，不可用时
-    回退到所选分类与副本；`DailyUnifiedTask.build_modules` 在配置开启该选项时使用它。
+  - 历练：一键日常的自动历练改走上游 `training_goal.Selection` 选本（`daily_training.py`）：只勾「培养目标」未手选
+    副本时 `sp/runtime.py` 传入空清单、`daily_training.py` 读列表后只打可直达的副本，读不到可打目标就核对返回并跳过，
+    不再回退到占位副本；原本地 `garden_training.py::DailyTrainingGoalAll` 已随上游实现删除。
     保留本地宽幅精力读取（`training_vision._entry_balance`/`_list_balance`）、入场页 2 秒补读与
     自然恢复容差（`training_run._entry_energy_ok`）、测试模式在入场前停止（`PREVIEW_ONLY`/
     `TrainingPreview`，`daily_training.py` 的三种执行器均处理）、战后超过速率上限/亮墙下奖励图标
@@ -47,7 +48,7 @@
     每场开打前读大世界右上角精力不足 60 即停；详情页读到 0/3 或本次核验领取 3 场记为本周完成，
     结果写 `task.info`（`重案回顾本周完成` / `重案回顾进度` / `重案回顾本次副本`）。
     `WeeklyReviewTask.build_modules` 改用该模块；`training_goal.Goal` 增加 `weekly` 字段识别培养目标列表里的
-    重案回顾行；`garden_training.py` 增加 `培养目标无回退`（只勾培养目标未选分类副本时列表无目标直接结束）。
+    重案回顾行，`prefer_weekly` 只读列表、必要时拨开关并退回大世界。
     `WeeklyReviewTask` 把 `按培养目标选副本` / `仅显示当前危情等级所需材料` 补进 `task_settings.arrange` 的高级列表
     （否则引擎初始化 onetime_tasks 会因「设置项未归类」直接报错）。
   - 希尔伯特旅馆（GardenPilot 三档模式与兜底）：`hotel_door.py` 放宽房号解析——首领房 12/12 的「进度」被大字
@@ -61,6 +62,19 @@
     `short_rooms`/`aborted`/`resumed`；`HotelTask.py` 新增 `接管策略`（关闭/周常/周常+日常）、`每周报酬目标`、
     `本周已达标`、`完成后返回大世界` 配置，接管模式每日一轮完整旅馆，仅在本次为「保留进度续订」重打时按策略再开一把，
     结束后退回大世界。`training_run.py` 新增 `最低入场精力（0不用）`（旅馆达标日补跑历练时剩 0～59 精力直接跳过）。
+  - 网络重连（上游 #603/#552）：新增 `daily_flow/reconnect.py` 与 `frame_gate.read_frame`，识别重连提示后松开按键并
+    最多等待 60 秒，等待时间不计入任务时钟，恢复后丢弃断线前的旧帧重新取帧；各模块按上游改用 `read_frame`/
+    `wait_reconnect`，并合入本地对 `reward_ui.NativeReader` 独立新帧证据、`estate_live` 后台输入等补丁。
+  - 旧记录归档（#600）：新增 `daily_flow/modules/key_watch.py`，`menu_rewards.py` 的 `MenuReward.check_pending` 在声望/成就停在
+    翻页或选级且记录逐字节一致、连续确认回到主菜单后自动归档旧记录，不再挡住追加任务；`gift.account_mark` 移到
+    `checkpoint_identity.py`。`menu_rewards._menu_level` 压暗主菜单底纹，避免声望等级 43 被读成 843。
+  - 旅馆（P1）：`hotel_wait.PauseWait` 统一四层速刷退出与保留进度重进的暂停菜单等待（`hotel.py`/`hotel_special.py`）；靠墙领箱后
+    转正看不到门标时换角度再找、找门先看一圈、左上角房号/难度读不清时小转角重读；待办/大厅/登记页入场前精力不足直接跳过。
+  - 其他（P1）：地产领取待核验时安全退回后继续一键日常（`estate.py`/`reward_ui.py`/`orchestrator.py`/`DailyUnifiedTask.py`）；
+    未购付费行令领完只点「确认」关弹窗（`detective_reader.py`/`pc_cycle.py`/`actions.py`/`click_policy.py` 等）；骑马时也能启动
+    （`battle_mode.py`/`key_vision.py`/`pc_ui.py`）；后台松开按键只发给按下时的窗口（`estate_live.py`）；启动失败说明
+    （`failure.py`/`game_start.py`/`windows.py`）。本地 AUTO 领奖、后台键鼠、`ESC_RETRIES` 等补丁保留，
+    `reward_ui.NativeReader` 合并 `exit_page` 取帧分支；未移植 #609（空闲上限非 300 的余额读取）与 #547（足迹补到 100）。
   - 其他：`estate_run.py` 在返回阶段页面已确认却仍停原页时补按 Esc（`ESC_RETRIES = 2`）；
     `pc_cycle.py` 主菜单返回改用 `leave_with_retry` 补按 Esc。
 - 上游素材、模板与数据仅用于本项目的自动化流程，未修改其内容。

@@ -13,6 +13,18 @@ from .ui_defs import Ui
 NAV_OCR_BUDGET = 0.5
 
 
+def ocr_label(name):
+    """规范化导航按钮文字：OCR 偶尔把图标上的快捷键字母并进来（「历练Q」→「历练」）。
+
+    只去掉单个尾随 ASCII 字母数字，所以「历练经验获取」这类真实长标签保持不变。
+    """
+    text = str(name or "").strip()
+    if (len(text) >= 3 and text[-1].isascii() and text[-1].isalnum()
+            and not text[-2].isascii()):
+        return text[:-1].strip()
+    return text
+
+
 class DnaMenuNavigationMixin:
 
     def _nav_ocr(self, box_name):
@@ -54,7 +66,7 @@ class DnaMenuNavigationMixin:
         两个字，单看它会误判；这几组瓦片名只在主菜单里同时出现。
         """
         items = self._nav_ocr('MAIN_MENU_TILES')
-        names = [item.name.strip() for item in items]
+        names = [ocr_label(item.name) for item in items]
         is_menu = (('商店' in names or '活动' in names)
                    and ('委托密函' in names or '周边商城' in names or '陈列室' in names))
         return is_menu, items
@@ -62,19 +74,19 @@ class DnaMenuNavigationMixin:
     def scan_main_menu(self):
         """大世界 ESC 菜单：返回 (是不是主菜单, 「历练」文字框)。"""
         is_menu, items = self.scan_main_menu_items()
-        tile = next((item for item in items if item.name.strip() == '历练'), None)
+        tile = next((item for item in items if ocr_label(item.name) == '历练'), None)
         return is_menu, tile
 
     def find_main_menu_tile(self, text):
-        """大世界 ESC 菜单里按完全相等的名字找一块瓦片（如「活动」）。"""
+        """大世界 ESC 菜单里按名字找一块瓦片（如「活动」）。"""
         is_menu, items = self.scan_main_menu_items()
-        tile = next((item for item in items if item.name.strip() == text), None)
+        tile = next((item for item in items if ocr_label(item.name) == text), None)
         return is_menu, tile
 
     def find_top_nav_tab(self, text):
-        """最上面那排大页签里按名字找一项（只找完全相等的，避免「委托」命中「委托密函」）。"""
+        """最上面那排大页签里按名字找一项（不命中「委托密函」等子页签）。"""
         items = self._nav_ocr('TOP_NAV_TABS')
-        return next((item for item in items if item.name.strip() == text), None)
+        return next((item for item in items if ocr_label(item.name) == text), None)
 
     def press_esc_to_main_menu(self, cooldown=5.0):
         """在大世界按 ESC 开主菜单（图2）；带冷却，避免 OCR 漏读时把菜单开了又关。"""

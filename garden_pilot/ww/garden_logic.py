@@ -10,15 +10,19 @@ import re
 
 POINTS_TOTAL = 6000
 # 结构化进度：「当前/总数」，只认总数正好是 6000 的文本。
-POINTS_PAIR_PATTERN = re.compile(r"(\d+)\s*/\s*(\d+)")
+POINTS_PAIR_PATTERN = re.compile(r"(0|[1-9][0-9]{0,3})\s*[/／]\s*(6000)")
 POINTS_PATTERN = POINTS_PAIR_PATTERN
-# 周进度页分行显示：独立「游历值」标签 + 唯一纯数字（无分母）。
-TRAVEL_LABEL_PATTERN = re.compile(
-    r"^(?:[游遊]\s*[历歷]\s*值|(?:Travel|Journey)(?:\s+(?:Value|Points))?)\s*[:：]?$",
-    re.I,
+TRAVEL_LABEL = (
+    r"(?:本[周週])?[游遊]\s*[历歷]\s*值|Weekly\s*(?:Points|Progress)|"
+    r"(?:Travel|Journey)(?:\s+(?:Value|Points))?"
 )
+TRAVEL_LABEL_PATTERN = re.compile(rf"(?:{TRAVEL_LABEL})\s*[:：]?", re.I)
+TRAVEL_CAP_PATTERN = re.compile(r"已[达達]到?上限|Limit\s*Reached", re.I)
 DIGITS_PATTERN = re.compile(r"^[0-9]+$")
 AMBIGUOUS_SCORE_PATTERN = re.compile(r"[/／]")
+# OCR 偶尔把进度区装饰小字读成低置信度数字串（如「420222」0.69），真正的
+# 进度数字和「游历值」置信度都在 0.95 以上；低于该值的识别框不参与读数。
+MIN_OCR_CONFIDENCE = 0.8
 
 PRIORITY_FEATURES = ("garden_get_skip", "garden_not_interested_confirm")
 SKIPPED_FEATURES = ("garden_get_confirm_gray", "garden_not_interested_confirm")
@@ -53,29 +57,56 @@ def garden_feature_names(names) -> list[str]:
 
 def _iter_names(texts):
     for item in texts or ():
+        confidence = getattr(item, "confidence", None)
+        if isinstance(confidence, (int, float)) and confidence < MIN_OCR_CONFIDENCE:
+            continue
         name = str(getattr(item, "name", item))
         if name:
             yield name
 
 
+def _same_row(left, right, *, adjacent=False):
+    if not hasattr(left, "x") or not hasattr(right, "x"):
+        return True
+    overlap = min(left.y + left.height, right.y + right.height) - max(left.y, right.y)
+    if overlap < min(left.height, right.height) / 2 or left.x >= right.x:
+        return False
+    return not adjacent or right.x <= left.x + left.width + max(left.height, right.height)
+
+
+def _score_text(texts) -> str | None:
+    """只拼接同一行的分数。结算页可在游历值之前列出其他统计。"""
+    parts = [(box, name.strip()) for box in texts or () for name in _iter_names((box,)) if name.strip()]
+    for (left, a), (right, b) in zip(parts, parts[1:]):
+        split = a.endswith(("/", "／")) or b.startswith(("/", "／"))
+        if (split or TRAVEL_LABEL_PATTERN.fullmatch(a)) and not _same_row(left, right, adjacent=split):
+            return None
+    text = " ".join(name for _, name in parts)
+    fields = re.split(TRAVEL_LABEL, text, flags=re.I)
+    if len(fields) == 1:
+        return text.removeprefix("本周").strip()
+    if len(fields) != 2:
+        return None
+    before, after = (part.strip(" :：") for part in fields)
+    if before and after and (AMBIGUOUS_SCORE_PATTERN.search(before) or TRAVEL_CAP_PATTERN.search(before)
+                             or re.fullmatch(r"[\d., +\-]+", before)):
+        return None
+    if TRAVEL_CAP_PATTERN.fullmatch(after or before):
+        return f"{POINTS_TOTAL}/{POINTS_TOTAL}"
+    return after or before
+
+
 def parse_garden_points(texts) -> list[tuple[int, int]]:
-    """Return (current, total) pairs whose total is exactly 6000."""
-    pairs: list[tuple[int, int]] = []
-    for name in _iter_names(texts):
-        for match in POINTS_PAIR_PATTERN.finditer(name):
-            current, total = int(match.group(1)), int(match.group(2))
-            if total == POINTS_TOTAL:
-                pairs.append((current, total))
-    return pairs
+    match = POINTS_PAIR_PATTERN.fullmatch(_score_text(texts) or "")
+    return [(int(match[1]), POINTS_TOTAL)] if match else []
 
 
 def garden_progress(texts) -> int | None:
     """多个读数矛盾、缺分母或超出上限时均保留未知。"""
-    pairs = set(parse_garden_points(texts))
-    if len(pairs) != 1:
+    pairs = parse_garden_points(texts)
+    if not pairs or pairs[0][0] > POINTS_TOTAL:
         return None
-    current, total = pairs.pop()
-    return current if current <= total else None
+    return pairs[0][0]
 
 
 def _trimmed_names(texts) -> list[str]:
@@ -85,7 +116,7 @@ def _trimmed_names(texts) -> list[str]:
 def _split_points(names: list[str]) -> int | None:
     if not names or any(AMBIGUOUS_SCORE_PATTERN.search(name) for name in names):
         return None
-    if not any(TRAVEL_LABEL_PATTERN.fullmatch(name) for name in names):
+    if sum(bool(TRAVEL_LABEL_PATTERN.fullmatch(name)) for name in names) != 1:
         return None
     numbers = [int(name) for name in names if DIGITS_PATTERN.fullmatch(name)]
     if len(numbers) != 1 or numbers[0] > POINTS_TOTAL:
@@ -120,9 +151,10 @@ def garden_weekly_progress(progress_texts, milestone_texts=None) -> int | None:
     - 含斜杠时完全沿用原有严格分数逻辑（含矛盾分数返回 None）。
     - 分行页面需要游历值标签、唯一纯数字和同帧里程碑准确 6000 共同成立。
     """
-    names = _trimmed_names(progress_texts)
-    if any(AMBIGUOUS_SCORE_PATTERN.search(name) for name in names):
-        return garden_progress(names)
+    boxes = list(progress_texts or ())
+    names = _trimmed_names(boxes)
+    if any(AMBIGUOUS_SCORE_PATTERN.search(name) or TRAVEL_CAP_PATTERN.search(name) for name in names):
+        return garden_progress(boxes)
     progress = _split_points(names)
     if progress is None or not milestone_confirms_total(milestone_texts):
         return None

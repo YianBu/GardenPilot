@@ -170,6 +170,10 @@ class SpHotelTask(SpEngineTask):
             self.failure_state = "uncertain"
         ok = bool(result.get("ok"))
         error = str(result.get("error") or "任务未完成")
+        if ok and info.get("旅馆跳过"):
+            self.result_state = "empty"
+            self.status("已跳过：" + str(info["旅馆跳过"]))
+            return
         # 旅馆达标日（周常）或保留进度兜底退回大世界后：当天补跑选定/常规的普通历练。
         if str(info.get("旅馆需补跑历练") or "否") == "是" and not self.stopped():
             train_ok, train_error, train_safe = self._run_follow_up_training(settings, info)

@@ -87,6 +87,12 @@ class ParallelLanes:
         if not lanes:
             self.win._release_auto_lock()
             return False
+        prune = getattr(self.win, "_prune_reports_async", None)
+        if callable(prune):
+            try:
+                prune()
+            except Exception:  # noqa: BLE001 - 清理失败不能挡住计划启动
+                pass
         self.win._background_run_active = True
         self.win._background_plan_name = name
         self.win._background_marker = marker or "_".join(str(key) for key in keys)

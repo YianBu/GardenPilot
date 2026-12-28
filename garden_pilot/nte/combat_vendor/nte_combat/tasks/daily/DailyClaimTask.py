@@ -132,11 +132,13 @@ class DailyClaimTask(BaseStaminaTask):
         self.log_info("正在领取活跃度奖励")
         self.open_f1_activity()
 
+        self.set_daily_failure_reason(None)
         claimed = 0
         misses = 0
         for _ in range(12):
             self.next_frame()
-            pills = self._claim_pills()
+            claim = self.find_one(Labels.f1_activity_mission, box=Labels.box_f1_activity_claim)
+            pills = [claim] if claim else self._claim_pills()
             if not pills:
                 # A claim animation or a short reward toast can hide the row
                 # for a moment; only stop after several empty scans.
@@ -164,15 +166,34 @@ class DailyClaimTask(BaseStaminaTask):
                 self.sleep(1.0)
                 continue
             misses = 0
-            self.operate_click(icons[-1], after_sleep=1.0)
+            target = icons[-1]
+            # 动画很短时可能漏掉面板消失的那一帧，仍以回到面板后的领取标记为准。
+            self.wait_until(
+                lambda: not self.find_one(Labels.f1_activity_panel),
+                pre_action=lambda: self.operate_click(target, interval=1),
+                time_out=3,
+            )
+            self.sleep(0.5)
+            self.wait_until(
+                lambda: self.find_one(Labels.f1_activity_panel),
+                pre_action=lambda: self.operate_click(target, interval=1),
+                time_out=5, raise_if_not_found=True,
+            )
+            self.sleep(0.5)
             milestones += 1
 
         self.sleep(0.8)
         self.next_frame()
+        confirmed = self.find_one(Labels.f1_activity_claimed, box=Labels.box_f1_activity_100)
         remaining = self._claim_pills()
         remaining_icons = self.activity_reward_boxes()
         self.sleep(0.3)
         self.send_key("esc", after_sleep=0.8)
+        if not confirmed:
+            reason = "100 活跃度奖励未确认领取"
+            self.set_daily_failure_reason(reason)
+            self.log_warning(reason)
+            return False
         if remaining or remaining_icons:
             self.log_warning(
                 f"活跃度奖励仍有 {len(remaining)} 项任务奖励、"

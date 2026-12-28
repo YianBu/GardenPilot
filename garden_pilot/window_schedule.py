@@ -53,7 +53,7 @@ from garden_pilot.run_reports import (
     open_report,
 )
 from garden_pilot.scheduler import SchedulerError
-from garden_pilot.tasks import SCHEDULE_MODULES, schedule_plan_name
+from garden_pilot.tasks import SCHEDULE_MODULES, get_spec, schedule_plan_name
 from garden_pilot.ui_art import set_symbol
 from garden_pilot.ui_common import HarvestCard
 from garden_pilot.ui_progress import ProgressPanel
@@ -322,19 +322,20 @@ class ScheduleWindowMixin:
         selected = getattr(self, "_selected_schedule_id", "")
         single = len(plans) == 1
         if not plans:
-            empty = QFrame()
-            empty.setObjectName("panel")
-            empty_layout = QVBoxLayout(empty)
-            empty_layout.setContentsMargins(18, 22, 18, 22)
-            empty_layout.setSpacing(6)
-            title = QLabel("还没有计划")
+            self.schedule_cards_layout.addStretch(1)
+            title = QLabel("还没有每日计划")
             title.setObjectName("sectionTitle")
-            empty_layout.addWidget(title)
-            hint = QLabel("点击右上角「新建计划」，再把任务卡片挂到下面。")
+            hint = QLabel("新建计划后，所选游戏会在指定时间按顺序运行。")
             hint.setObjectName("hint")
             hint.setWordWrap(True)
-            empty_layout.addWidget(hint)
-            self.schedule_cards_layout.addWidget(empty)
+            for label in (title, hint):
+                label.setAlignment(Qt.AlignCenter)
+                self.schedule_cards_layout.addWidget(label)
+                self.schedule_cards_layout.addSpacing(10)
+            create = QPushButton("新建每日计划")
+            create.setObjectName("ghost")
+            create.clicked.connect(self.create_schedule)
+            self.schedule_cards_layout.addWidget(create, 0, Qt.AlignHCenter)
         else:
             ordered = self._sorted_plans(plans)
             for index, plan in enumerate(ordered):
@@ -520,6 +521,19 @@ class ScheduleWindowMixin:
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    def _harvest_game_order(self) -> list[str]:
+        """计划卡片（按下方显示顺序）里的游戏执行顺序，供今日收获印章排列。"""
+        order: list[str] = []
+        for plan in self._sorted_plans(getattr(self, "plans", ())):
+            for key in plan.task_keys:
+                try:
+                    game = get_spec(key).game
+                except KeyError:
+                    continue
+                if game not in order:
+                    order.append(game)
+        return order
+
     def _refresh_harvest(self) -> None:
         """按逻辑日汇总今日每日任务的完成状态与其他已完成任务。"""
         card = getattr(self, "harvest_card", None)
@@ -574,6 +588,24 @@ class ScheduleWindowMixin:
             else:
                 states[task_key] = ("running", stamp_time(entry, "运行中"))
 
+        # 历史记录整轮失败或停止，但当日执行流程的全部步骤都已完成时
+        # （例如失败项后来单独重跑成功），同样记为已领。
+        pages = getattr(self, "game_pages", None) or {}
+        for game_key, task_key in REGISTRY.daily_entries():
+            if states.get(task_key, ("pending", ""))[0] == "done":
+                continue
+            page = pages.get(game_key)
+            daily = getattr(page, "daily", None) or page
+            progress = getattr(daily, "daily_flow_progress", None)
+            if not callable(progress):
+                continue
+            try:
+                finished, total, clock = progress()
+            except Exception:  # noqa: BLE001 - 读取失败时退回运行记录
+                continue
+            if total and finished == total:
+                states[task_key] = ("done", f"{clock} 完成".strip())
+
         self._harvest_running = self._running_daily_keys()
         for task_key in self._harvest_running:
             if states[task_key][0] != "done":
@@ -588,6 +620,7 @@ class ScheduleWindowMixin:
             self._progress_day = today
             self._update_daily_history(history, today_entries, states, done_count)
         if card is not None:
+            card.set_order(self._harvest_game_order())
             card.set_harvest(states, summary)
         for schedule_card in getattr(self, "_schedule_cards", ()):
             if getattr(schedule_card, "large", False):
@@ -643,7 +676,12 @@ class ScheduleWindowMixin:
         if not selected:
             QMessageBox.information(self, "计划", "该游戏今天由一次性计划接管。")
             return
-        if not self._start_background_plan([key], self.progress_panel.retry.text()):
+        started = self._start_background_plan([key], self.progress_panel.retry.text(), retry_daily=True)
+        if started is StartResult.EMPTY:
+            QMessageBox.information(self, "计划", "今日执行流程已全部完成，无需重跑。")
+        elif started is StartResult.FAILED:
+            QMessageBox.information(self, "计划", "重试启动失败，请查看运行日志。")
+        elif not started:
             QMessageBox.information(self, "计划", "暂时无法重试，请检查是否有其他任务正在运行。")
 
     def _select_schedule_card(self, plan: Plan) -> None:

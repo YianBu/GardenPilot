@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from ..games import get_game
+from ..modules.registry import REGISTRY
 from ..run_hud import HudRow, hud_group_rows
 from ..tasks import get_spec, schedule_plan_name, task_names
 from .plan import worker_execution_order
@@ -192,6 +193,24 @@ def running_snapshot(state) -> dict:
         run_label = schedule_plan_name(keys) or task_names(keys)
         detail = "等待游戏退出…" if state._auto_release_pending else ""
         rows.extend(hud_group_rows(kind, keys, state="running", detail=detail))
+    elif state._auto_sequence_active and getattr(state, "_active_auto_label", None) == "连接子会话":
+        title = run_label = "连接子会话"
+
+    # 只读当前执行器对应的运行台。用户切换游戏库页面时悬浮窗不跟着切换。
+    board = None
+    if state.ww_engine_worker is not None:
+        step = getattr(state, "_step", None)
+        if getattr(step, "mode", None) == "daily":
+            board = step.daily_page
+    elif state.worker is not None or state.nte_launch_worker is not None:
+        board = getattr(state, "_active_step_target", None) or getattr(state, "run_board", None)
+    steps = getattr(board, "hud_steps", None)
+    if callable(steps):
+        flow = [HudRow(name, detail, status, timeline=True) for name, status, detail in steps()]
+        if flow:
+            if board.progress_game:
+                title = REGISTRY.get(board.progress_game).daily_label() or title
+            rows = flow
     final_title = state._background_plan_name or run_label or "任务"
     failed = bool(getattr(state, "_run_failed", False)) or (
         bool(state._auto_sequence_active) and bool(getattr(state, "_auto_run_failed", False))

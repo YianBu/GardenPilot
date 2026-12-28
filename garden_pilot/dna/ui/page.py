@@ -14,7 +14,7 @@ class DnaPage(SegmentedGamePage):
         super().__init__("dnaPage", "dnaTabs", parent)
         self.daily = DnaDailyRunPage()
         self.weekly = DnaWeeklyPage()
-        self.add_tab("每日任务", self.daily)
+        self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
         self.primary_board = self.daily
         self.finish_tabs()

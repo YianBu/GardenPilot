@@ -124,8 +124,10 @@
   结果写入 `task.info`：`重案回顾本周完成`、`重案回顾进度`、`重案回顾本次副本`。`WeeklyReviewTask.build_modules` 改为使用它。
 - `sp_engine/daily_flow/modules/training_goal.py`：`Goal` 增加 `weekly` 字段（培养目标列表里的重案回顾行），
   新增 `prefer_weekly()`（只读列表、拨开关、退回大世界）。
-- `sp_engine/daily_flow/modules/garden_training.py`：`NO_FALLBACK_KEY = 培养目标无回退`；只勾培养目标未选分类副本时，
-  培养目标列表没有可打副本就直接回大世界结束本步，不去打占位副本。
+- 一键日常历练由 `daily_training.py` 调用 `training_goal.Selection` 选本。只勾培养目标时传空清单，
+  没有可打目标就核对返回并跳过。有手选副本才允许回退。切换目标前必须确认尚未入场、没有待核验记录并且已经退出。
+- `daily_flow/reconnect.py` 识别网络重连提示，等待最多 60 秒。等待时间不计入任务时钟，
+  恢复后重新取帧，已提交的领奖仍需核验。
 - `sp/runtime.py`：`weekly_review_config` 以「次数消耗 + 所选副本 3 次 + 另一本 0 次 + 阶段最高已解锁 + 按培养目标选副本/仅显示当前危情等级所需材料」
   驱动引擎；`_weekly_review_outcome` 用进度文本作步骤证据；`run_sp_task` 在任务运行前发现本周已完成标记时直接返回成功（不启动引擎）。
 - `sp_engine/tasks/WeeklyReviewTask.py`：`按培养目标选副本` / `仅显示当前危情等级所需材料` 补进 `task_settings.arrange` 的高级设置列表
@@ -146,6 +148,9 @@
   12/12 末房精力不足：直接放弃并照常退房结算（该房计入 `short_rooms`，本轮仍算完成）。总超时异常也会尝试保留进度兜底。
 - `sp_engine/daily_flow/modules/hotel_reward.py`：`choose_multiple()` 按实时精力自动选倍率（≥120 双倍 120、60～119 单倍 60、<60 放弃），
   不再读取固定倍率配置；`detect_offer()` 返回 `Offer`（带倍率）或 `Short`（精力不足）。
+- 每轮旅馆入场前，在主菜单、待办、旅馆大厅、登记或续订等页面连续两帧核对右上角精力。低于单次住宿激励所需的 60 点时跳过本轮并核实已回到大世界，继续后续日常，不补跑历练。读不清时在下一页重读，直到入场仍未确认则沿用领奖弹窗的实时核验。已在房内的任务不会因这项检查中断。
+- 住宿激励寻路仅在首帧漏读时参考一秒内的宝箱方向，按 F 前仍须在新画面核对交互提示。寻找时限为 60 秒，看到标记后最多再留 20 秒靠近，单次寻路总时长不超过 80 秒。
+- 积分兑换入口需同时确认大厅、红点和等级标记。入口识别失败时保留识别文字并尝试截图。已通关但免费奖励未确认时，日志会提示到大厅核对，重试每日任务会跳过已完成的旅馆。
 - `sp_engine/daily_flow/modules/hotel_free.py`：读大厅左侧与每周报酬页的功绩进度写入 `task.info['旅馆功绩进度']`（`N/3000`），
   每周报酬结果写 `task.info['旅馆每周报酬']`（`已领取` / `已核验领完` / `无红点` 等），并导出 `WEEKLY_DONE_STATES`、`parse_weekly_progress()`。
 - `sp_engine/daily_flow/modules/hotel_bail.py`（新）：`save_and_home()`（保留进度 → `HomeRun` 回大世界）、

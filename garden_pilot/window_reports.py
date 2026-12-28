@@ -14,7 +14,9 @@ from garden_pilot.run_reports import (
     DAILY_TASK_KEYS,
     RunReportRecorder,
     build_daily_report,
+    load_history,
     prune_logs,
+    prune_reports,
 )
 from garden_pilot.tasks import get_spec, report_task_label, task_names
 from garden_pilot.ui_reports import ReportsPage
@@ -65,6 +67,29 @@ class ReportsWindowMixin:
                 removed = 0
             if removed > 0:
                 self.append_log(f"已清理过期日志/截图：{removed} 个文件")
+
+        BackgroundTask(self).start(work, on_result=done)
+
+    def _prune_reports_async(self) -> None:
+        """每日计划任务启动时后台清理过期运行报告，不阻塞计划启动。"""
+        def work(_log):
+            removed = 0
+            try:
+                before = len(load_history())
+                removed = max(0, before - len(prune_reports()))
+            except Exception as exc:  # noqa: BLE001 - 清理失败不影响计划执行
+                from .runtime_log import append_runtime_log
+                append_runtime_log(f"计划启动清理旧报告失败：{type(exc).__name__}")
+            return {"reports": removed}
+
+        def done(result):
+            try:
+                removed = int((result or {}).get("reports", 0))
+            except Exception:
+                removed = 0
+            if removed > 0:
+                self.append_log(f"已清理过期运行报告：{removed} 条")
+                self._schedule_reports_refresh()
 
         BackgroundTask(self).start(work, on_result=done)
 

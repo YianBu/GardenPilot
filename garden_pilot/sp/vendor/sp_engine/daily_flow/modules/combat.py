@@ -53,10 +53,12 @@ def _patch(frame, x, y, r):
 
 
 def any_ultimate(frame, dx, dy):
-    """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈比周围更亮的彩色光环。返回 (可放, 确认不可放)。
+    """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈比周围更亮的光环。返回 (可放, 确认不可放)。
 
-    不看图案和颜色。冷却数字、没充满的细圈和大招后的第二种图案都没有光环。
-    实测六个以上角色 529 张：可放时光环比外侧亮 22 以上，不可放最多 7；4K、2K、1K 相同。"""
+    不看是什么图案。冷却数字、没充满的细圈和大招后的第二种图案都没有光环。
+    实测六个以上角色 529 张：可放时光环比外侧亮 22 以上，不可放最多 7；4K、2K、1K 相同。
+    汀思黎的光环颜色很淡，草地上几乎看不出颜色，亮到 22 就不再看颜色。
+    库拉蒂的图案线条细，纯白只有 130～210 个点，所以也看比圆盘底色亮 60 以上的点，她有 350 个以上。"""
     icon = _patch(frame, 1694+dx, 975+dy, 68)
     high, low = icon.max(2), icon.min(2)
     color = high-low
@@ -66,8 +68,9 @@ def any_ultimate(frame, dx, dy):
         return np.bincount(_SECTOR[part], image[part], 16)/np.bincount(_SECTOR[part], minlength=16)
     glow = float(np.percentile(ring(high, 43, 50)-ring(high, 61, 67), 20))
     vivid = float(np.percentile(ring(color, 43, 50), 20))
-    white = np.count_nonzero(low[_FAR < 30] > 180)
-    return glow >= 15 and vivid >= 40 and white >= 260, glow < 10 and vivid < 60
+    disc = low[_FAR < 30]
+    drawn = np.count_nonzero(disc > 180) >= 260 or np.count_nonzero(disc > np.median(disc)+60) >= 300
+    return bool(drawn and (glow >= 22 or glow >= 15 and vivid >= 40)), glow < 10 and vivid < 60
 
 
 _EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]
@@ -220,7 +223,7 @@ def training_visible(frame, hit, features=None):
         return False
     counter = _training_counter(frame, features)
     return bool(counter != 'done' and (_timed_objective(frame, hit) or counter == 'active')
-                and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
+                and (hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71) or fight_icon.e_key(frame)))
 
 
 # 目标行在泛红或过亮的背景上会低于正常门槛，字仍在原位（#168）。只在下列条件全部成立时，
@@ -267,6 +270,10 @@ class Player:
                     or (right-x)*(bottom-y) > 256000):
                 raise ValueError('战斗预警需指定已核实的局部区域')
             self.prompts[name] = tuple(box)
+        self.reset_recognition()
+
+    def reset_recognition(self):
+        """重连后先重新确认战斗，目标行和中央提示都不能沿用。"""
         self.reject = ''  # 最近一帧未确认战斗的原因，供回放和排查
         self.clock = False
         # 最近一次完整确认：(时间, 布局, 是否已有两次)。只供目标行短暂读不清时衔接。
@@ -283,6 +290,8 @@ class Player:
 
     def extra(self, name, frame, task, find):
         """玩法的补充识别：倒计时 clock、目标行 objective、E 键 e_key、闪避提示 dodge 没认出时再问一次，认得出就返回位置或 True。"""
+        if name == 'e_key':
+            return fight_icon.e_key(frame)
 
     def _switches(self, task):
         """化解、闪避两项是否开启。"""
@@ -583,16 +592,18 @@ class Decision:
             self.opening = True
         self.consumed.pop(action, None)
 
-    def interrupt(self, now=None, sighted=()):
-        """sighted：页面未确认、但画面中仍看得到的提示。"""
+    def interrupt(self, now=None, sighted=(), offline=0.):
+        """sighted：页面未确认、但画面中仍看得到的提示。offline：刚断线了多久，时钟里没有这段时间。"""
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
         # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废；
         # 中断前已在战斗画面中确认消失的，仍按原来的时限作废。只漏检几帧、尚未确认的从头计，
         # 看不到画面的时间不能补足 PROMPT_CLEAR。
-        self.prompts = {k: [seen, True, 0, ended, back]
+        # 提示的时限按实际时间算：断线久了，恢复后看到的是新提示，不能被断线前那次压住。
+        self.prompts = {k: [seen-offline, True, 0, ended, back]
                         for k, (seen, answered, _, ended, back) in self.prompts.items() if answered}
+        self.sighted = {k: seen-offline for k, seen in self.sighted.items()}
         # 已响应的提示一直看得到就仍是同一段：续记时间，但不在这类画面上响应，也不为没响应过的提示留证据。
         for flag in sighted:
             if self._current(flag, now):
@@ -989,9 +1000,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     只有轮到普攻时才调用 choose_attack(frame, state, now)，返回 Attack 或 None（停手）。
     watch(state, now) 每张画面认完后调用，state['frame'] 为本帧，只供读取，不影响出招。
     on_mode(simple, timed) 只在简化模式判断有变化时通知。"""
-    from time import monotonic
+    from time import monotonic as clock
+    from sp_engine.daily_flow.reconnect import offline, recoveries, task_clock
     from sp_engine.daily_flow.key_runtime import check_key_runtime
-    from sp_engine.daily_flow.frame_gate import FrameGate
+    from sp_engine.daily_flow.frame_gate import FrameGate, read_frame
+
+    monotonic = task_clock(clock)
     gate, decision, evidence = FrameGate(), Decision(), SkillEvidence()
     features = task.executor.feature_set
     rules = player or Player  # 普通战斗的 Player 等第一张画面到了、识别图备好再建
@@ -1062,8 +1076,19 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         last_frame = None  # 主动等待不是取帧变慢：恢复后首帧间隔记 0，从头测量
 
     attack_hold = AttackHold()
-    previous_frame = None
+    previous_frame = recognition_start = None
+
+    def capture():
+        nonlocal previous_frame, recognition_start
+        raw = task.next_frame()
+        recognition_start = monotonic()
+        if raw is not None and raw is previous_frame:
+            raise RuntimeError('重复的画面对象，停止输入')
+        previous_frame = raw
+        return raw
+
     last_report = None
+    recovered, lost_before = recoveries(), offline()
     # OK 每比对一次模板就通知界面画框，一帧几十次，会和识别抢时间；打完恢复
     features._draw_boxes_enabled = lambda: False
     world_frames = 0
@@ -1076,12 +1101,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         while True:
             guard()
             attack_hold.check()
-            raw = task.next_frame()
-            recognition_start = monotonic()
-            if raw is not None and raw is previous_frame:
-                raise RuntimeError('重复的画面对象，停止输入')
-            previous_frame = raw
-            frame = gate.accept(raw, task.executor, client_size=native.size)
+            frame = read_frame(gate, task, native, guard, capture=capture, release=attack_hold.stop)
+            if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
+                if player is not None:
+                    player.reset_recognition()
+                decision.interrupt(offline=offline()-lost_before)
+                recovered, lost_before = recoveries(), offline()
+                evidence.finish()           # 断线前放出的技能没法再核对，记为不明，次数照旧累计
+                full = last_frame = None
+                cleared = 0
             guard()
             if (frame.shape[:2] != (1080, 1920) or not supported_size(native.size)
                     or task.executor.method.hwnd_window is not native.hwnd_window
@@ -1101,8 +1129,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if spot:
                 attack_hold.stop()
                 decision.interrupt()
-                note = qte.play(task, native, lambda: gate.accept(task.next_frame(), task.executor,
-                                                                  client_size=native.size), guard, spot)
+                note = qte.play(task, native, lambda: read_frame(gate, task, native, guard), guard, spot)
                 if note:
                     task.info_set('状态', note)
                 if note == qte.GIVE_UP:  # 交给玩家，由外层等圆盘消失

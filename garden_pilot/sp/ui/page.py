@@ -14,7 +14,7 @@ class SpPage(SegmentedGamePage):
         super().__init__("spPage", "spTabs", parent)
         self.daily = SpDailyRunPage()
         self.weekly = SpWeeklyPage()
-        self.add_tab("每日任务", self.daily)
+        self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
         self.primary_board = self.daily
         self.finish_tabs()

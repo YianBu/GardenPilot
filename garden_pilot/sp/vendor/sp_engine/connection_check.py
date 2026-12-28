@@ -395,7 +395,7 @@ def windows_api():
     import win32con
     import win32gui
     import win32process
-    from gpcore.util import win32_window
+    from gpcore.util import window as win32_window
     from sp_engine.estate_live import integrity
 
     def scale(hwnd):

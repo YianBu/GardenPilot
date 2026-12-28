@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QRectF, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from .ui_art import illustration, set_symbol
 from .ui_common import repolish
-from .ui_theme import current_theme, game_signal
+from .ui_theme import current_theme, game_signal, motion_enabled
 
 # 卡片右下角「运行位置」下拉框的取值（与 config/child_session.json 的 games 开关对应）。
 SESSION_MODE_DESKTOP = "desktop"
@@ -45,6 +46,7 @@ class GameLibraryCard(QFrame):
 
     clicked = Signal(str)
     session_mode_changed = Signal(str, str)
+    section_requested = Signal(str, str)
 
     STATE_LABELS = {
         "done": "今日已领",
@@ -80,11 +82,17 @@ class GameLibraryCard(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(184)
         self._flower = flower
+        self._hover = QVariantAnimation(self)
+        self._hover.setDuration(200)
+        self._hover.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover.setStartValue(0.0)
+        self._hover.setEndValue(1.0)
+        self._hover.valueChanged.connect(lambda _: self.update())
         self.setAccessibleName(f"进入{self.title_text}")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(23, 18, 23, 18)
-        layout.setSpacing(8)
+        layout.setContentsMargins(20, 14, 20, 14)
+        layout.setSpacing(5)
 
         head = QHBoxLayout()
         head.setSpacing(9)
@@ -106,17 +114,26 @@ class GameLibraryCard(QFrame):
         head.addWidget(self.state_label)
         layout.addLayout(head)
         layout.addSpacing(3)
-        for caption, value in zip(("每日", "周常"), summary):
+        # 卡片与游戏页统一使用「日常任务 / 周常任务」页签名称，点击直接跳到对应分段。
+        self._section_rows = []
+        for caption, value in zip(("日常任务", "周常任务"), summary):
             if value:
                 line = QHBoxLayout()
-                line.setSpacing(16)
-                tag = QLabel(caption)
-                tag.setObjectName("libraryCaption")
-                line.addWidget(tag, 0, Qt.AlignTop)
+                line.setSpacing(10)
+                tag = QPushButton(caption)
+                tag.setObjectName("librarySection")
+                tag.setEnabled(value != "暂未接入")
+                tag.setAccessibleName(f"{self.title_text}{caption}")
+                tag.setToolTip(f"打开{self.title_text}的{caption}页。" if tag.isEnabled() else value)
+                tag.clicked.connect(
+                    lambda _, tab=caption: self.section_requested.emit(self.game_key, tab)
+                )
+                line.addWidget(tag, 0, Qt.AlignVCenter)
                 body = QLabel(value)
                 body.setWordWrap(True)
                 body.setObjectName("librarySub")
                 line.addWidget(body, 1)
+                self._section_rows.append((tag, body))
                 layout.addLayout(line)
         if not any(summary):
             body = QLabel(subtitle)
@@ -130,6 +147,9 @@ class GameLibraryCard(QFrame):
         enter.setObjectName("libraryEnter")
         foot.addWidget(enter)
         foot.addStretch(1)
+        self.location_label = QLabel("运行位置")
+        self.location_label.setObjectName("libraryCaption")
+        foot.addWidget(self.location_label)
         self.child_session_supported = bool(child_session_supported)
         self.session_combo = QComboBox()
         self.session_combo.setObjectName("librarySession")
@@ -202,16 +222,35 @@ class GameLibraryCard(QFrame):
     def child_session_enabled(self) -> bool:
         return self.session_mode() == SESSION_MODE_CHILD
 
+    def _highlight(self, target: float) -> None:
+        self._hover.stop()
+        self._hover.setStartValue(self._hover.currentValue())
+        self._hover.setEndValue(target)
+        if motion_enabled():
+            self._hover.start()
+        else:
+            self._hover.setCurrentTime(self._hover.duration())
+            self.update()
+
+    def enterEvent(self, event):
+        self._highlight(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._highlight(0.0)
+        super().leaveEvent(event)
+
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         with QPainter(self) as painter:
             painter.setClipRect(self.rect().adjusted(2, 2, -2, -2))
             # Leave the footer controls clear, including at larger font sizes.
-            right = self.session_combo.geometry().left() - 8
-            width = min(94, right - 96)
+            right = self.location_label.geometry().left() - 10
+            progress = self._hover.currentValue()
+            width = min(70 + 5 * progress, right - 96)
             if width > 0:
                 height = width * 118 / 128
-                painter.setOpacity(.38 if current_theme().dark else .32)
+                painter.setOpacity((.42 if current_theme().dark else .36) + .40 * progress)
                 illustration(self._flower).render(
                     painter, QRectF(right - width, self.height() - height, width, height)
                 )
@@ -220,6 +259,8 @@ class GameLibraryCard(QFrame):
         """Update today's daily-task state pill (matches HarvestStamp states)."""
         if state not in self.STATE_LABELS:
             state = "pending"
+        if self.state_label.text() and (self._state, self._detail) == (state, str(detail or "")):
+            return
         self._state = state
         self._detail = str(detail or "")
         set_symbol(self.state_mark, state)
@@ -245,6 +286,12 @@ class GameLibraryCard(QFrame):
             hit is not None and self.session_combo.isAncestorOf(hit)
         ):
             return
+        point = event.position().toPoint()
+        for tag, body in self._section_rows:
+            if tag.geometry().united(body.geometry()).contains(point):
+                tag.click()
+                event.accept()
+                return
         self.clicked.emit(self.game_key)
         event.accept()
 
@@ -265,6 +312,7 @@ class GameLibraryPage(QWidget):
 
     game_selected = Signal(str)
     session_mode_changed = Signal(str, str)
+    section_requested = Signal(str, str)
 
     COLUMNS = 2
 
@@ -303,6 +351,7 @@ class GameLibraryPage(QWidget):
                 child_session_supported=child_session_supported,
             )
             card.clicked.connect(self.game_selected)
+            card.section_requested.connect(self.section_requested)
             card.session_mode_changed.connect(self.session_mode_changed)
             grid.addWidget(card, index // self.COLUMNS, index % self.COLUMNS)
             self.cards[card.game_key] = card

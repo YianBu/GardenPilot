@@ -139,6 +139,34 @@ def check_ap_engine() -> None:
         task_class = engine_config.load_task_class(key)
         assert task_class is not None
 
+    from ap_engine.data.char_templates import BUILTIN_CHAR_PORTRAITS_DIR, load_builtin_char_templates
+    from ap_engine.image.team_portraits import PORTRAIT_SIZE, portrait_score
+    import json
+
+    portraits = load_builtin_char_templates()
+    index = json.loads((BUILTIN_CHAR_PORTRAITS_DIR / "index.json").read_text(encoding="utf-8"))
+    assert len(portraits) == len(index) and sum(p.char_name == "Starborn" for p in portraits) >= 2
+    assert all(p.image.shape == (PORTRAIT_SIZE, PORTRAIT_SIZE, 4) for p in portraits)
+    assert all(portrait_score(p.image[:, :, :3], p.image) > .99 for p in portraits)
+
+    from ap_engine.core.base_game_task import BaseGameTask
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    probe = object.__new__(BaseGameTask)
+    confirm = object()
+    probe.find_confirm_button = Mock(return_value=confirm)
+    probe.box_of_screen = Mock()
+    probe.click = Mock()
+    for checked, unchecked, expected in ((.60, .90, "checkbox"), (.85, .61, "confirm"), (.85, .84, "ambiguous")):
+        probe._find_confirm_remember_icon = Mock(side_effect=[
+            SimpleNamespace(confidence=checked), SimpleNamespace(confidence=unchecked)
+        ])
+        assert probe.confirm_dialog_action(None) == expected
+    probe._find_confirm_remember_icon = Mock(return_value=SimpleNamespace(confidence=.85))
+    assert not probe.handle_confirm(None)
+    probe.click.assert_not_called()
+
     settings = ApSettings(
         daily_tasks=["ap_commission_daily"],
         extra_tasks=["ap_home_daily", "ap_claim_daily"],
@@ -197,7 +225,7 @@ def check_ap_page() -> None:
     page = ApPage()
     try:
         assert [button.text() for button in page.tab_buttons] == [
-            "每日任务",
+            "日常任务",
             "周常任务",
             "家园",
         ]
@@ -386,7 +414,7 @@ def check_ap_module_specs() -> None:
     assert page is not None and page.primary_board is page.daily
     page.primary_board.run_requested.emit(page.primary_board)
     assert host.calls == ["start"]
-    assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务", "家园"]
+    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务", "家园"]
     assert module.board_for_keys(page, ["ap_home_daily"]) in page.panels
     assert module.board_for_keys(page, ["ap_daily"]) is page.panels[0]
     # 每日展开后的附加任务一起执行时仍定位到每日页。

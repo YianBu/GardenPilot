@@ -9,6 +9,7 @@ import time
 from typing import Callable
 
 import psutil
+import win32api
 import win32con
 import win32gui
 import win32process
@@ -29,6 +30,7 @@ CLICK_COOLDOWN = 8.0
 NOTICE_INTERVAL = 15.0
 # 点击「进入游戏」后等待游戏窗口出现的上限（秒）。
 GAME_WINDOW_TIMEOUT = 120.0
+LAUNCHER_WAKE_DELAY = 45.0
 
 
 def find_launcher_window() -> GameWindow | None:
@@ -67,13 +69,28 @@ def find_launcher_window() -> GameWindow | None:
     return max(candidates, key=lambda item: item[0])[1]
 
 
-def _restore(window: GameWindow) -> None:
+def _restore(window: GameWindow) -> bool:
     try:
         if win32gui.IsIconic(window.hwnd) or not win32gui.IsWindowVisible(window.hwnd):
             win32gui.ShowWindow(window.hwnd, win32con.SW_RESTORE)
             time.sleep(0.6)
+        if not win32gui.IsWindowVisible(window.hwnd) or win32gui.IsIconic(window.hwnd):
+            return False
+        width, height = window.client_rect()
+        if width < 320 or height < 200:
+            return False
+        # RDP 桌面分辨率可能与上次运行时不同。只移动完全落在屏幕外的主窗。
+        if not win32api.MonitorFromWindow(window.hwnd, win32con.MONITOR_DEFAULTTONULL):
+            monitor = win32api.MonitorFromWindow(window.hwnd, win32con.MONITOR_DEFAULTTOPRIMARY)
+            left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
+            win32gui.SetWindowPos(
+                window.hwnd, 0, left + max(0, (right - left - width) // 2),
+                top + max(0, (bottom - top - height) // 2), 0, 0,
+                win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+            )
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _frame(window: GameWindow):
@@ -130,7 +147,8 @@ def _click_point(
         return
     x = int(point[0] / width * client_width)
     y = int(point[1] / height * client_height)
-    _restore(window)
+    if not _restore(window):
+        return
     try:
         GameInput(window.hwnd, window.client_rect, use_foreground=True).click_px(
             x, y, down_time=0.15, after_sleep=0.8
@@ -159,6 +177,8 @@ def launch_ww_via_launcher(
     on_log: Callable[[str], None],
     stop_event: threading.Event,
     timeout: float = 300.0,
+    *,
+    on_frame=None,
 ) -> bool:
     """Start Wuthering Waves through the official launcher and wait for its window.
 
@@ -181,7 +201,12 @@ def launch_ww_via_launcher(
     clicked_at = 0.0
     last_notice = 0.0
     last_update_notice = 0.0
-    deadline = time.monotonic() + max(30.0, timeout)
+    started = time.monotonic()
+    deadline = started + max(30.0, timeout)
+    wake_allowed = True
+    missing_since = started
+    reason = "启动器窗口未出现"
+    next_preview = started + NOTICE_INTERVAL
     while time.monotonic() < deadline:
         if stop_event.is_set():
             on_log("每日任务：已停止通过启动器启动鸣潮")
@@ -194,44 +219,63 @@ def launch_ww_via_launcher(
             time.sleep(0.4)
             continue
         window = find_launcher_window()
+        frame = None
+        state = None
         if window is None or not window.valid:
-            if now - last_notice >= NOTICE_INTERVAL:
-                on_log("每日任务：正在等待鸣潮启动器窗口…")
-                last_notice = now
-            time.sleep(1.0)
-            continue
-        _restore(window)
-        frame = _frame(window)
-        if frame is None:
-            if now - last_notice >= NOTICE_INTERVAL:
-                on_log("每日任务：暂未获取到启动器画面，稍后重试…")
-                last_notice = now
-            time.sleep(1.2)
-            continue
-        if recognizer is None:
+            reason = "启动器窗口未出现"
+        elif not _restore(window):
+            reason = "启动器主窗口不可见"
+        else:
+            frame = _frame(window)
+            reason = "未获取到有效启动器画面"
+        if frame is not None:
+            if recognizer is None:
+                try:
+                    recognizer = TextRecognizer()
+                except Exception as error:
+                    on_log(f"每日任务：启动器 OCR 初始化失败：{error}")
+                    return False
             try:
-                recognizer = TextRecognizer()
+                detections = recognizer.detections(frame)
             except Exception as error:
-                on_log(f"每日任务：启动器 OCR 初始化失败：{error}")
-                return False
-        try:
-            detections = recognizer.detections(frame)
-        except Exception:
-            detections = []
-        state = pick_button(detections, (frame.shape[1], frame.shape[0]))
+                reason = f"启动器文字识别异常（{type(error).__name__}）"
+                missing_since = now
+            else:
+                state = pick_button(detections, (frame.shape[1], frame.shape[0]))
+                if detections:
+                    missing_since = now
+                    reason = "启动器有画面，尚未识别到「进入游戏」按钮"
+                else:
+                    reason = "启动器画面未识别到文字"
         if state is None:
+            if on_frame and frame is not None and now >= next_preview:
+                on_frame(frame)
+                next_preview = now + 60
+            if wake_allowed and now - missing_since >= LAUNCHER_WAKE_DELAY:
+                wake_allowed = False
+                if stop_event.is_set():
+                    return False
+                if find_game_window("wuthering") is not None:
+                    return True
+                on_log(f"每日任务：{reason}，尝试重新唤起库洛启动器（仅一次）")
+                start_launcher_process(path, on_log)
             if now - last_notice >= NOTICE_INTERVAL:
-                on_log("每日任务：正在等待启动器的「进入游戏」按钮出现…")
+                on_log(f"每日任务：{reason}，继续等待…")
                 last_notice = now
-            time.sleep(1.2)
+            stop_event.wait(1.2)
             continue
+        wake_allowed = False
         kind, point, label = state
         if kind == "update":
+            reason = "启动器正在更新或需要更新"
             if now - last_update_notice >= NOTICE_INTERVAL * 2:
                 on_log(f"每日任务：启动器显示需要更新（{label}），请先在启动器中完成更新")
                 last_update_notice = now
             time.sleep(1.5)
             continue
+        if stop_event.is_set():
+            return False
+        reason = "点击进入游戏后未检测到鸣潮窗口"
         on_log(f"每日任务：点击启动器「{label}」")
         _click_point(window, frame, point, on_log)
         clicked_at = time.monotonic()
@@ -245,5 +289,5 @@ def launch_ww_via_launcher(
                 on_log("每日任务：鸣潮窗口已出现，等待游戏窗口就绪…")
                 return True
             time.sleep(0.5)
-    on_log("每日任务：通过库洛启动器启动鸣潮超时，请确认启动器已登录且没有更新中")
+    on_log(f"每日任务：通过库洛启动器启动鸣潮超时，{reason}")
     return False

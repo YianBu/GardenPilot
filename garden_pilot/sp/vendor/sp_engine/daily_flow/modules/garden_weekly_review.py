@@ -9,7 +9,8 @@
 """
 from __future__ import annotations
 
-from time import monotonic
+from sp_engine.daily_flow.reconnect import NetworkTimeout, monotonic
+from sp_engine.daily_flow.frame_gate import read_frame
 
 from sp_engine.daily_flow import consumption_plan as consumption, reward_budget
 from sp_engine.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -24,10 +25,12 @@ WEEKLY_MAX = 3
 _ENERGY_WAIT_SECONDS = 3.0
 
 
-def _read_world_energy(task, native, gate):
+def _read_world_energy(task, native, gate, guard):
     """读大世界右上角当前精力；读不到返回 None（不拦）。"""
     try:
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        frame = read_frame(gate, task, native, guard)
+    except NetworkTimeout:
+        raise
     except Exception:  # noqa: BLE001 - 取帧失败按未知处理
         return None
     if frame is None or getattr(frame, 'shape', None) is None or tuple(frame.shape[:2]) != (1080, 1920):
@@ -104,7 +107,9 @@ class GardenWeeklyReviewModule:
         while True:
             try:
                 lease.assert_valid()
-                value = _read_world_energy(task, native, gate)
+                value = _read_world_energy(task, native, gate, lease.assert_valid)
+            except NetworkTimeout:
+                raise
             except Exception:  # noqa: BLE001
                 value = None
             if value is not None or monotonic() >= deadline:
@@ -128,6 +133,8 @@ class GardenWeeklyReviewModule:
             try:
                 picked = training_goal.prefer_weekly(task, native, lease, gateway.journal,
                                                      training_nav.prepare)
+            except NetworkTimeout:
+                raise
             except Exception as error:  # noqa: BLE001 - 读不到列表时退回下拉副本
                 task.info_set(training_goal.RESULT, f'读取培养目标列表失败（{error}），改打所选重案回顾副本')
                 picked = None

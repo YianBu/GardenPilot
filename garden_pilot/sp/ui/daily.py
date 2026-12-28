@@ -90,7 +90,7 @@ class SpDailyOptions(QWidget):
 
         # 1) 培养目标
         self.training_by_goal = QCheckBox(
-            "培养目标（先读游戏内培养目标列表：有重案回顾行就优先打它，否则选第一个可直达的副本）"
+            "按游戏内培养目标选择副本（优先重案回顾）"
         )
         self.training_by_goal.setChecked(bool(self.settings.training_by_goal))
         training_layout.addWidget(self.training_by_goal)
@@ -101,12 +101,12 @@ class SpDailyOptions(QWidget):
         weekly_layout.setContentsMargins(0, 0, 0, 0)
         weekly_layout.setSpacing(8)
         self.weekly_review_check = QCheckBox(
-            f"重案回顾（每周最多 {WEEKLY_REVIEW_MAX_COUNT} 次 · 每次 {WEEKLY_REVIEW_COST} 精力）"
+            f"重案回顾（每周最多 {WEEKLY_REVIEW_MAX_COUNT} 次）"
         )
         self.weekly_review_check.setChecked(bool(self.settings.weekly_review_enabled))
         weekly_layout.addWidget(self.weekly_review_check)
-        weekly_layout.addWidget(QLabel("副本"))
         self.weekly_review_dungeon = QComboBox()
+        self.weekly_review_dungeon.setAccessibleName("重案回顾副本")
         for name in WEEKLY_REVIEW_DUNGEONS:
             self.weekly_review_dungeon.addItem(name, name)
         weekly_index = self.weekly_review_dungeon.findData(self.settings.weekly_review_dungeon)
@@ -114,6 +114,9 @@ class SpDailyOptions(QWidget):
             self.weekly_review_dungeon.setCurrentIndex(weekly_index)
         self.weekly_review_dungeon.setEnabled(self.weekly_review_check.isChecked())
         weekly_layout.addWidget(self.weekly_review_dungeon)
+        cost = QLabel(f"每次 {WEEKLY_REVIEW_COST} 精力")
+        cost.setObjectName("hint")
+        weekly_layout.addWidget(cost)
         weekly_layout.addStretch(1)
         training_layout.addWidget(self.weekly_row)
 
@@ -142,24 +145,34 @@ class SpDailyOptions(QWidget):
         goal_only_layout = QHBoxLayout(self.goal_only_row)
         goal_only_layout.setContentsMargins(0, 0, 0, 0)
         goal_only_layout.setSpacing(8)
-        self.training_goal_only = QCheckBox("仅显示当前危情等级所需材料（同步游戏内同名开关，默认打开）")
+        self.training_goal_only = QCheckBox("仅显示当前危情等级所需材料（同步游戏内开关）")
         self.training_goal_only.setChecked(bool(self.settings.training_goal_only))
         self.training_goal_only.setEnabled(self.training_by_goal.isChecked())
         goal_only_layout.addWidget(self.training_goal_only)
         goal_only_layout.addStretch(1)
         training_layout.addWidget(self.goal_only_row)
 
-        training_hint = QLabel(
-            "培养目标：先读游戏内「培养目标」列表——有重案回顾行就优先打该行的重案回顾本"
-            "（没勾重案回顾也会打），没有才用重案回顾下拉所选副本；其余行选第一个可直达的普通本，"
-            "没有可打的就按下方所选分类与副本运行（都没选则本步结束）。"
-            "重案回顾每周最多 3 次、两个周本共用次数：一次只打一种本把本周次数打完（详情页读到 0/3 即本周完成），"
-            "之后每日跳过。副本下拉对应你勾选的分类，四个分类互斥。"
-            "选好副本后按实时精力自动消耗领奖：余额 ≥60 双倍、≥30 单倍，不足 30 停止；不使用稳定剂。"
+        goal_hint = QLabel(
+            "培养目标里有重案回顾时，即使未勾选也会优先执行。没有时按上面的重案回顾设置执行。"
+            "历练优先选首个可直达的普通副本，否则按所选分类执行，未选则跳过。"
         )
-        training_hint.setObjectName("hint")
-        training_hint.setWordWrap(True)
-        training_layout.addWidget(training_hint)
+        review_hint = QLabel(
+            f"两个重案回顾副本每周共用 {WEEKLY_REVIEW_MAX_COUNT} 次。一次只刷一个副本，次数用完后本周跳过。"
+        )
+        training_hint = QLabel("历练分类四选一。精力满 60 领双倍，满 30 领单倍，不足 30 停止，不使用稳定剂。")
+        for hint in (goal_hint, review_hint, training_hint):
+            hint.setObjectName("hint")
+            hint.setWordWrap(True)
+            training_layout.addWidget(hint)
+
+        def sync_hints():
+            by_goal = self.training_by_goal.isChecked()
+            goal_hint.setVisible(by_goal)
+            review_hint.setVisible(by_goal or self.weekly_review_check.isChecked())
+
+        self.training_by_goal.toggled.connect(sync_hints)
+        self.weekly_review_check.toggled.connect(sync_hints)
+        sync_hints()
         layout.addWidget(training_group)
 
         extras_group = QGroupBox("每日任务后运行的附加任务")
@@ -430,10 +443,6 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(lambda: self.stop_requested.emit(self))
         action_layout.addWidget(self.stop_button)
-        action_layout.addStretch(1)
-        shortcut_hint = QLabel("每日任务 · 白银之城")
-        shortcut_hint.setObjectName("daMuted")
-        action_layout.addWidget(shortcut_hint)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -462,7 +471,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_title = QLabel("执行流程")
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
-        flow_hint = QLabel(
+        flow_hint = QLabel("先执行主任务，再按勾选顺序运行附加任务并领取奖励。默认不保存执行报告。")
+        flow_hint.setToolTip(
             "每日主任务先跑重案回顾（每周最多 3 次，本周打完后每日跳过；勾了培养目标时优先打培养目标列表里的重案回顾本），"
             "再跑培养目标 / 所选分类副本；之后按勾选顺序执行附加任务：城市地产、邮件、城中漫游/足迹、侦探行令，"
             "随后领取免费声望与成就奖励，并在对应周常日加入咖啡工坊；旅馆设为「周常 / 周常+日常」时，"
@@ -495,7 +505,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         config_title.setObjectName("daCardTitle")
         config_head.addWidget(config_title)
         config_head.addStretch(1)
-        self.edit_button = QPushButton("编辑")
+        self.edit_button = QPushButton("编辑配置")
         self.edit_button.setObjectName("daLink")
         self.edit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.edit_button.setFlat(True)
@@ -556,9 +566,6 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
         log_layout.addLayout(status_row)
-        log_title = QLabel("流程日志")
-        log_title.setObjectName("daCardTitle")
-        log_layout.addWidget(log_title)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
@@ -587,18 +594,6 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
     # ------------------------------------------------------------ 配置面板
     def _on_config_changed(self) -> None:
         self._refresh_config_summary()
-
-    def _toggle_editor(self) -> None:
-        self._editing = not self._editing
-        self.summary.setVisible(not self._editing)
-        self.editor.setVisible(self._editing)
-        self.edit_button.setText("收起" if self._editing else "编辑")
-        if self._editing:
-            QTimer.singleShot(
-                0, lambda: self._left_scroll.ensureWidgetVisible(self.editor, 0, 16)
-            )
-        else:
-            self._refresh_config_summary()
 
     def _enabled_tasks(self) -> list[str]:
         return list(self.options.selected_tasks())

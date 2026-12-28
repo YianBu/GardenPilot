@@ -1,13 +1,15 @@
 """Floating run HUD pinned to the top-right corner of the screen.
 
-A calm single-column card (hairline rows, status glyphs, text actions) that
-mirrors the current GardenPilot run and offers start/stop without leaving the
-game.
+The card mirrors the current game's timeline and offers start/stop
+without leaving the game.
 
 The HUD must never disturb the automation:
 
 * it never activates (``Qt.WindowDoesNotAcceptFocus`` plus
   ``WS_EX_NOACTIVATE``), so keyboard focus stays with the game;
+* it is an unowned top-level window (never parented to the main window) and
+  re-asserts ``HWND_TOPMOST`` whenever it is revealed, so minimising or
+  hiding GardenPilot to the tray never takes the card down with it;
 * it lives in its own top-level window while game capture grabs the game's
   window handle (WGC / PrintWindow), so the HUD never enters the frames.
   Do not add ``WDA_EXCLUDEFROMCAPTURE``: it hides the window from remote
@@ -25,8 +27,8 @@ import sys
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
@@ -34,11 +36,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from .themes import STAMP_COLORS
+from .ui_flow import StepRow
+from .ui_landscapes import landscape
 from .ui_theme import current_theme
 from .modules.registry import REGISTRY
 from .tasks import get_spec, schedule_plan_name
@@ -52,6 +57,7 @@ class HudRow:
     detail: str = ""
     state: str = "pending"  # done | running | pending | failed | stopped
     action: str = ""  # "stop" | "run" | ""
+    timeline: bool = False
 
 
 _GENERIC_DETAILS = frozenset(
@@ -163,7 +169,8 @@ def _hud_colors():
     seals = STAMP_COLORS[theme.key]
     return dict(card=theme.card, border=theme.edge, text=theme.text,
                 secondary=theme.muted, muted=theme.muted, divider=theme.line,
-                run=theme.accent, pending_ring=theme.edge, glyph_mark=theme.card,
+                run=theme.accent, pending_ring=theme.edge,
+                active_bg=seals["running"][0], failed_bg=seals["failed"][0], stopped_bg=seals["stopped"][0],
                 session_on=theme.accent,
                 done=theme.accent, running=seals["running"][2], failed=seals["failed"][2],
                 stop=seals["failed"][2], stopped=seals["stopped"][2],
@@ -181,19 +188,33 @@ QFrame#hudCard {{
 }}
 QLabel#hudCaption {{ color: {secondary}; font-size: 11px; }}
 QLabel#hudElapsed {{
-    color: {muted}; font-size: 11px;
+    color: {muted}; font-size: 12px; padding-right: 4px;
     font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
 }}
 QLabel#hudTitle {{ color: {heading}; font-size: 15px; font-weight: 600; }}
+QPushButton#hudStop {{
+    background: {card}; color: {stop}; border: 1px solid {stop};
+    border-radius: 7px; font-size: 12px; font-weight: 600;
+}}
+QPushButton#hudStop:hover, QPushButton#hudStop:pressed {{
+    background: {stop}; color: {card};
+}}
 QPushButton#hudClose {{
     background: transparent; border: 0; color: {muted}; font-size: 15px; padding: 0;
 }}
 QPushButton#hudClose:hover {{ color: {text}; }}
 QFrame#hudRow {{
-    background: transparent; border: 0; border-top: 1px solid {divider};
+    background: transparent; border: 0; border-radius: 6px;
 }}
-QLabel#hudRowTitle {{ color: {text}; font-size: 13px; font-weight: 600; }}
+QFrame#hudRow[state="running"] {{ background: {active_bg}; }}
+QFrame#hudRow[state="failed"] {{ background: {failed_bg}; }}
+QFrame#hudRow[state="stopped"] {{ background: {stopped_bg}; }}
+QLabel#hudRowTitle {{ color: {text}; font-size: 13px; }}
+QLabel#hudRowTitle[state="running"] {{ color: {running}; font-weight: 600; }}
+QLabel#hudRowTitle[state="failed"] {{ color: {failed}; font-weight: 600; }}
 QLabel#hudDetail {{ color: {secondary}; font-size: 11px; }}
+QLabel#hudDetail[state="running"] {{ color: {running}; }}
+QLabel#hudDetail[state="failed"] {{ color: {failed}; }}
 QPushButton#hudAction {{
     background: transparent; border: 0; padding: 1px 0 1px 4px;
     font-size: 12px; font-weight: 600;
@@ -229,8 +250,43 @@ def _format_elapsed(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+class _HudHeader(QWidget):
+    """Blend the landscape into the leading edge, yielding space to the title."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(48)
+        self.title = QLabel(self)
+        self.title.setObjectName("hudTitle")
+        self.title.setWordWrap(True)
+        self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def paintEvent(self, event):
+        theme = current_theme()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(self.rect()).adjusted(0, 0, 0, theme.radius),
+                                theme.radius - 1, theme.radius - 1)
+            painter.setClipPath(clip)
+            painter.fillRect(self.rect(), QColor(theme.banner))
+            right = self.title.x()
+            # Keep the preview's aspect ratio and crop the edges, never the text.
+            width = self.height() * 320 / 135
+            art = QRectF((right - width) / 2, 0, width, self.height())
+            landscape(theme, "preview").render(painter, art)
+            fade = QLinearGradient(right * .52, 0, right, 0)
+            color = QColor(theme.banner)
+            fade.setColorAt(1, color)
+            color.setAlpha(0)
+            fade.setColorAt(0, color)
+            # 用渐变自身不透明的底色盖住右侧，而不是在标题处硬裁剪：
+            # 分数缩放（125%/150%/175%）下硬裁剪边缘会漏出一条竖向分界线。
+            painter.fillRect(art, fade)
+
+
 class _Dot(QWidget):
-    """Small status dot next to the caption."""
+    """Small status dot next to the elapsed time or final caption."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -250,77 +306,6 @@ class _Dot(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._color)
         painter.drawEllipse(QRectF(0, 0, self.width(), self.height()))
-
-
-class _Glyph(QWidget):
-    """Row status glyph: filled check, amber ring, hollow ring, cross, stop."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(22, 22)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._state = "pending"
-        self._palette = _hud_colors()
-
-    def set_state(self, state: str, palette: dict) -> None:
-        state = state if state in ("done", "running", "pending", "failed", "stopped") else "pending"
-        if state == self._state and palette is self._palette:
-            return
-        self._state = state
-        self._palette = palette
-        self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pal = self._palette
-        w = float(self.width())
-        ring = QRectF(1.5, 1.5, w - 3.0, w - 3.0)
-        state = self._state
-        if state in ("done", "failed", "stopped"):
-            fills = {"done": pal["done"], "failed": pal["failed"], "stopped": pal["stopped"]}
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(fills[state]))
-            painter.drawEllipse(QRectF(1, 1, w - 2, w - 2))
-            pen = QPen(QColor(pal["glyph_mark"]))
-            pen.setWidthF(1.7)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            if state == "done":
-                painter.drawPolyline(
-                    QPolygonF(
-                        [
-                            QPointF(w * 0.30, w * 0.52),
-                            QPointF(w * 0.44, w * 0.66),
-                            QPointF(w * 0.70, w * 0.36),
-                        ]
-                    )
-                )
-            elif state == "failed":
-                painter.drawLine(QPointF(w * 0.35, w * 0.35), QPointF(w * 0.65, w * 0.65))
-                painter.drawLine(QPointF(w * 0.65, w * 0.35), QPointF(w * 0.35, w * 0.65))
-            else:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(pal["glyph_mark"]))
-                painter.drawRoundedRect(QRectF(w * 0.36, w * 0.36, w * 0.28, w * 0.28), 1.2, 1.2)
-            return
-        if state == "running":
-            pen = QPen(QColor(pal["running"]))
-            pen.setWidthF(2.0)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(ring)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(pal["running"]))
-            painter.drawEllipse(QPointF(w / 2.0, w / 2.0), w * 0.16, w * 0.16)
-            return
-        pen = QPen(QColor(pal["pending_ring"]))
-        pen.setWidthF(1.5)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(ring)
 
 
 class _HudSwitch(QAbstractButton):
@@ -363,29 +348,18 @@ class _HudSwitch(QAbstractButton):
         painter.drawEllipse(QRectF(knob_x, 2.0, h - 4.0, h - 4.0))
 
 
-class _HudRow(QFrame):
+class _HudRow(StepRow):
     action_clicked = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("hudRow")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 11, 0, 11)
-        layout.setSpacing(10)
-        self.glyph = _Glyph()
-        layout.addWidget(self.glyph, 0, Qt.AlignmentFlag.AlignTop)
-        text_box = QVBoxLayout()
-        text_box.setContentsMargins(0, 0, 0, 0)
-        text_box.setSpacing(2)
-        self.title = QLabel("")
+        layout = self.layout()
+        layout.setContentsMargins(6, 2, 6, 2)
+        layout.setSpacing(8)
+        self.glyph.setFixedSize(17, 17)
         self.title.setObjectName("hudRowTitle")
-        self.title.setWordWrap(True)
-        self.detail = QLabel("")
         self.detail.setObjectName("hudDetail")
-        self.detail.setWordWrap(True)
-        text_box.addWidget(self.title)
-        text_box.addWidget(self.detail)
-        layout.addLayout(text_box, 1)
         self.action = QPushButton("")
         self.action.setObjectName("hudAction")
         self.action.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -394,25 +368,14 @@ class _HudRow(QFrame):
         self.action.clicked.connect(lambda: self.action_clicked.emit(str(self._action or "")))
         layout.addWidget(self.action, 0, Qt.AlignmentFlag.AlignTop)
         self._action = ""
-        self._title_text = ""
-        self._detail_text = ""
         self._action_text = ""
 
-    def update_row(self, row: HudRow, palette: dict, interactive: bool = True) -> None:
-        if row.title != self._title_text:
-            self._title_text = row.title
-            self.title.setText(row.title)
-        detail = row.detail or ""
-        if detail != self._detail_text:
-            self._detail_text = detail
-            self.detail.setText(detail)
-            self.detail.setVisible(bool(detail))
-        self.glyph.set_state(row.state, palette)
-        action = row.action or ""
+    def update_row(self, row: HudRow, interactive: bool = True, *, running=False) -> None:
+        self.update_step(row.title, row.state, row.detail if row.timeline or not running else "")
+        action = "" if running else row.action or ""
         self._action = action
         visible = bool(action) and interactive
-        if self.action.isVisible() != visible:
-            self.action.setVisible(visible)
+        self.action.setVisible(visible)
         if visible:
             text = "停止" if action == "stop" else "运行"
             if text != self._action_text:
@@ -444,6 +407,9 @@ class RunHud(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("runHudRoot")
+        # 独立顶层窗口：不挂到主窗口名下，主窗口最小化或缩进托盘时
+        # Windows 才不会把悬浮窗一起隐藏。
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -488,22 +454,37 @@ class RunHud(QWidget):
         self._shadow.setColor(QColor(0, 0, 0, 54))
         self.card.setGraphicsEffect(self._shadow)
 
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(16, 11, 12, 10)
-        card_layout.setSpacing(0)
-
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
+        content = QVBoxLayout(self.card)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        self.header = _HudHeader()
+        content.addWidget(self.header)
+        header = QHBoxLayout(self.header)
+        header.setContentsMargins(10, 10, 12, 10)
         header.setSpacing(6)
+        art_space = QWidget()
+        # Let wide fallback fonts and hour-long timers borrow the artwork's space.
+        art_space.setMinimumWidth(4)
+        art_space.setMaximumWidth(82)
+        art_space.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        header.addWidget(art_space, 1)
+        self.title = self.header.title
+        header.addWidget(self.title)
         self.dot = _Dot()
         header.addWidget(self.dot)
         self.caption = QLabel(_CAPTIONS["idle"])
         self.caption.setObjectName("hudCaption")
         header.addWidget(self.caption)
-        header.addStretch(1)
         self.elapsed = QLabel("")
         self.elapsed.setObjectName("hudElapsed")
         header.addWidget(self.elapsed)
+        self.stop_button = QPushButton("停止")
+        self.stop_button.setObjectName("hudStop")
+        self.stop_button.setFixedSize(54, 28)
+        self.stop_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_button.clicked.connect(lambda: self._on_row_action("stop"))
+        header.addWidget(self.stop_button)
         self.close_button = QPushButton("×")
         self.close_button.setObjectName("hudClose")
         self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -512,17 +493,13 @@ class RunHud(QWidget):
         self.close_button.setToolTip("隐藏悬浮窗，下次运行再出现")
         self.close_button.clicked.connect(self._on_close_clicked)
         header.addWidget(self.close_button)
-        card_layout.addLayout(header)
-
-        self.title = QLabel("")
-        self.title.setObjectName("hudTitle")
-        self.title.setWordWrap(True)
-        self.title.setContentsMargins(0, 4, 4, 0)
-        self.title.setVisible(False)
-        card_layout.addWidget(self.title)
+        card_layout = QVBoxLayout()
+        card_layout.setContentsMargins(16, 0, 12, 10)
+        card_layout.setSpacing(0)
+        content.addLayout(card_layout)
 
         self.rows_box = QVBoxLayout()
-        self.rows_box.setContentsMargins(0, 8, 0, 0)
+        self.rows_box.setContentsMargins(0, 4, 0, 4)
         self.rows_box.setSpacing(0)
         card_layout.addLayout(self.rows_box)
 
@@ -571,10 +548,12 @@ class RunHud(QWidget):
             self._palette_key = key
             self._palette = palette
             self.setStyleSheet(_QSS.format(**palette))
+            self.header.update()
             self.dot.set_color(palette.get(self._caption_key, palette["muted"]))
             self._shadow.setColor(QColor(0, 0, 0, 110 if dark else 54))
             for row in self._rows:
-                row.glyph.set_state(row.glyph._state, palette)
+                row.glyph.update()
+                row.update()
             self.session_switch.set_colors(
                 palette["session_on"], palette["pending_ring"], palette["card"]
             )
@@ -610,12 +589,21 @@ class RunHud(QWidget):
             self.caption.setText(_CAPTIONS[caption_key])
             self.dot.set_color(palette.get(caption_key, palette["muted"]))
 
+        title = title or ("准备任务" if running else "任务")
+        wrap_title = not (running and rows and rows[0].timeline)
+        if self.title.wordWrap() != wrap_title:
+            self.title.setWordWrap(wrap_title)
         if title != self._title_text:
             self._title_text = title
             self.title.setText(title)
+            self.header.update()
             self.title.setVisible(bool(title))
 
         interactive = not passthrough
+        self.caption.setVisible(not running)
+        self.stop_button.setVisible(running and interactive)
+        self.footer.setVisible(not running)
+        self.setToolTip(hint if running else "")
         while len(self._rows) < len(rows):
             row = _HudRow(self)
             row.action_clicked.connect(self._on_row_action)
@@ -624,7 +612,12 @@ class RunHud(QWidget):
         for index, row_widget in enumerate(self._rows):
             if index < len(rows):
                 row_widget.setVisible(True)
-                row_widget.update_row(rows[index], palette, interactive=interactive)
+                row = rows[index]
+                if row.timeline:
+                    row_widget.set_number(index + 1, len(rows))
+                else:
+                    row_widget.set_number(0, 0)
+                row_widget.update_row(row, interactive=interactive, running=running)
             else:
                 row_widget.setVisible(False)
 
@@ -633,8 +626,7 @@ class RunHud(QWidget):
             self._hint_text = hint_text
             self.hint.setText(hint_text)
 
-        if self.close_button.isVisible() != interactive:
-            self.close_button.setVisible(interactive)
+        self.close_button.setVisible(interactive)
         self.set_click_through(not interactive)
         self._render_session(interactive)
 
@@ -761,10 +753,10 @@ class RunHud(QWidget):
             else:
                 self._default_position()
             self.show()
-            self.raise_()
-            self._apply_native_flags()
         elif self._user_position is not None:
             self.move(self._clamp_position(self._user_position))
+        self.raise_()
+        self._apply_native_flags()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
@@ -822,9 +814,9 @@ class RunHud(QWidget):
         WS_EX_NOACTIVATE = 0x08000000
         SWP_NOSIZE = 0x0001
         SWP_NOMOVE = 0x0002
-        SWP_NOZORDER = 0x0004
         SWP_NOACTIVATE = 0x0010
         SWP_FRAMECHANGED = 0x0020
+        HWND_TOPMOST = ctypes.c_void_p(-1)
         try:
             user32 = ctypes.windll.user32
             get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
@@ -849,14 +841,15 @@ class RunHud(QWidget):
                 ctypes.c_int,
                 ctypes.c_uint,
             ]
+            # 每次显示都重新声明置顶，避免被其他置顶窗口或主窗口层级盖住。
             user32.SetWindowPos(
                 hwnd,
-                None,
+                HWND_TOPMOST,
                 0,
                 0,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             )
         except Exception:  # noqa: BLE001 - never let window flags break a run
             pass

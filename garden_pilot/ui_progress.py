@@ -129,6 +129,7 @@ class NextRun(QWidget):
         if upcoming is None:
             self.value.setText("—")
             self.when.setText("可手动运行计划")
+            self.when.setToolTip("")
             return
         moment, name = upcoming
         seconds = max(0, int((moment - now).total_seconds()))
@@ -137,6 +138,7 @@ class NextRun(QWidget):
         days = (moment.date() - now.date()).days
         day = {0: "今天", 1: "明天"}.get(days, moment.strftime("%m 月 %d 日"))
         when = f"{day} {moment:%H:%M}  ·  {name}"
+        self.when.setToolTip(when)
         self.when.setText(self.when.fontMetrics().elidedText(when, Qt.ElideRight, max(160, self.width() - 64)))
 
     def paintEvent(self, event):
@@ -235,6 +237,7 @@ class ProgressPanel(QFrame):
         self.duration.setText(duration)
         self.last.setText(last)
         self.note.setText(note)
+        self.note.setToolTip(note)
         color = STATE_INK["failed"] if failed else STATE_INK["info"]
         set_themed_style(self.note, f"font-size: 13px; color: {color};")
         self.retry_key = retry_key
@@ -250,11 +253,13 @@ class ProgressPanel(QFrame):
             self.stack.setCurrentWidget(self._content)
         if self.title.text() != title or self.title.property("kind") != kind:
             self.title.setText(title)
+            self.title.setToolTip(title)
             self.title.setProperty("kind", kind)
             set_themed_style(self.title, f"font-size: 16px; font-weight: bold; color: {STATE_INK[kind]};")
             set_symbol(self.mark, "harvest" if kind == "done" else kind, 17)
         if self.status.text() != detail:
             self.status.setText(detail)
+            self.status.setToolTip(detail)
 
     def show_log(self, checked):
         self.stack.setCurrentWidget(self.log if checked else self._content)

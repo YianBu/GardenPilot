@@ -55,6 +55,7 @@ class NotificationPanel(QWidget):
         serverchan = QGroupBox("Server酱通知")
         serverchan_layout = QGridLayout(serverchan)
         serverchan_layout.setContentsMargins(16, 12, 16, 14)
+        serverchan_layout.setColumnStretch(1, 1)
         serverchan_layout.setHorizontalSpacing(12)
         serverchan_layout.setVerticalSpacing(8)
         self.serverchan_check = QCheckBox("启用 Server酱通知")
@@ -63,6 +64,7 @@ class NotificationPanel(QWidget):
 
         serverchan_layout.addWidget(QLabel("API URL"), 1, 0)
         self.serverchan_url_edit = QLineEdit()
+        self.serverchan_url_edit.setAccessibleName("Server酱 API URL")
         self.serverchan_url_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.serverchan_url_edit.setText(serverchan_settings.api_url)
         self.serverchan_url_edit.setPlaceholderText(
@@ -90,6 +92,7 @@ class NotificationPanel(QWidget):
 
         serverchan_layout.addWidget(QLabel("通知时机"), 4, 0)
         self.serverchan_mode_combo = QComboBox()
+        self.serverchan_mode_combo.setAccessibleName("通知时机")
         for label, value in (
             ("仅自动计划", "auto"),
             ("每次运行结束", "always"),

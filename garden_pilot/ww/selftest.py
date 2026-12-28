@@ -286,7 +286,7 @@ def check_ww() -> None:
 
     app = _qt_app()
     page = WwPage()
-    assert [button.text() for button in page.tab_buttons] == ["每日任务", "周常任务"]
+    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务"]
     assert page.current_index() == 0
     page.show_tab(1)
     assert page.current_index() == 1 and page.tab_buttons[1].isChecked()
@@ -313,7 +313,8 @@ def check_ww() -> None:
             ww_settings.SETTINGS_PATH = old_path
     assert sorted(button.text() for button in daily.findChildren(QPushButton)) == [
         "停止",
-        "编辑",
+        "复制日志",
+        "编辑配置",
         "运行任务",
     ]
     # 方向 A 运行台：原有 QGroupBox 换成卡片与步骤流水线。
@@ -352,7 +353,7 @@ def check_ww() -> None:
     hints = [label.text() for label in daily.findChildren(QLabel)]
     assert "登录后领取月卡、日常奖励和邮件，并按所选目标刷取体力副本。" in hints
     assert "流程日志" in hints
-    # 配置默认折叠为摘要，点「编辑」展开 / 收起。
+    # 配置默认折叠为摘要，点「编辑配置」展开 / 收起。
     assert daily.editor.isHidden() and not daily.summary.isHidden()
     daily.edit_button.click()
     assert not daily.editor.isHidden() and daily.summary.isHidden()

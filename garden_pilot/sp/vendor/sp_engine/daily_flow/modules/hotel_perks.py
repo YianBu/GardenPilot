@@ -2,11 +2,11 @@
 from dataclasses import dataclass
 from math import dist
 import re
-from time import monotonic
 
 import cv2
 import numpy as np
 
+from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.daily_flow.contracts import ActionPlan
 from sp_engine.daily_flow.journal import PendingOperationError
 from sp_engine.daily_flow.modules import hotel_free

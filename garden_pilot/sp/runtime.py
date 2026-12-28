@@ -21,7 +21,6 @@ from ..window import ensure_game_window_size, find_game_window
 from . import engine_config
 from .settings import (
     COFFEE_AUTO_CLAIMS,
-    TRAINING_FALLBACK_TARGET,
     TRAINING_OFF,
     TRAINING_AUTO_RATE,
     WEEKLY_REVIEW_COST,
@@ -55,9 +54,6 @@ def training_ready(settings: SpSettings) -> bool:
 TRAINING_MODE_ALL = "全部消耗"
 DAILY_FREE_REWARD_KEYS = {"reputation": "声望奖励", "achievement": "成就奖励"}
 DAILY_EXTRA_MODULE_KEYS = {"estate": "城市地产", "mail": "邮件", "roam": "城中漫游/足迹", "detective": "侦探行令"}
-# 只勾培养目标、没选回退分类与副本时，引擎需要非空清单：放一个合法占位本并开「培养目标无回退」。
-TRAINING_GOAL_NO_FALLBACK_KEY = "培养目标无回退"
-TRAINING_FALLBACK_GROUP = "日常筹备"
 # 引擎历练入场页精力下限（与 training_run.MIN_ENTRY 一致）：低于它不进入战斗，用于旅馆达标后的补跑。
 TRAINING_MIN_ENTRY_KEY = "最低入场精力（0不用）"
 
@@ -136,13 +132,9 @@ def daily_unified_config(
     if training_ok:
         goal = bool(settings.training_by_goal)
         has_fallback = training_dungeon_valid(settings)
-        if has_fallback:
-            target = settings.training_target
-            dungeon = settings.training_dungeons[target]
-        else:
-            # 只勾了「培养目标」：用合法占位本进入「按培养目标选副本」分支；列表无可用目标时不回退。
-            target = TRAINING_FALLBACK_GROUP
-            dungeon = TRAINING_FALLBACK_TARGET
+        # 空清单表示仅按培养目标，绝不填入可被误执行的占位副本。
+        target = settings.training_target if has_fallback else "日常筹备"
+        dungeon = settings.training_dungeons[target] if has_fallback else "请选择副本"
         config.update(
             {
                 "自动历练": True,
@@ -150,7 +142,7 @@ def daily_unified_config(
                 target: dungeon,
                 # 全部消耗 = 按实时精力自动选择倍率并逐场核验；不使用体力药、不设预留。
                 "历练精力消耗": TRAINING_MODE_ALL,
-                "_历练全部消耗清单": _training_all_plan(dungeon),
+                "_历练全部消耗清单": _training_all_plan(dungeon) if has_fallback else "[]",
                 "_历练次数消耗清单": "[]",
                 "允许消耗精力领奖": True,
                 "预留精力（0不预留）": 0,
@@ -158,7 +150,6 @@ def daily_unified_config(
                 # 按培养目标选副本：优先读游戏内培养目标列表（含重案回顾行优先），无可用目标时回退到分类与副本。
                 "按培养目标选副本": goal,
                 "仅显示当前危情等级所需材料": bool(settings.training_goal_only),
-                TRAINING_GOAL_NO_FALLBACK_KEY: not has_fallback,
                 "左键长按普攻": bool(settings.combat_hold_attack),
                 "右键格挡（时缓中央化解提示）": bool(settings.combat_parry),
                 "Shift 闪避（时缓中央闪避提示）": bool(settings.combat_dodge),
@@ -385,8 +376,24 @@ def _hotel_outcome(result: dict, settings: SpSettings, on_log: Callable[[str], N
     if fallback_failed:
         closed = _close_sp_game(on_log)
         info["已退出游戏"] = "是" if closed else "否"
+    if ok and info.get("旅馆跳过"):
+        # 入场前精力不足已核实回到大世界，不写周进度，也不启动补跑历练。
+        info["已退回大世界"] = "是"
+        info["旅馆达标"] = "否"
+        on_log(f"白银之城：{info['旅馆跳过']}已退回大世界。")
+        return result
     progress = hotel_state.parse_progress_text(info.get("旅馆功绩进度"))
     weekly_status = str(info.get("旅馆每周报酬") or "")
+    # 免费奖励单独提示。整轮已通关时，不因大厅领奖失败再次入场消耗精力。
+    if ok:
+        for name in ("每周报酬", "积分兑换"):
+            status = str(info.get("旅馆" + name) or "")
+            if status and status not in hotel_state.WEEKLY_DONE_STATES:
+                detail = f"{name}：{status}"
+                if name == "积分兑换" and info.get("旅馆积分入口识别"):
+                    detail += f"（入口识别 {info['旅馆积分入口识别']}）"
+                on_log(f"警告：白银之城旅馆已结束，{detail}。请在旅馆大厅核对奖励。")
+                info["任务结果"] = headline.replace("｜建议：无需操作", "｜建议：请在旅馆大厅核对免费奖励")
     newly_reached = False
     if mode in ("weekly", "daily") and (progress is not None or weekly_status):
         try:

@@ -87,6 +87,60 @@ class ScheduleUiTests(TestCase):
         QTest.keyClick(chip, Qt.Key_Space)
         self.assertEqual(received[-1], (plan, chip.key))
 
+    def test_harvest_stamps_follow_plan_execution_order(self):
+        from garden_pilot.ui_common import HarvestCard
+
+        card = HarvestCard()
+        self.addCleanup(card.deleteLater)
+        default = ["daily", "nte_routine", "dna_daily", "ap_daily", "sp_daily"]
+        self.assertEqual(card.stamp_order(), default)
+        card.set_order(["wuthering", "nte", "ap", "sp", "dna"])
+        self.assertEqual(
+            card.stamp_order(),
+            ["daily", "nte_routine", "ap_daily", "sp_daily", "dna_daily"],
+        )
+        layout = card.layout()
+        self.assertEqual(
+            [layout.itemAt(i).widget() for i in range(2, layout.count())],
+            [card.stamps[key] for key in card.stamp_order()],
+        )
+        # 未列入计划的游戏保持默认顺序排在末尾，重复与未知游戏忽略。
+        card.set_order(["sp", "unknown", "sp"])
+        self.assertEqual(
+            card.stamp_order(),
+            ["sp_daily", "daily", "nte_routine", "dna_daily", "ap_daily"],
+        )
+        layout.activate()
+        lefts = [card.stamps[key].x() for key in card.stamp_order()]
+        self.assertEqual(lefts, sorted(lefts))
+
+    def test_window_reorders_harvest_by_plans(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        window.samples = [
+            Plan("1", "晨间日常", "07:30", ["daily", "nte_routine", "ap_daily"]),
+            Plan("2", "晚间日常", "19:30", ["sp_daily", "dna_daily"]),
+        ]
+        with patch.object(window_schedule, "load_history", return_value=[]), \
+                patch.object(window_schedule, "load_one_off_plans", return_value=[]):
+            window.refresh_schedules()
+        self.assertEqual(
+            window.harvest_card.stamp_order(),
+            ["daily", "nte_routine", "ap_daily", "sp_daily", "dna_daily"],
+        )
+        # 计划卡片按时间排序后依次展开任务，未列入计划的游戏排在末尾。
+        window.samples = [
+            Plan("3", "晚一点", "21:00", ["dna_daily"]),
+            Plan("1", "早一点", "06:00", ["sp_daily", "ap_daily"]),
+        ]
+        with patch.object(window_schedule, "load_history", return_value=[]), \
+                patch.object(window_schedule, "load_one_off_plans", return_value=[]):
+            window.refresh_schedules()
+        self.assertEqual(
+            window.harvest_card.stamp_order(),
+            ["sp_daily", "ap_daily", "dna_daily", "daily", "nte_routine"],
+        )
+
     def test_large_card_switch_manual_run_and_states(self):
         first_key = SCHEDULE_MODULES[0][0]
         plan = Plan("a", "晨间", "06:00", [first_key], enabled=False)

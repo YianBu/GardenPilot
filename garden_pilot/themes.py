@@ -33,7 +33,7 @@ class Theme:
 
 
 THEMES = {theme.key: theme for theme in (
-    Theme("paper", "纸上游园", "暖纸色、苔绿与田园山丘", False,
+    Theme("paper", "纸上游园", "粉墙黛瓦、竹影与水榭", False,
           "#F4F2EB", "#FBF9F3", "#FFFDF8", "#F3EFE4", "#E2E0D4", "#C4B99F",
           "#21372C", "#62695E", "#1B4332", "#276A4D", "#1B4332", "#16382A",
           "#E1ECDF", "#F1F5E9", "#F2C074"),

@@ -68,6 +68,11 @@ class MaintenancePanel(QWidget):
             "点击「检查环境」后，这里会列出通过项、警告项和错误项。"
         )
         diagnostics_layout.addWidget(self.diagnostics_view)
+        for action in (copy_diagnostics, export_diagnostics):
+            action.setEnabled(False)
+            self.diagnostics_view.textChanged.connect(
+                lambda button=action: button.setEnabled(not self.diagnostics_view.document().isEmpty())
+            )
         layout.addWidget(diagnostics)
 
         backup = QGroupBox("配置备份")

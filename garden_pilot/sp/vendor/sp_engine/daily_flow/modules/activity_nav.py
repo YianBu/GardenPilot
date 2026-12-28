@@ -1,6 +1,6 @@
 """从大世界、主菜单或活动现场开始。每次只接受当前帧确认的下一步。"""
 from collections.abc import Mapping
-from time import monotonic
+from sp_engine.daily_flow.reconnect import monotonic
 
 from sp_engine.daily_flow.activity_catalog import ACTIVITIES
 from sp_engine.daily_flow.modules.pc_ui import HOME, MENU, activity_hud

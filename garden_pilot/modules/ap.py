@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ..games import AP
 from ..task_spec import TaskSpec
-from ..test_spec import TestSpec
 from .base import BaseGameModule, RunContext
 
 
@@ -85,46 +84,6 @@ AP_TASKS: tuple[TaskSpec, ...] = (
 )
 
 
-AP_TEST_SPECS: tuple[TestSpec, ...] = (
-    TestSpec(
-        key="ap_commission_preview",
-        game="ap",
-        name="委托每日 · 入场核对（不消耗体力）",
-        description=(
-            "启动/进入游戏并打开委托页，核对目标关卡、当前体力、单次消耗与单人挑战按钮后返回主界面；"
-            "不进入战斗、不领取、不消耗体力。"
-        ),
-        resource="不消耗体力",
-        task_key="ap_commission_daily",
-        runner="garden_pilot.test_center:run_ap_vendor_test",
-        expect="日志出现「停在开战前（未消耗体力）」，体力与测试前一致",
-        order=10,
-    ),
-    TestSpec(
-        key="ap_home_order_preview",
-        game="ap",
-        name="一键家园订单 · 扫描核对（不提交）",
-        description="进入家园订单板逐行只读扫描卡片与按钮文字并汇报可提交数量；不提交、不刷新、不安排制作。",
-        resource="不提交订单 · 不耗材料",
-        task_key="ap_home_order",
-        runner="garden_pilot.test_center:run_ap_vendor_test",
-        expect="日志出现「只读扫描，未提交、未刷新」",
-        order=20,
-    ),
-    TestSpec(
-        key="ap_claim_daily",
-        game="ap",
-        name="每日收菜 · 单项运行",
-        description="只跑每日收菜（邮件、惊喜盒子、活跃与大月卡奖励），不跑委托每日、家园与订单。",
-        resource="常规 · 不消耗体力",
-        task_key="ap_claim_daily",
-        runner="garden_pilot.test_center:run_ap_vendor_test",
-        expect="日志出现「每日收菜结束」",
-        order=30,
-    ),
-)
-
-
 class ApModule(BaseGameModule):
     key = "ap"
     profile = AP
@@ -136,9 +95,6 @@ class ApModule(BaseGameModule):
 
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return AP_TASKS
-
-    def test_specs(self) -> tuple[TestSpec, ...]:
-        return AP_TEST_SPECS
 
     def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (

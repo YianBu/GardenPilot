@@ -1,88 +1,145 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 135">
   <defs>
-    <linearGradient id="sky" x2="0" y2="1">
-      <stop stop-color="#FBF9F3"/><stop offset=".65" stop-color="#E7EDD3"/><stop offset="1" stop-color="#FFF1C6"/>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop stop-color="#FBF9F3"/><stop offset=".54" stop-color="#F9F3DF"/><stop offset="1" stop-color="#C6DCD0"/>
     </linearGradient>
-    <linearGradient id="grass" x2=".28" y2="1">
-      <stop stop-color="#CADA91"/><stop offset="1" stop-color="#71A569"/>
+    <linearGradient id="water" x2=".1" y2="1">
+      <stop stop-color="#7FB2A4"/><stop offset=".3" stop-color="#C4DED0"/><stop offset="1" stop-color="#589888"/>
     </linearGradient>
-    <g id="leaf">
-      <path d="M0 0Q3-19 25-20Q24-2 0 0Z"/>
-      <path fill="none" stroke="#D3DE9C" stroke-width=".8" opacity=".65" d="M0 0Q6-8 19-15"/>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop stop-color="#142F30"/><stop offset=".7" stop-color="#45605A"/><stop offset="1" stop-color="#24453F"/>
+    </linearGradient>
+
+    <!-- Clusters of ink bamboo, drawn from the joint outwards. -->
+    <g id="spray">
+      <path d="M0 0Q16 1 34 10M13 3L28-2M25 7L32 18" fill="none" stroke="#3F6552" stroke-width="1.25"/>
+      <path d="M5 1Q16-10 30-7Q19-3 5 1M13 3Q26 6 33 25Q18 13 13 3M18 1Q32-6 49-1Q34 1 18 1M25 7Q42 5 54 17Q35 13 25 7M31 9Q51 17 53 32Q43 25 31 9M7 1Q19 14 17 27Q9 16 7 1"/>
     </g>
-    <g id="herb">
-      <path stroke="#376848" stroke-width="1.7" fill="none" d="M0 0Q-4-26 8-63"/>
-      <use xlink:href="#leaf" transform="translate(-1 -9) rotate(13)"/>
-      <use xlink:href="#leaf" transform="translate(0 -15) scale(-.92 .92)"/>
-      <use xlink:href="#leaf" transform="translate(1 -25) rotate(13) scale(.83)"/>
-      <use xlink:href="#leaf" transform="translate(2 -33) rotate(15) scale(-.81 .81)"/>
-      <use xlink:href="#leaf" transform="translate(5 -46) rotate(6) scale(.72)"/>
-      <use xlink:href="#leaf" transform="translate(6 -52) rotate(24) scale(-.57 .57)"/>
-      <use xlink:href="#leaf" transform="translate(8 -61) rotate(-32) scale(.72)"/>
+    <g id="bamboo">
+      <path d="M4 112Q10 47 45-2M13 67Q39 38 72 40M31 20L14 2M24 40L57 11" fill="none" stroke="#365E4C" stroke-width="2.4"/>
+      <use xlink:href="#spray" fill="#69936B" transform="translate(27 39) rotate(-41)"/>
+      <use xlink:href="#spray" fill="#2F6651" transform="translate(51 16) rotate(-11) scale(.84)"/>
+      <use xlink:href="#spray" fill="#467F61" transform="translate(34 50) rotate(21) scale(.8)"/>
+      <use xlink:href="#spray" fill="#1F5545" transform="translate(55 41) rotate(2)"/>
+      <use xlink:href="#spray" fill="#2C5E4B" transform="translate(21 52) rotate(57) scale(.72)"/>
     </g>
-    <g id="daisy">
-      <g fill="#FFF8D9">
-        <ellipse rx="3.1" ry="10"/>
-        <ellipse rx="3.1" ry="10" transform="rotate(45)"/>
-        <ellipse rx="3.1" ry="10" transform="rotate(90)"/>
-        <ellipse rx="3.1" ry="10" transform="rotate(135)"/>
+    <g id="stone">
+      <path fill="#506F65" d="M0 0L6-18 15-20 11-33 19-39 17-51 25-61 35-57 32-43 41-39 36-25 43-19 48 0Z"/>
+      <path fill="#94A88B" d="M0 0L6-18 15-20 11-33 19-39 17-51 25-61 35-57 26-55 24-42 17-31 22-22 13-12 12 0Z"/>
+      <path fill="#284E47" d="M23 0L30-22 34-14 43-19 48 0ZM21-30L28-38 31-29 24-24Z"/>
+    </g>
+    <g id="pine">
+      <path fill="#4A5241" d="M-5 0Q6-24 1-38L-18-59-4-52 6-42 14-61 33-75 19-57 10-36Q19-46 43-45L23-40 8-27 4 0Z"/>
+      <path fill="#244F40" d="M-40-51Q-47-61-33-64Q-29-75-14-68Q0-70 1-60Q12-56 4-52ZM-4-65Q-9-75 5-78Q6-87 19-86Q33-96 44-83Q64-83 58-73L41-71Q21-60-4-65ZM9-41Q13-54 29-52Q35-61 49-52Q66-53 62-43Q30-37 9-41Z"/>
+      <path fill="#568265" d="M1-74Q5-87 19-86Q32-96 44-83Q62-84 58-76L46-78Q29-71 20-78ZM-39-61Q-25-78-14-68Q-2-71 1-61Q-19-66-22-60ZM18-48Q40-64 52-51Q32-47 18-48Z"/>
+    </g>
+    <!-- The waterside pavilion sits at (0,0), with winged eaves above. -->
+    <g id="pavilion">
+      <path fill="#EEE3C7" d="M-31-3V-37H31V-3Z"/>
+      <path fill="#A4BAA1" d="M-29-7V-34H-19V-7ZM19-7V-34H29V-7Z"/>
+      <path fill="#628476" d="M-16-6V-31H16V-6Z"/>
+      <path fill="#F9ECD0" d="M-13-8V-22Q0-37 13-22V-8Z"/>
+      <g stroke="#814932" fill="none">
+        <path stroke-width="3" d="M-31-3V-37M-17-3V-37M17-3V-37M31-3V-37"/>
+        <path stroke-width="1.8" d="M-32-13H32M-32-6H32M-28-13V-6M-23-13V-6M-12-13V-6M-6-13V-6M0-13V-6M6-13V-6M12-13V-6M23-13V-6M28-13V-6"/>
       </g>
-      <circle r="3.8" fill="#F6AC39"/>
+      <path fill="#2E3D34" d="M-38-41H38L32-33H-32ZM-36-6H36V-3H-36Z"/>
+      <path fill="url(#tile)" d="M-53-47Q-31-35-3-67H3Q31-35 53-47Q44-36 22-36H-22Q-44-36-53-47Z"/>
+      <path stroke="#8C9E83" fill="none" stroke-width="1.1" d="M-51-45Q-35-37-3-66M51-45Q35-37 3-66M0-64V-41M-2-62Q-8-48-22-41M2-62Q8-48 22-41"/>
+      <path fill="none" stroke="#173A35" stroke-width="2.3" stroke-linecap="round" d="M-52-48Q-42-35-19-40Q0-42 19-40Q42-35 52-48M0-65V-71"/>
+      <circle cy="-71" r="2.3" fill="#B78443"/>
+      <path stroke="#D8A451" stroke-width="1.5" d="M-31-33V-28M31-33V-28M-18-34H18"/>
+      <g fill="#BA5739"><ellipse cx="-25" cy="-29" rx="3.2" ry="4.8"/><ellipse cx="25" cy="-29" rx="3.2" ry="4.8"/></g>
+      <path fill="#63776A" d="M-39-3H39V1H-39Z"/>
     </g>
-    <g id="garden">
-      <use xlink:href="#herb" fill="#6D9A55" transform="rotate(-29) scale(.88)"/>
-      <use xlink:href="#herb" fill="#215C47" transform="rotate(13)"/>
-      <use xlink:href="#herb" fill="#418058" transform="translate(16 3) rotate(43) scale(.67)"/>
-      <use xlink:href="#daisy" transform="translate(-18 -51) rotate(15) scale(1.25)"/>
-      <use xlink:href="#daisy" transform="translate(19 -34) rotate(-9) scale(.86)"/>
+    <g id="bridge">
+      <path fill="#456C60" d="M0 0Q54-58 108 0H79C74-32 34-32 29 0Z"/>
+      <path fill="#F8EED5" d="M0-3Q54-61 108-3L107 0H83C77-35 31-35 25 0H1Z"/>
+      <path d="M0-4Q54-61 108-4M1-13Q54-67 107-13M4-19V-7M16-29V-18M31-37V-26M46-41V-32M62-41V-32M77-37V-26M92-29V-18M104-19V-7" fill="none" stroke="#566E5D" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M1-14Q54-68 107-14" fill="none" stroke="#FFF6DA" stroke-width="2.4"/>
     </g>
-    <g id="cypress">
-      <path fill="#356649" d="M-1 0V-13H1V0ZM0-34C-5-30-11 1 0-5C10-3 5-28 0-34Z"/>
-      <path fill="#59834C" d="M0-34Q1-27-2-6Q-10-9 0-34"/>
+    <g id="lotus">
+      <path stroke="#315C48" stroke-width="1.7" fill="none" d="M0 0Q-4-12 0-22"/>
+      <path fill="#DD806F" d="M0-16Q-12-16-16-29L-6-26 0-40 6-26 16-29Q12-16 0-16"/>
+      <path fill="#FFCFB7" d="M0-16Q-11-19-10-35Q1-29 0-16Q11-19 10-35Q-1-29 0-16"/>
+      <path fill="#FFF2D8" d="M0-18Q-9-24 0-38Q9-24 0-18"/>
     </g>
-    <g id="cottage">
-      <path fill="#FFF7DB" d="M-17 0V-15L-7-24 6-17 17-15V0Z"/>
-      <path fill="#E9C586" d="M1-15H17V0H1Z"/>
-      <path fill="#AC5B3E" d="M-21-13L-8-26H8L12-21V-26H16V-17L21-12H1L-8-22-17-13Z"/>
-      <path fill="#5E513E" d="M-11 0V-7Q-8-10-5-7V0ZM5-10H9V-5H5ZM12-10H15V-5H12Z"/>
-      <circle cx="-8" cy="-14" r="2" fill="#90633F"/>
+    <g id="pads">
+      <path fill="#316E57" d="M-47-4Q-44-18-11-10L-20-5-7-9Q20 5-29 4ZM-4 6Q6-10 39-1L21 3 41 1Q51 14-4 6Z"/>
+      <path fill="#76A273" d="M-45-5Q-40-17-11-10L-20-5-7-9Q-19-1-45-5M0 4Q12-9 39-1L21 3 41 1Q28 6 0 4"/>
     </g>
+
     <g id="scene">
-      <path fill="url(#sky)" d="M0-99H320V83H0Z"/>
-      <circle cx="187" cy="40" r="33" fill="#FFEDB2"/>
-      <circle cx="187" cy="40" r="26" fill="#F9BF60"/>
-      <path fill="#FFFEF3" d="M12 35Q32 31 47 32Q59 20 72 31Q87 29 103 35ZM199 41Q216 36 223 37Q235 26 249 34Q270 32 285 41Z"/>
-      <path fill="none" stroke="#527957" stroke-width="1.55" stroke-linecap="round" d="M102 27Q108 25 113 31Q118 24 126 24M128 16Q133 14 137 19Q141 14 146 14"/>
-      <path fill="#B6CD94" d="M0 45Q53 37 115 65Q174 40 225 57Q262 39 320 43V105H0Z"/>
-      <path fill="#85AA71" d="M0 50Q83 48 158 83Q237 53 320 50V112H0Z"/>
-      <path fill="#60915E" d="M0 53Q71 73 157 77T320 50V106H0Z"/>
-      <use xlink:href="#cypress" transform="translate(118 89) scale(1.23)"/>
-      <use xlink:href="#cypress" transform="translate(107 88) scale(.8)"/>
-      <use xlink:href="#cottage" transform="translate(148 88)"/>
-      <use xlink:href="#cypress" transform="translate(174 89) scale(.63)"/>
-      <use xlink:href="#cypress" transform="translate(180 89) scale(.83)"/>
-      <path fill="url(#grass)" d="M0 99Q95 77 181 87T320 74V137H0Z"/>
-      <path fill="#F1D897" d="M138 86Q191 87 191 96C191 111 119 105 155 136H110C88 100 178 106 181 97Q183 90 138 86Z"/>
-      <path fill="#477E56" d="M0 63Q71 71 121 112L94 137H0ZM173 137Q209 90 320 80V137Z"/>
-      <path fill="#285F48" d="M0 96Q66 94 130 137H0ZM202 137Q247 96 320 107V137Z"/>
-      <use xlink:href="#garden" transform="translate(55 142) rotate(18) scale(1.3)"/>
-      <use xlink:href="#garden" transform="translate(245 145) rotate(-14) scale(-1.12 1.12)"/>
-      <use xlink:href="#daisy" transform="translate(113 123) scale(.59)"/>
-      <use xlink:href="#daisy" transform="translate(194 120) scale(.64)"/>
-      <use xlink:href="#daisy" transform="translate(214 128) scale(.4)"/>
+      <path d="M0-99H320V135H0Z" fill="url(#mist)"/>
+      <circle cx="142" cy="19" r="15" fill="#E9AC59"/>
+      <path fill="#CED7BD" d="M0 37L36 14 64 34 90 21 126 38 151 27 162 32 201 15 240 34 287 13 320 29V83H0Z"/>
+      <path fill="#ACC8B7" d="M0 23L49 36 62 31 89 40 128 37 156 48 192 33 220 40 247 28 260 34 309 13 320 18V87H0Z"/>
+      <path fill="#FFF9E9" opacity=".78" d="M97 27Q126 23 169 26L132 28ZM122 40Q149 34 181 38L154 40Z"/>
+      <path d="M101 5q6-1 9 3q3-6 9-6M112-5q5-1 7 2q3-5 7-5" fill="none" stroke="#496251" stroke-linecap="round" stroke-width="1.5"/>
+      <use xlink:href="#pine" transform="translate(283 68) scale(-.98 .98)"/>
+      <use xlink:href="#pine" transform="translate(145 74) scale(.36)" opacity=".7"/>
+      <!-- Powder-white courtyard wall, dark coping and a moon gate. -->
+      <path fill="#FCF7E6" d="M0 51H70Q116 32 159 54H320V86H0Z"/>
+      <path stroke="#354E49" stroke-width="4" fill="none" d="M0 50H70Q116 31 159 53L166 49H320"/>
+      <path fill="#6B8473" d="M0 78H320V83H0Z"/>
+      <circle cx="107" cy="65" r="14.5" fill="#BCD4BB" stroke="#354E49" stroke-width="3"/>
+      <use xlink:href="#bamboo" transform="translate(98 56) scale(.19)"/>
+      <path fill="#526E60" d="M132 56H144V68H132ZM238 58H250V70H238Z"/>
+      <path fill="none" stroke="#F7F1D9" d="M138 56L144 62 138 68 132 62ZM244 58L250 64 244 70 238 64Z"/>
+      <use xlink:href="#pavilion" transform="translate(199 80) scale(.91)"/>
+      <path fill="url(#water)" d="M0 81H320V135H0Z"/>
+      <path fill="#F9ECCD" opacity=".62" d="M119 82H162L152 89 159 92 137 97 154 101 134 104 147 107 122 110 132 100 120 95 135 90Z"/>
+      <path fill="#3C7969" opacity=".45" d="M168 82H232L220 87 230 90 221 93H179L166 89 179 87ZM175 96H221L201 109 184 102Z"/>
+      <path fill="none" stroke="#EFF4D8" stroke-linecap="round" stroke-width="1.4" d="M184 86H219M167 93H194M204 97H227M95 105H137M145 112H188M153 116H169M182 123H224M111 125H129M233 102H284M49 94H82"/>
+      <path fill="#437566" opacity=".55" d="M86 93H110Q129 132 149 93H174Q130 137 86 93Z"/>
+      <use xlink:href="#bridge" transform="translate(86 93) scale(.81)"/>
+      <use xlink:href="#pine" transform="translate(63 84) scale(.89)"/>
+      <use xlink:href="#stone" transform="translate(225 91) scale(.7)"/>
+      <use xlink:href="#stone" transform="translate(279 92) scale(-.61 .61)"/>
+      <use xlink:href="#stone" transform="translate(49 98) scale(.64)"/>
+      <path fill="#265844" d="M0 77Q55 71 73 85Q98 81 106 96L51 101 0 98ZM212 87Q224 77 241 82Q288 61 320 74V99L280 96 251 92 204 91Z"/>
+      <g opacity=".77"><use xlink:href="#bamboo" transform="translate(289 -65) rotate(9) scale(.66)"/></g>
+      <path d="M262-58Q237-62 213-44M242-57L227-71" fill="none" stroke="#60816B" stroke-width="1.3"/>
+      <use xlink:href="#spray" fill="#789673" transform="translate(236 -58) rotate(12) scale(-.84 .84)"/>
+      <use xlink:href="#spray" fill="#59816A" transform="translate(264 -57) scale(-1.22 1.22)"/>
+      <use xlink:href="#spray" fill="#336654" transform="translate(259 -24) rotate(-18) scale(-.81 .81)"/>
+      <use xlink:href="#bamboo" transform="translate(-14 -25) rotate(13) scale(.89)"/>
+      <use xlink:href="#pads" transform="translate(27 111) scale(1.1)"/>
+      <use xlink:href="#pads" transform="translate(95 130) scale(1.28)"/>
+      <use xlink:href="#pads" transform="translate(245 123) scale(1.46)"/>
+      <use xlink:href="#pads" transform="translate(305 109)"/>
+      <use xlink:href="#lotus" transform="translate(91 129) rotate(-9) scale(.85)"/>
+      <use xlink:href="#lotus" transform="translate(225 125) rotate(12) scale(.68)"/>
+      <use xlink:href="#lotus" transform="translate(292 108) scale(1.17)"/>
+      <use xlink:href="#pads" transform="translate(65 137) scale(-1.25 1.25)"/>
+      <use xlink:href="#pads" transform="translate(220 140) scale(-1.23 1.23)"/>
     </g>
+
+    <!-- Keep the banner centre clear for the game's name and seal. -->
     <g id="banner">
-      <path fill="#98B579" opacity=".23" d="M0 109Q126 141 232 120T442 124T745 119T974 97V143H0Z"/>
-      <path fill="#78A569" opacity=".21" d="M0 119Q120 144 280 133T567 138T797 126T974 122V143H0Z"/>
+      <path fill="#78A690" opacity=".21" d="M0 118L122 111 221 123 344 119 421 126 570 121 680 126 773 119 880 125 974 112V143H0Z"/>
+      <path fill="#4D9082" opacity=".23" d="M0 127H974V143H0Z"/>
+      <path fill="none" stroke="#F6F5E6" stroke-width="1.5" opacity=".8" d="M26 134H78M102 132H193M116 136H149M205 139H282M314 131H357M334 135H425M502 132H567M608 137H649M780 132H845M871 137H948"/>
     </g>
     <g id="start">
-      <use xlink:href="#garden" transform="translate(150 147) rotate(-19) scale(.67)" opacity=".46"/>
+      <use xlink:href="#pine" transform="translate(119 124) scale(-.34 .34)" opacity=".47"/>
+      <use xlink:href="#pavilion" transform="translate(147 124) scale(.59)" opacity=".64"/>
+      <use xlink:href="#bridge" transform="translate(39 136) scale(.59)" opacity=".65"/>
+      <use xlink:href="#stone" transform="translate(-2 134) scale(.55)" opacity=".65"/>
+      <use xlink:href="#pads" transform="translate(13 140) scale(.68)" opacity=".75"/>
     </g>
     <g id="end">
-      <use xlink:href="#garden" transform="translate(956 152) rotate(-17) scale(1.17)" opacity=".49"/>
+      <use xlink:href="#bamboo" transform="translate(979 37) scale(-.67 .87)" opacity=".49"/>
+      <use xlink:href="#lotus" transform="translate(936 140) rotate(-7) scale(.95)" opacity=".91"/>
+      <use xlink:href="#pads" transform="translate(935 140)" opacity=".8"/>
     </g>
     <g id="card">
-      <use xlink:href="#garden" transform="translate(68 105) rotate(-13) scale(1.23)"/>
+      <circle cx="64" cy="67" r="43" stroke="#325F50" stroke-width="4" fill="none"/>
+      <circle cx="64" cy="67" r="37.5" stroke="#73917A" stroke-width="1.4" fill="none"/>
+      <circle cx="81" cy="52" r="10" fill="#DFA849"/>
+      <use xlink:href="#bamboo" transform="translate(8 20) scale(.76)"/>
+      <use xlink:href="#stone" transform="translate(76 110) scale(.76)"/>
+      <path fill="#356E5D" d="M6 111L23 102 40 106 59 105 81 97 101 103 123 111Z"/>
     </g>
   </defs>
   <use xlink:href="#scene"/>

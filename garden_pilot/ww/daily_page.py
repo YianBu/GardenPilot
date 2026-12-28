@@ -234,7 +234,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         config_title.setObjectName("daCardTitle")
         config_head.addWidget(config_title)
         config_head.addStretch(1)
-        self.edit_button = QPushButton("编辑")
+        self.edit_button = QPushButton("编辑配置")
         self.edit_button.setObjectName("daLink")
         self.edit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.edit_button.setFlat(True)
@@ -316,7 +316,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         tacet_layout.setSpacing(8)
         tacet_layout.addWidget(QLabel("凝素领域序号"))
         self.tacet_spin = QSpinBox()
-        self.tacet_spin.setRange(1, 21)
+        self.tacet_spin.setRange(1, 22)
         tacet_layout.addWidget(self.tacet_spin)
         tacet_layout.addStretch(1)
         self.sub_stack.addWidget(tacet)
@@ -390,9 +390,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
         log_layout.addLayout(status_row)
-        log_title = QLabel("流程日志")
-        log_title.setObjectName("daCardTitle")
-        log_layout.addWidget(log_title)
         self.log_view = RunLogView()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
@@ -418,10 +415,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(lambda: self.stop_requested.emit())
         action_layout.addWidget(self.stop_button)
-        action_layout.addStretch(1)
-        shortcut_hint = QLabel("F9 运行 · F10 停止")
-        shortcut_hint.setObjectName("daMuted")
-        action_layout.addWidget(shortcut_hint)
         self._setup_run_panel(log_layout, action_bar)
         outer.addLayout(body, 1)
 
@@ -494,16 +487,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
             if button.isChecked():
                 return value
         return FARM_CULTIVATION
-
-    def _toggle_editor(self) -> None:
-        self._editing = not self._editing
-        self.summary.setVisible(not self._editing)
-        self.editor.setVisible(self._editing)
-        self.edit_button.setText("收起" if self._editing else "编辑")
-        if self._editing:
-            QTimer.singleShot(0, lambda: self._left_scroll.ensureWidgetVisible(self.editor, 0, 16))
-        else:
-            self._refresh_config_summary()
 
     def _on_config_changed(self, *_args) -> None:
         save_settings(self.settings())

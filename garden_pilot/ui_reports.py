@@ -8,10 +8,12 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
+    QLineEdit,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -75,7 +77,8 @@ class ReportsPage(QWidget):
         bar.addWidget(daily)
         more = QPushButton("更多")
         menu = QMenu(more)
-        menu.addAction("打开选中报告", self._open_selected)
+        self.open_action = menu.addAction("打开选中报告", self._open_selected)
+        self.open_action.setEnabled(False)
         menu.addAction("打开报告目录", self._open_folder)
         menu.addAction("导出报告", self._export_reports)
         menu.addSeparator()
@@ -92,6 +95,22 @@ class ReportsPage(QWidget):
         self.summary = QLabel()
         self.summary.setObjectName("paperHint")
         history.addWidget(self.summary, 1)
+        self.outcome_filter = QComboBox()
+        self.outcome_filter.setAccessibleName("按运行结果筛选")
+        for label, value in (("全部结果", ""), ("成功", "success"), ("失败", "failed"),
+                             ("已停止", "stopped"), ("有问题", "issues")):
+            self.outcome_filter.addItem(label, value)
+        history.addWidget(self.outcome_filter)
+        self.search = QLineEdit()
+        self.search.setAccessibleName("搜索运行记录")
+        self.search.setPlaceholderText("搜索日期、任务或问题…")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(250)
+        history.addWidget(self.search, 1)
+        self.reset_filter = QPushButton("重置")
+        self.reset_filter.setObjectName("paperLink")
+        self.reset_filter.clicked.connect(self._reset_filter)
+        history.addWidget(self.reset_filter)
         refresh = QPushButton("刷新")
         refresh.setObjectName("paperLink")
         refresh.clicked.connect(self.refresh)
@@ -113,10 +132,13 @@ class ReportsPage(QWidget):
             header.resizeSection(column, width)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
         header.setSectionResizeMode(5, QHeaderView.Stretch)
-        self.tree.itemDoubleClicked.connect(self._on_double_click)
+        self.tree.itemActivated.connect(self._on_double_click)
+        self.tree.itemSelectionChanged.connect(self._sync_open_action)
+        self.search.textChanged.connect(self._filter_entries)
+        self.outcome_filter.currentIndexChanged.connect(self._filter_entries)
         layout.addWidget(self.tree, 1)
 
-        hint = QLabel("双击记录查看截图、问题和日志。仅保留最近 7 天的报告。")
+        hint = QLabel("双击记录或按回车查看截图、问题和日志。筛选仅影响记录列表，顶部统计涵盖近 7 天。")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -131,7 +153,7 @@ class ReportsPage(QWidget):
                 entries.append(entry)
         entries.sort(key=lambda item: str(item.get("started_at", "")), reverse=True)
 
-        self.tree.clear()
+        self._entries = entries
         success = sum(1 for entry in entries if entry.get("outcome") == "success")
         failed = sum(1 for entry in entries if entry.get("outcome") == "failed")
         stopped = sum(1 for entry in entries if entry.get("outcome") == "stopped")
@@ -142,13 +164,54 @@ class ReportsPage(QWidget):
             minutes = remainder // 60
             duration = f"{hours} 小时 {minutes} 分" if hours else f"{minutes} 分 {remainder % 60} 秒"
             values = (f"{rate}%", f"{len(entries)} 次", duration)
-            self.summary.setText(f"成功 {success}   ·   失败 {failed}   ·   已停止 {stopped}")
+            self._summary_text = f"成功 {success}   ·   失败 {failed}   ·   已停止 {stopped}"
         else:
             values = ("—", "0 次", "—")
-            self.summary.setText("最近 7 天还没有运行记录")
+            self._summary_text = "最近 7 天还没有运行记录"
         for widget, text in zip(self.metrics, values):
             widget.setText(text)
 
+        self._filter_entries()
+
+    def _reset_filter(self):
+        with QSignalBlocker(self.search), QSignalBlocker(self.outcome_filter):
+            self.search.clear()
+            self.outcome_filter.setCurrentIndex(0)
+        self._filter_entries()
+
+    def _sync_open_action(self):
+        selected = self.tree.selectedItems()
+        self.open_action.setEnabled(bool(selected and selected[0].data(0, Qt.UserRole)))
+
+    def _filter_entries(self):
+        query = self.search.text().strip().casefold()
+        kind = self.outcome_filter.currentData()
+        filtered = bool(query or kind)
+        self.reset_filter.setEnabled(filtered)
+        entries = []
+        for entry in self._entries:
+            if kind == "issues":
+                if not entry.get("issues"):
+                    continue
+            elif kind and kind != entry.get("outcome"):
+                continue
+            if query:
+                fields = [entry.get("started_at"), entry_display_label(entry), issue_summary(entry),
+                          *(entry.get("task_keys") or [])]
+                for issue in entry.get("issues") or []:
+                    fields.append(issue.get("message") if isinstance(issue, dict) else issue)
+                if not any(query in str(value or "").casefold() for value in fields):
+                    continue
+            entries.append(entry)
+        self.summary.setText(f"显示 {len(entries)} / {len(self._entries)} 次"
+                             if filtered else self._summary_text)
+        current = self.tree.currentItem()
+        previous = current.data(0, Qt.UserRole) if current and current.isSelected() else None
+        collapsed = {item.data(0, Qt.UserRole + 1) for item in
+                     (self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount()))
+                     if not item.isExpanded()}
+        self.tree.clear()
+        self.open_action.setEnabled(False)
         grouped: dict[str, list[dict]] = {}
         for entry in entries:
             day = str(entry.get("started_at", ""))[:10]
@@ -163,7 +226,8 @@ class ReportsPage(QWidget):
         today = datetime.now().date()
 
         if not grouped:
-            empty = QTreeWidgetItem(["还没有运行记录"])
+            empty = QTreeWidgetItem(["没有匹配的运行记录，请重置筛选。" if filtered
+                                     else "任务运行并保存报告后，记录会出现在这里。"])
             empty.setFlags(Qt.ItemIsEnabled)
             empty.setForeground(0, QColor(ink(TEXT_MUTED)))
             self.tree.addTopLevelItem(empty)
@@ -195,7 +259,8 @@ class ReportsPage(QWidget):
             day_item.setFont(0, font)
             self.tree.addTopLevelItem(day_item)
             day_item.setFirstColumnSpanned(True)
-            day_item.setExpanded(True)
+            day_item.setData(0, Qt.UserRole + 1, day)
+            day_item.setExpanded(filtered or day not in collapsed)
 
             for entry in day_entries:
                 started = str(entry.get("started_at", ""))
@@ -238,6 +303,8 @@ class ReportsPage(QWidget):
                     ),
                 )
                 day_item.addChild(child)
+                if previous and previous == child.data(0, Qt.UserRole) and day_item.isExpanded():
+                    self.tree.setCurrentItem(child)
 
     def _on_double_click(self, item: QTreeWidgetItem, _column: int) -> None:
         path = str(item.data(0, Qt.UserRole) or "")
@@ -250,9 +317,9 @@ class ReportsPage(QWidget):
             QMessageBox.warning(self, "GardenPilot", f"无法打开运行报告：{exc}")
 
     def _open_selected(self) -> None:
-        item = self.tree.currentItem()
-        if item is not None:
-            self._on_double_click(item, 0)
+        selected = self.tree.selectedItems()
+        if selected:
+            self._on_double_click(selected[0], 0)
 
     def _open_folder(self) -> None:
         try:

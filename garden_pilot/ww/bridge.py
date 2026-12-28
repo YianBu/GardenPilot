@@ -132,9 +132,23 @@ def _tail_log(path: Path, start: int, on_log: Callable[[str], None], stop: threa
             continue
 
 
+# 启动阶段 gpcore 探测截图方式时会反复打 ERROR/WARNING，直到游戏窗口可以截取；
+# 真正的启动失败由 _StartupReporter 和任务结果兜底，这些瞬时探测日志不写入流程
+# 日志和运行报告的问题列表。
+_STARTUP_PROBE_NOISE = (
+    "windows_graphics:",
+    "Windows Graphics Capture did not produce a frame within",
+    "waiting for game to start error Selected capture method is not supported",
+    "waiting for game to start error Capture failed, please check game window",
+    "check_device_error: try_capture_a_frame returned None",
+    "time out try_capture_a_frame",
+    "capture_by_bitblt exception",
+)
+
+
 def _wants_raw_log_line(text: str) -> bool:
     """Keep the flow log readable: only surface problems and launch details."""
-    if "windows_graphics:" in text:
+    if any(marker in text for marker in _STARTUP_PROBE_NOISE):
         return False
     if " ERROR " in text or " WARNING " in text:
         return True
@@ -370,6 +384,7 @@ def run_engine(
     stop_event: threading.Event,
     max_seconds: float = 0,
     results: list | None = None,
+    on_launcher_frame=None,
 ) -> bool:
     """Run one engine task. mode is 'daily' or 'character'."""
     _clear_nte_src_aliases()
@@ -435,7 +450,19 @@ def run_engine(
             kuro_launcher = find_wuthering_kuro_launcher()
             if kuro_launcher:
                 on_log(f"每日任务：将启动鸣潮（{kuro_launcher}）")
-                if not launch_ww_via_launcher(on_log, stop_event):
+                last_notice = ""
+
+                def launch_log(message):
+                    nonlocal last_notice
+                    last_notice = message
+                    on_log(message)
+
+                if not launch_ww_via_launcher(launch_log, stop_event, on_frame=on_launcher_frame):
+                    if results is not None and not stop_event.is_set():
+                        from ..results import result
+
+                        results.append(result("launch", "游戏启动", "unstarted", last_notice,
+                                              game="wuthering", failure_class="launch"))
                     return False
                 ensure_window_size(on_log)
             else:

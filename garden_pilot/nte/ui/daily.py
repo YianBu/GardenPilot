@@ -360,10 +360,6 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(lambda: self.stop_requested.emit(self))
         action_layout.addWidget(self.stop_button)
-        action_layout.addStretch(1)
-        shortcut_hint = QLabel("F9 运行 · F10 停止")
-        shortcut_hint.setObjectName("daMuted")
-        action_layout.addWidget(shortcut_hint)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -422,7 +418,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         config_title.setObjectName("daCardTitle")
         config_head.addWidget(config_title)
         config_head.addStretch(1)
-        self.edit_button = QPushButton("编辑")
+        self.edit_button = QPushButton("编辑配置")
         self.edit_button.setObjectName("daLink")
         self.edit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.edit_button.setFlat(True)
@@ -552,9 +548,6 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
         log_layout.addLayout(status_row)
-        log_title = QLabel("流程日志")
-        log_title.setObjectName("daCardTitle")
-        log_layout.addWidget(log_title)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
@@ -620,16 +613,6 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
     def _on_config_changed(self, *_args) -> None:
         self._save()
         self._refresh_config_summary()
-
-    def _toggle_editor(self) -> None:
-        self._editing = not self._editing
-        self.summary.setVisible(not self._editing)
-        self.editor.setVisible(self._editing)
-        self.edit_button.setText("收起" if self._editing else "编辑")
-        if self._editing:
-            QTimer.singleShot(0, lambda: self._left_scroll.ensureWidgetVisible(self.editor, 0, 16))
-        else:
-            self._refresh_config_summary()
 
     def _show_module_by_key(self, key: str) -> None:
         keys = [item[0] for item in self.MODULES]

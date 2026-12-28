@@ -24,6 +24,8 @@ class AppSettings:
     notify_on_finish: bool = True
     daily_reset_hour: int = 5
     theme: str = DEFAULT_THEME
+    interface_motion: bool = True
+    ambient_motion: bool = True
 
     def __post_init__(self) -> None:
         self.theme = theme_for(self.theme).key

@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from garden_pilot import evidence, failure_policy, replay, repair_agent, run_reports, test_center
+from garden_pilot.child_session import RunLocation
 from garden_pilot.test_spec import TestSpec
 
 
@@ -34,11 +35,12 @@ def _save_jpg(path: Path, frame: np.ndarray) -> None:
 class RegistryTests(unittest.TestCase):
     def test_test_specs_collected_from_modules(self):
         keys = [spec.key for spec in test_center.all_test_specs()]
-        for expected in (
+        # 2026-12-27：最近一次运行无告警的项目已移出测试页，只保留仍有告警的历练。
+        self.assertEqual(keys, ["sp_training_preview"])
+        for removed in (
             "ap_commission_preview",
             "ap_home_order_preview",
             "ap_claim_daily",
-            "sp_training_preview",
             "sp_coffee_preview",
             "sp_estate",
             "sp_mail",
@@ -46,15 +48,11 @@ class RegistryTests(unittest.TestCase):
             "sp_detective",
             "nte_energy_probe",
         ):
-            self.assertIn(expected, keys)
+            self.assertNotIn(removed, keys)
         groups = test_center.specs_by_game()
-        games = [group[0] for group in groups]
-        self.assertEqual(games, ["nte", "ap", "sp"])
+        self.assertEqual([group[0] for group in groups], ["sp"])
         resource = {spec.key: spec.resource for spec in test_center.all_test_specs()}
-        self.assertIn("不消耗体力", resource["ap_commission_preview"])
         self.assertIn("不消耗精力", resource["sp_training_preview"])
-        self.assertIn("不消耗行程", resource["sp_coffee_preview"])
-        self.assertIn("不消耗活力", resource["nte_energy_probe"])
 
     def test_test_spec_is_lightweight_and_resolvable(self):
         spec = TestSpec(
@@ -134,11 +132,11 @@ class FailurePolicyTests(unittest.TestCase):
         ])
 
     def test_result_row_carries_classification(self):
-        spec = test_center.get_test_spec("sp_estate")
+        spec = test_center.get_test_spec("sp_training_preview")
         row = test_center.build_test_row(
             spec, "failed", "未找到白银之城窗口", datetime(2026, 12, 25, 12, 0, 0)
         )
-        self.assertEqual(row["key"], "test:sp_estate")
+        self.assertEqual(row["key"], "test:sp_training_preview")
         self.assertEqual(row["failure_class"], "environment")
         self.assertTrue(row["recovery"])
         self.assertEqual(row["outcome"], "failed")
@@ -395,7 +393,8 @@ class TestCenterRunTests(unittest.TestCase):
             return {"ok": True, "stopped": False, "outcome": "success", "evidence": "核对通过", "info": {}}
 
         spec = TestSpec(key="fake", game="sp", name="假测试", runner=runner)
-        worker = test_center.TestRunWorker(spec)
+        # Keep this fake runner local regardless of the desktop user’s game settings.
+        worker = test_center.TestRunWorker(spec, RunLocation(spec.game, remote=False))
         received: list[dict] = []
         statuses: list[str] = []
         worker.status.connect(statuses.append)

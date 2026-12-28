@@ -12,14 +12,13 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from ...ui_common import append_log_line, repolish
+from ...ui_common import TaskLogPanel, append_log_line, repolish
 from ..settings import SEED_KEYS, load_settings, save_settings
 
 
@@ -70,7 +69,7 @@ class ApHomePage(QWidget):
         self.start_button.setMinimumHeight(40)
         self.start_button.clicked.connect(self._run_home_daily)
         header.addWidget(self.start_button)
-        self.order_button = QPushButton("运行一键家园订单")
+        self.order_button = QPushButton("运行家园订单")
         self.order_button.setObjectName("start")
         self.order_button.setMinimumHeight(40)
         self.order_button.clicked.connect(self._run_home_order)
@@ -88,23 +87,23 @@ class ApHomePage(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         container = QWidget()
-        container_layout = QVBoxLayout(container)
+        container_layout = QHBoxLayout(container)
         container_layout.setContentsMargins(0, 0, 4, 0)
         container_layout.setSpacing(12)
 
         daily_group = QGroupBox("家园每日")
         daily_layout = QVBoxLayout(daily_group)
-        daily_layout.setContentsMargins(16, 20, 16, 14)
+        daily_layout.setContentsMargins(16, 10, 16, 14)
         daily_layout.setSpacing(8)
         self.auto_buy_seeds = QCheckBox("自动买种子")
         self.auto_buy_seeds.setChecked(bool(self.settings.home_auto_buy_seeds))
         daily_layout.addWidget(self.auto_buy_seeds)
-        seed_hint = QLabel("每日限购种子（勾选后按当日限购各买到上限，未勾选时不会前往小铺）：")
+        seed_hint = self.seed_hint = QLabel()
         seed_hint.setObjectName("hint")
         seed_hint.setWordWrap(True)
         daily_layout.addWidget(seed_hint)
         seed_grid = QGridLayout()
-        seed_grid.setContentsMargins(18, 0, 0, 0)
+        seed_grid.setContentsMargins(0, 0, 0, 0)
         seed_grid.setHorizontalSpacing(18)
         seed_grid.setVerticalSpacing(6)
         self.seed_checks: dict[str, QCheckBox] = {}
@@ -126,11 +125,12 @@ class ApHomePage(QWidget):
         shiny_hint.setObjectName("hint")
         shiny_hint.setWordWrap(True)
         daily_layout.addWidget(shiny_hint)
-        container_layout.addWidget(daily_group)
+        daily_layout.addStretch(1)
+        container_layout.addWidget(daily_group, 3)
 
         order_group = QGroupBox("一键家园订单")
         order_layout = QVBoxLayout(order_group)
-        order_layout.setContentsMargins(16, 20, 16, 14)
+        order_layout.setContentsMargins(16, 10, 16, 14)
         order_layout.setSpacing(8)
         self.order_submit_normal = QCheckBox("提交普通订单")
         self.order_submit_normal.setChecked(bool(self.settings.order_submit_normal))
@@ -148,22 +148,14 @@ class ApHomePage(QWidget):
         order_hint.setObjectName("hint")
         order_hint.setWordWrap(True)
         order_layout.addWidget(order_hint)
-        container_layout.addWidget(order_group)
-        container_layout.addStretch(1)
+        order_layout.addStretch(1)
+        container_layout.addWidget(order_group, 2)
         scroll.setWidget(container)
         layout.addWidget(scroll, 1)
 
-        log_group = QGroupBox("运行日志")
-        log_layout = QVBoxLayout(log_group)
-        self.status_label = QLabel("空闲")
-        self.status_label.setObjectName("status")
-        log_layout.addWidget(self.status_label)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setObjectName("log")
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(2000)
-        self.log_view.setMaximumHeight(110)
-        log_layout.addWidget(self.log_view)
+        log_group = TaskLogPanel()
+        self.status_label = log_group.status
+        self.log_view = log_group.view
         layout.addWidget(log_group)
 
         self.auto_buy_seeds.toggled.connect(self._save)
@@ -179,6 +171,12 @@ class ApHomePage(QWidget):
 
     def _sync_seed_enabled(self) -> None:
         enabled = self.auto_buy_seeds.isChecked()
+        count = sum(check.isChecked() for check in self.seed_checks.values())
+        self.seed_hint.setText(
+            f"已选 {count} 种，按当日限购数量购买。" if enabled and count else
+            "未选择种子，将跳过小铺。" if enabled else
+            "开启自动购买后可选择种子，关闭时保留已选项。"
+        )
         for check in self.seed_checks.values():
             check.setEnabled(enabled)
 
@@ -215,6 +213,7 @@ class ApHomePage(QWidget):
 
     def set_status(self, message: str) -> None:
         self.status_label.setText(message)
+        self.status_label.setToolTip(message)
 
     def show_frame(self, frame) -> None:
         self.last_frame = frame

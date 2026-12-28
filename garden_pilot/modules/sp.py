@@ -178,6 +178,8 @@ SP_TASKS: tuple[TaskSpec, ...] = (
 )
 
 
+# 测试页只保留近期运行仍有告警的项目：2026-12-27 09:01 历练耗时 470 秒期间触发
+# 「日志停滞 5 分钟」，且领奖导航偏慢待实机复验。其余项目最近一次运行均成功且无告警，已移出。
 SP_TEST_SPECS: tuple[TestSpec, ...] = (
     TestSpec(
         key="sp_training_preview",
@@ -192,61 +194,6 @@ SP_TEST_SPECS: tuple[TestSpec, ...] = (
         runner="garden_pilot.test_center:run_sp_vendor_test",
         expect="日志出现「停在入场前（未消耗精力）」，精力与测试前一致",
         order=10,
-    ),
-    TestSpec(
-        key="sp_coffee_preview",
-        game="sp",
-        name="咖啡工坊 · 不领奖流程（不消耗行程）",
-        description="按日常营业流程走一圈到结算页：领取次数为 0，停在结算页不领奖，不扣空闲行程、不续关。",
-        resource="不消耗行程",
-        task_key="sp_coffee",
-        runner="garden_pilot.test_center:run_sp_vendor_test",
-        expect="日志出现「到达结算页，未领取」，行程与测试前一致",
-        order=20,
-    ),
-    TestSpec(
-        key="sp_estate",
-        game="sp",
-        name="城市地产 · 单项运行",
-        description="只跑城市地产：城中动向 → 地产，核对里程碑/收益并领取，不跑历练与其他附加任务。",
-        resource="常规 · 不消耗体力",
-        task_key="sp_estate",
-        runner="garden_pilot.test_center:run_sp_vendor_test",
-        expect="日志出现「结果 · 城市地产」与返回状态",
-        order=30,
-    ),
-    TestSpec(
-        key="sp_mail",
-        game="sp",
-        name="邮件 · 单项运行",
-        description="只跑邮件：在底部「领取全部」核验通过后领取一次，不跑历练与其他附加任务。",
-        resource="常规 · 不消耗体力",
-        task_key="sp_mail",
-        runner="garden_pilot.test_center:run_sp_vendor_test",
-        expect="日志出现「结果 · 邮件」与返回状态",
-        order=40,
-    ),
-    TestSpec(
-        key="sp_roam",
-        game="sp",
-        name="城中漫游/足迹 · 单项运行",
-        description="只跑城中漫游与足迹：读取任务行与档位并领取已完成项，不跑历练与其他附加任务。",
-        resource="常规 · 不消耗体力",
-        task_key="sp_roam",
-        runner="garden_pilot.test_center:run_sp_vendor_test",
-        expect="日志出现「结果 · 城中漫游/足迹」与返回状态",
-        order=50,
-    ),
-    TestSpec(
-        key="sp_detective",
-        game="sp",
-        name="侦探行令 · 单项运行",
-        description="只跑侦探行令（纪事 → 行录，按核验条件一键收取），不跑历练与其他附加任务。",
-        resource="常规 · 不消耗体力",
-        task_key="sp_detective",
-        runner="garden_pilot.test_center:run_sp_vendor_test",
-        expect="日志出现「结果 · 侦探行令」与返回状态",
-        order=60,
     ),
 )
 
