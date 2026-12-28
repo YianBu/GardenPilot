@@ -7,18 +7,13 @@ from functools import cache
 from itertools import combinations, product
 
 from ap_engine.data.home_buildings import HomeBuilding
+from ap_engine.data.home_tabs import Order
 from ap_engine.data.home_forging import EQUIPMENT_TARGETS_BY_ID
 from ap_engine.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES, ITEM_RECIPES, PARTICLE_IDS, TERMINAL_RECIPES
 from ap_engine.data.home_recipes import ForgingRecipe, Ingredient, IngredientSlot
 
 # The nine currencies are interchangeable and only visible in the kiln picker.
 PARTICLES = -1
-
-
-@dataclass(frozen=True, slots=True)
-class Order:
-    item: int
-    quantity: int
 
 
 @dataclass(frozen=True, slots=True)

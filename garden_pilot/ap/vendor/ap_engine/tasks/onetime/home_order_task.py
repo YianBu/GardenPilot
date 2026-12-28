@@ -46,6 +46,12 @@ class HomeOrderTask(BaseGameTask):
         config = self.config if self.config is not None else self.default_config
         if getattr(self, "_garden_preview_only", False) is True or config.get(TEST_MODE_KEY) is True:
             return _preview_orders(self, ledger)
+        if not ctx:
+            from ap_engine.home.advanced.orders import use_account_plan, run_orders
+
+            if use_account_plan(self, ledger):
+                return run_orders(self, config)
+            self.log_info("检测到旧终端未结算任务或补货规则，继续使用原账本。")
         if _process_orders(self, store, ledger) is False:
             raise ReviewRequired(self.tr("家园订单交付尚未核验，请检查生产槽与订单板。"))
         return True

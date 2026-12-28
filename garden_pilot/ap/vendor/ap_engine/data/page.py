@@ -261,12 +261,17 @@ page_home = Page(FeatureList.home_kibo_manage)
 page_menu.link(_click_box(0.2932, 0.8861, 0.3099, 0.9204), page_home, back_button=_send_key("esc"))
 
 # 后续任务可按 Esc 逐级返回：种子仓库 → 耕作小屋 → 家园中枢。
-page_home_farm_hut = Page(FeatureList.home_seed_manage).link(_send_key("esc"), page_home)
-page_home_seed_storage = Page(FeatureList.home_seed_storage).link(_send_key("esc"), page_home_farm_hut)
+page_home_farm_hut = Page(FeatureList.home_seed_manage, check_kwargs={"threshold": 0.6})
+page_home_seed_storage = Page(FeatureList.home_seed_storage)
+page_home.link(_click_box(0.6615, 0.8704, 0.6823, 0.9074), page_home_farm_hut, back_button=_send_key("esc"))
+page_home_farm_hut.link(
+    _click_box(0.8125, 0.8704, 0.8354, 0.9074), page_home_seed_storage, back_button=_send_key("esc")
+)
 
-# 建筑只能由业务按目标选入，导航只负责逐层退出。队列折角在详情页位置固定，
+# 建筑详情只能由业务按目标选入，导航只负责逐层退出。队列折角在详情页位置固定，
 # 扩大搜索范围会误匹配商店、邮件等页面的卡片边缘。
-page_home_buildings = Page(FeatureList.home_building_check).link(_send_key("esc"), page_home)
+page_home_buildings = Page(FeatureList.home_building_check)
+page_home.link(_click_box(0.0417, 0.6481, 0.0625, 0.6852), page_home_buildings, back_button=_send_key("esc"))
 page_home_building_detail = Page(FeatureList.home_production_queue, check_kwargs={"threshold": 0.94}).link(
     _send_key("esc"), page_home_buildings
 )

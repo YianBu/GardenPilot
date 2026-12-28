@@ -51,7 +51,9 @@
       "garden_pilot.dna.engine.daily",
       "garden_pilot.dna.engine.hedge",
       "garden_pilot.dna.engine.defence",
-      "garden_pilot.dna.engine.dungeon_flow"
+      "garden_pilot.dna.engine.dungeon_flow",
+      "scipy.optimize",
+      "scipy.sparse"
     ],
     "pathex": [
       "nte/combat_vendor"
@@ -213,9 +215,19 @@
       },
       "HomeDailyTask": {
         "Exit After Task": false,
+        "产物比例": {
+          "丰盈玉米": 3,
+          "新月薯": 6,
+          "派派": 6,
+          "狼椒": 3,
+          "糖心包菜": 1,
+          "红茄": 6,
+          "金麦": 9
+        },
         "自动买种子": true,
         "自动孵蛋": false,
         "自动添加种子": true,
+        "调整耕作小屋": false,
         "闪亮奇珍": true
       },
       "HomeIncubateTask": {
@@ -238,6 +250,7 @@
         "水灵瓜种子": false,
         "派派种子": false,
         "狼椒种子": false,
+        "种子库存门槛": 0,
         "糖心包菜种子": false,
         "红茄种子": true,
         "脆心红萝种子": false,
@@ -270,9 +283,19 @@
       },
       "HomeDailyTask": {
         "Exit After Task": false,
+        "产物比例": {
+          "丰盈玉米": 3,
+          "新月薯": 6,
+          "派派": 6,
+          "狼椒": 3,
+          "糖心包菜": 1,
+          "红茄": 6,
+          "金麦": 9
+        },
         "自动买种子": false,
         "自动孵蛋": false,
         "自动添加种子": false,
+        "调整耕作小屋": false,
         "闪亮奇珍": false
       },
       "HomeIncubateTask": {
@@ -1020,7 +1043,7 @@
     "sp_training_ready_default": false
   },
   "frozen_trees": {
-    "ap/vendor": "927:0e103a837436f7b1f49dec2a185655faa6efb9aeda87648fb12e4731d51e3098",
+    "ap/vendor": "966:b44d86ec8437d4a381693fffca50fc445d3f9e19378acd8792f79a7aa09a53f5",
     "dna/engine": "24:8acc75fd9253f315674987271fb6a22dbff0f754c696a455cef88151224a9eda",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
     "nte/combat_vendor": "203:6c94fff4cf746aa90994012b88934fe871c3e29c6380b5ee5ab03dbe39d78956",
@@ -9186,8 +9209,19 @@
           "ap_claim_daily",
           "ap_home_order"
         ],
+        "home_adjust_farm": false,
         "home_auto_add_seeds": false,
         "home_auto_buy_seeds": false,
+        "home_crop_ratios": {
+          "丰盈玉米": 3,
+          "新月薯": 6,
+          "派派": 6,
+          "狼椒": 3,
+          "糖心包菜": 1,
+          "红茄": 6,
+          "金麦": 9
+        },
+        "home_seed_threshold": 0,
         "home_seeds": [],
         "home_shiny_treasure": false,
         "order_auto_craft": true,
@@ -9319,8 +9353,19 @@
             "ap_home_daily",
             "ap_claim_daily"
           ],
+          "home_adjust_farm": false,
           "home_auto_add_seeds": false,
           "home_auto_buy_seeds": true,
+          "home_crop_ratios": {
+            "丰盈玉米": 3,
+            "新月薯": 6,
+            "派派": 6,
+            "狼椒": 3,
+            "糖心包菜": 1,
+            "红茄": 6,
+            "金麦": 9
+          },
+          "home_seed_threshold": 0,
           "home_seeds": [
             "红茄种子"
           ],
@@ -9340,8 +9385,19 @@
             "ap_home_daily",
             "ap_claim_daily"
           ],
+          "home_adjust_farm": false,
           "home_auto_add_seeds": false,
           "home_auto_buy_seeds": true,
+          "home_crop_ratios": {
+            "丰盈玉米": 3,
+            "新月薯": 6,
+            "派派": 6,
+            "狼椒": 3,
+            "糖心包菜": 1,
+            "红茄": 6,
+            "金麦": 9
+          },
+          "home_seed_threshold": 0,
           "home_seeds": [
             "红茄种子"
           ],
@@ -9361,8 +9417,19 @@
             "ap_home_daily",
             "ap_claim_daily"
           ],
+          "home_adjust_farm": false,
           "home_auto_add_seeds": false,
           "home_auto_buy_seeds": true,
+          "home_crop_ratios": {
+            "丰盈玉米": 3,
+            "新月薯": 6,
+            "派派": 6,
+            "狼椒": 3,
+            "糖心包菜": 1,
+            "红茄": 6,
+            "金麦": 9
+          },
+          "home_seed_threshold": 0,
           "home_seeds": [
             "红茄种子"
           ],

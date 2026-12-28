@@ -32,7 +32,7 @@ SEEDS = {
 class SeedShopTask(BaseGameTask):
     uses_home = True
     sub_task_config_name = "SeedShopTask"
-    sub_task_default_config = dict.fromkeys(SEEDS, False)
+    sub_task_default_config = {**dict.fromkeys(SEEDS, False), "种子库存门槛": 0}
     NOTICE_GRACE_SECONDS = 90
 
     def __init__(self, *args, **kwargs):
@@ -303,6 +303,15 @@ class SeedShopTask(BaseGameTask):
         if not requested:
             self.log_info(self.tr("请先勾选要购买的种子。"))
             return
+        limit = self._sub_task_cfg("种子库存门槛")
+        if type(limit) is not int or not 0 <= limit <= 99999:
+            raise ValueError("无效的种子库存门槛，已取消购买。")
+        if limit:
+            from ap_engine.home.seed_shop import below_threshold
+            requested = below_threshold(self, requested, limit)
+            if not requested:
+                self.log_info("所选种子库存已达门槛，跳过购买。")
+                return
         self._open_shop()
         stock = self._prepare_batch()
         cart = {}

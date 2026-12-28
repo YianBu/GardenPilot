@@ -34,6 +34,8 @@ class HomeDailyTask(BaseGameTask):
         "自动孵蛋": False,
         "自动买种子": False,
         "自动添加种子": False,
+        "调整耕作小屋": False,
+        "产物比例": {},
         "闪亮奇珍": False,
     }
     # 与 sub_task_default_config 同键的说明文案
@@ -106,7 +108,16 @@ class HomeDailyTask(BaseGameTask):
         ):
             raise RuntimeError(self.tr("未找到自动买种子任务"))
 
-        if self._sub_task_cfg("自动添加种子") is True:
+        if self._sub_task_cfg("调整耕作小屋") is True:
+            from ap_engine.home.farm_hut import FarmHut
+            from ap_engine.tasks.daily.home_config import HomeSettings
+
+            settings = HomeSettings.read({"调整耕作小屋": True, "产物比例": self._sub_task_cfg("产物比例")})
+            if settings.ratios:
+                FarmHut(self).adjust_daily(settings.ratios)
+            else:
+                self.log_info("产物比例均为零，跳过耕作小屋。")
+        elif self._sub_task_cfg("自动添加种子") is True:
             self._add_seeds()
 
         if self._sub_task_cfg("闪亮奇珍") is True:

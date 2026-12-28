@@ -9,9 +9,9 @@ import cv2
 from ap_engine.data.home_orders import ITEM_RECIPES, ORDER_DEMANDS, ORDINARY_PAIRS, SPECIAL_ORDER_NAMES
 from ap_engine.data.page import page_home, page_home_order
 from ap_engine.home.planner import Order, plan_items
-from ap_engine.home.reading import HomeReadError, clean, ratio_candidates, recognize
+from ap_engine.home.reading import HomeReadError, clean, ratio_candidates, recognize, zero_owned_totals
 from ap_engine.image.home_items import reference_frame
-from ap_engine.image.home_order_board import board_row
+from ap_engine.image.home_order_board import OrderMatchError, board_row
 from ap_engine.interaction.cloud_game import cloud_scroll_budget
 
 
@@ -20,12 +20,14 @@ class BoardScan:
     orders: list[Order]
     submitted: int
     remaining: int = 0
+    skipped: int = 0
 
 
 class OrderBoard:
     def __init__(self, task):
         self.task = task
         self.ordinary = True
+        self.skipped = 0
         self.submission_started = False
 
     def _count(self, frame):
@@ -87,15 +89,7 @@ class OrderBoard:
                 return False, None, updated
             if pending is not None:
                 (label,) = recognize(self.task, [target.quantity(frame)])
-                fresh = None
-                for current, total in ratio_candidates(label):
-                    if (
-                        current.isdecimal()
-                        and (int(current) < total or target.ready)
-                        and (item := target.identify(frame, total))
-                    ):
-                        fresh = Order(item, total)
-                        break
+                fresh = self._match_label(frame, target, label, ready=True)
                 if fresh is None:
                     return False, None, []
                 if fresh not in pending:
@@ -161,31 +155,36 @@ class OrderBoard:
                 if order and order.item in ITEM_RECIPES:
                     yield order
         labels = recognize(self.task, [card.quantity(frame) for card in targets])
+        if len(labels) != len(targets):
+            labels = [recognize(self.task, [card.quantity(frame)])[0] for card in targets]
         for card, text in zip(targets, labels, strict=True):
-            order = None
-            for current, total in ratio_candidates(text):
-                if (
-                    current.isdecimal()
-                    and int(current) < total
-                    and (item := card.identify(frame, total))
-                ):
-                    order = Order(item, total)
-                    break
+            order = self._match_label(frame, card, text, ready=False)
             if order is not None:
                 yield order
                 continue
+            self.skipped += 1
             self.task.log_info(f"未读清 {card.tier} 级订单 {card.x}, {card.y}，保留并继续检查其他订单")
 
-    def _identify_card(self, frame, card):
-        """Read any card's order, including ready (60/60) and tier-1 cards."""
-        (text,) = recognize(self.task, [card.quantity(frame)])
+    @staticmethod
+    def _match_label(frame, card, text, *, ready=None):
+        # Keep all plausible totals for a single icon comparison. A delivery
+        # requires an explicit quantity separator and sufficient owned stock.
+        if ready and "/" not in clean(text):
+            return None
+        totals = set(zero_owned_totals(text)) if not ready else set()
         for current, total in ratio_candidates(text):
-            if not current.isdecimal():
-                continue
-            item = card.identify(frame, total)
-            if item is not None:
-                return Order(item, total)
+            if current.isdecimal() and (ready is None or (int(current) >= total) == ready):
+                totals.add(total)
+        if totals:
+            try:
+                return card.match_order(frame, tuple(sorted(totals)))
+            except OrderMatchError:
+                pass
         return None
+
+    def _identify_card(self, frame, card):
+        (text,) = recognize(self.task, [card.quantity(frame)])
+        return self._match_label(frame, card, text)
 
     def _scroll_to_top(self):
         for _ in range(4):
@@ -340,6 +339,8 @@ class OrderBoard:
             return BoardScan([], 0)
         if not self.task.ui_ensure(page_home_order):
             raise HomeReadError("Could not open the order board")
+        self.skipped = 0
+        self._scroll_to_top()
         initial = remaining = self._read_count()
         orders = []
         previous_y = None
@@ -350,7 +351,7 @@ class OrderBoard:
                 cards = [self._read_button(image, c) for c in cards]
                 orders.extend(self._orders(image, cards))
             for card in cards:
-                if not card.ready or (card.tier == 1 and (pending is not None or not ordinary)):
+                if not card.ready or (card.tier == 1 and not ordinary):
                     continue
                 delivered, order, updated = self._submit(card, remaining, pending)
                 orders.extend(updated)
@@ -366,4 +367,20 @@ class OrderBoard:
                 if pending == []:
                     return BoardScan([], initial - remaining)
 
-        return BoardScan(orders, initial - remaining, remaining)
+        return BoardScan(orders, initial - remaining, remaining, self.skipped)
+
+
+def consume_home_orders(task, inputs, confirm):
+    """Each observed one-card decrement commits precisely one original ingredient row."""
+    cards = {slot: Order(item, count) for slot, (item, count) in inputs.items()}
+
+    def delivered(card):
+        slot = next(key for key, value in cards.items() if value == card)
+        confirm([slot])
+        del cards[slot]
+        task.info_set(task.tr("已提交订单"), len(inputs) - len(cards))
+
+    OrderBoard(task).scan(
+        ordinary=(task.config or {}).get("提交普通订单") is True,
+        planned=list(cards.values()), on_delivery=delivered,
+    )

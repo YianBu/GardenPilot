@@ -265,6 +265,25 @@ class RuntimeMixin(TaskMixinBase):
             duration,
         )
 
+    def long_press_drag(self, start, end, *, hold=0.5, duration=0.25):
+        """Hold a farm slot, drag to another slot and release the original device."""
+        import win32con
+
+        device = self.executor.interaction
+        self.executor.reset_scene()
+        if device.mouse_down(*self.normalize_pos(start), key="left") is False:
+            raise InputFocusError("种子拖动未能按下左键")
+        try:
+            self.sleep(hold)
+            if self.executor.interaction is not device:
+                raise InputFocusError("种子拖动期间输入设备发生变化")
+            self.smooth_drag(start, end, duration=duration)
+            if isinstance(device, GameInteraction):
+                device.move(*self.normalize_pos(end), down_btn=win32con.MK_LBUTTON)
+            self.sleep(0.1)
+        finally:
+            device.mouse_up(key="left")
+
     def find_window_by_class(self, class_name: str) -> int | None:
         """按类名查找窗口，返回 HWND 或 None。"""
         return _find_window_by_class(class_name)

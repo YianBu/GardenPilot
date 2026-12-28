@@ -21,6 +21,8 @@ def _valid(value, default):
     if isinstance(default, list):
         return all(isinstance(item, str) for item in value)
     if isinstance(default, dict):
+        if default and all(type(item) is int for item in default.values()):
+            return all(type(item) is int for item in value.values())
         return all(isinstance(item, str) for item in value.values())
     return True
 

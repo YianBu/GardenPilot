@@ -18,7 +18,15 @@ class BackpackItem:
     icon: Path
 
 
-# 按看板完整标题匹配。能交的仍然先交，只有明确缺料时才刷新。
+@dataclass(frozen=True, slots=True)
+class MarketEvent:
+    """行商手记的一组今日标签和所有命中至少一个标签的可售物品。"""
+
+    event_id: int
+    tags: frozenset[int]
+    increased: frozenset[int]
+
+
 SPECIAL_ORDER_NAMES = ("烟花工坊大采购",)
 
 
@@ -34,10 +42,20 @@ def _load():
             continue
         ((item, count),) = materials
         demands[tier, count].add(item)
-    return items, dict(demands), ordinary_pairs
+    exchange = data["exchange"]
+    prices = {int(key): price for key, price in exchange["prices"].items()}
+    tags = {int(key): row for key, row in exchange["tags"].items()}
+    icons = {key: items[row["icon_item"]].icon for key, row in tags.items()}
+    events = {
+        int(key): MarketEvent(
+            int(key), frozenset(group), frozenset(item for tag in group for item in tags[tag]["items"])
+        )
+        for key, group in exchange["events"].items()
+    }
+    return items, dict(demands), ordinary_pairs, prices, icons, events
 
 
-BACKPACK_ITEMS, ORDER_DEMANDS, ORDINARY_PAIRS = _load()
+BACKPACK_ITEMS, ORDER_DEMANDS, ORDINARY_PAIRS, SALE_PRICES, MARKET_ICONS, MARKET_EVENTS = _load()
 
 PARTICLE_TAB = 10
 PARTICLE_IDS: frozenset[int] = frozenset(k for k, v in BACKPACK_ITEMS.items() if v.tab == PARTICLE_TAB)
@@ -57,7 +75,7 @@ for _recipe in ITEM_RECIPES.values():
         CRAFTS_BY_BUILDING[_building][_recipe.recipe_id] = _recipe
 
 # Negative keys are requests only. Never put them in a bag scan, a board
-# delivery or the recipe card index. -1 is reserved for elemental particles.
+# delivery or the recipe card index.
 TERMINAL_RECIPES = ITEM_RECIPES.copy()
 FOOD_PRIORITIES: dict[int, str] = {}
 for _recipe in RECIPES_BY_ID.values():
@@ -93,6 +111,9 @@ def output_ids(key: int) -> tuple[int, ...]:
     if key in FOOD_PRIORITIES:
         return tuple(p.item.item_id for p in TERMINAL_RECIPES[key].products)
     return (key,)
+
+
+SELLABLE_RECIPES = tuple(k for k in TERMINAL_RECIPES if all(i in SALE_PRICES for i in output_ids(k)))
 
 
 def item_tab(key: int) -> int:

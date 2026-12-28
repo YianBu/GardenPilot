@@ -111,7 +111,12 @@ class ApSettings:
     extra_tasks: list[str] = field(default_factory=lambda: list(EXTRA_TASK_KEYS))
     home_auto_buy_seeds: bool = False
     home_seeds: list[str] = field(default_factory=list)
+    home_seed_threshold: int = 0
     home_auto_add_seeds: bool = False
+    home_adjust_farm: bool = False
+    home_crop_ratios: dict[str, int] = field(default_factory=lambda: {
+        "金麦": 9, "红茄": 6, "派派": 6, "新月薯": 6, "丰盈玉米": 3, "狼椒": 3, "糖心包菜": 1
+    })
     home_shiny_treasure: bool = False
     commission_target: str = "银光闪闪"
     commission_in_game_auto: bool = False
@@ -189,6 +194,25 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
             for key in EXTRA_TASK_KEYS
             if key in set(values.get("extra_tasks", []))
         ]
+    if "home_seed_threshold" in raw:
+        limit = raw["home_seed_threshold"]
+        if type(limit) is int and 0 <= limit <= 99999:
+            values["home_seed_threshold"] = limit
+        elif strict:
+            raise SettingsError("种子库存门槛应为 0 到 99999 之间的整数。")
+        else:
+            values["home_auto_buy_seeds"] = False
+    if "home_crop_ratios" in raw:
+        ratios = raw["home_crop_ratios"]
+        allowed = {seed.removesuffix("种子") for seed in SEED_KEYS}
+        if isinstance(ratios, dict) and all(
+            key in allowed and type(n) is int and 0 <= n <= 99999 for key, n in ratios.items()
+        ):
+            values["home_crop_ratios"] = {key: n for key, n in ratios.items() if n}
+        elif strict:
+            raise SettingsError("耕作小屋的产物或比例无效。")
+        else:
+            values["home_adjust_farm"] = False
     seeds = values.get("home_seeds")
     if seeds is not None:
         values["home_seeds"] = [name for name in SEED_KEYS if name in set(seeds)]

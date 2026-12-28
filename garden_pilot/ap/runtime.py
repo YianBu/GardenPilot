@@ -28,6 +28,8 @@ def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, 
         seed: bool(buy_seeds and seed in set(settings.home_seeds))
         for seed in SEED_KEYS
     }
+    if buy_seeds:
+        seed_values["种子库存门槛"] = settings.home_seed_threshold
     configs: dict[str, dict] = {
         # 核心一键日常只跑委托每日；家园每日 / 每日收菜 / 一键家园订单
         # 作为每日任务后的附加任务由各自的任务类单独执行。
@@ -45,7 +47,9 @@ def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, 
         "HomeDailyTask": {
             "自动孵蛋": False,
             "自动买种子": buy_seeds,
-            "自动添加种子": bool(settings.home_auto_add_seeds),
+            "自动添加种子": bool(settings.home_auto_add_seeds and not settings.home_adjust_farm),
+            "调整耕作小屋": bool(settings.home_adjust_farm),
+            "产物比例": dict(settings.home_crop_ratios),
             "闪亮奇珍": bool(settings.home_shiny_treasure),
         },
         "HomeIncubateTask": {"孵化带特殊标志的蛋": False},

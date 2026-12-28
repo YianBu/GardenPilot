@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -97,7 +98,18 @@ class ApHomePage(QWidget):
         daily_layout.setSpacing(8)
         self.auto_buy_seeds = QCheckBox("自动买种子")
         self.auto_buy_seeds.setChecked(bool(self.settings.home_auto_buy_seeds))
-        daily_layout.addWidget(self.auto_buy_seeds)
+        buy_row = QHBoxLayout()
+        buy_row.addWidget(self.auto_buy_seeds)
+        buy_row.addStretch(1)
+        buy_row.addWidget(QLabel("库存低于"))
+        self.seed_threshold = QSpinBox()
+        self.seed_threshold.setRange(0, 99999)
+        self.seed_threshold.setSpecialValueText("不限")
+        self.seed_threshold.setValue(self.settings.home_seed_threshold)
+        self.seed_threshold.setAccessibleName("买种子库存门槛")
+        self.seed_threshold.setToolTip("合计小屋和背包中的库存。低于门槛时买满当日余量，0 表示不限。")
+        buy_row.addWidget(self.seed_threshold)
+        daily_layout.addLayout(buy_row)
         seed_hint = self.seed_hint = QLabel()
         seed_hint.setObjectName("hint")
         seed_hint.setWordWrap(True)
@@ -116,6 +128,29 @@ class ApHomePage(QWidget):
         self.auto_add_seeds = QCheckBox("自动添加种子")
         self.auto_add_seeds.setChecked(bool(self.settings.home_auto_add_seeds))
         daily_layout.addWidget(self.auto_add_seeds)
+        self.adjust_farm = QCheckBox("按产物比例调整耕作小屋")
+        self.adjust_farm.setChecked(self.settings.home_adjust_farm)
+        daily_layout.addWidget(self.adjust_farm)
+        self.ratio_box = QWidget()
+        ratios = QGridLayout(self.ratio_box)
+        ratios.setContentsMargins(0, 0, 0, 0)
+        ratio_hint = QLabel("按库存和比例轮选作物，可能取出和放入种子。0 表示不选，开启后暂停一键添加。")
+        ratio_hint.setWordWrap(True)
+        ratio_hint.setObjectName("hint")
+        ratios.addWidget(ratio_hint, 0, 0, 1, 6)
+        self.crop_ratios = {}
+        for index, seed in enumerate(SEED_KEYS):
+            name = seed.removesuffix("种子")
+            row, column = divmod(index, 3)
+            field = QSpinBox()
+            field.setRange(0, 99999)
+            field.setAccessibleName(f"{name}产物比例")
+            field.setValue(self.settings.home_crop_ratios.get(name, 0))
+            field.valueChanged.connect(self._save)
+            ratios.addWidget(QLabel(name), row + 1, column * 2)
+            ratios.addWidget(field, row + 1, column * 2 + 1)
+            self.crop_ratios[name] = field
+        daily_layout.addWidget(self.ratio_box)
         self.shiny_treasure = QCheckBox("闪亮奇珍")
         self.shiny_treasure.setChecked(bool(self.settings.home_shiny_treasure))
         daily_layout.addWidget(self.shiny_treasure)
@@ -159,6 +194,8 @@ class ApHomePage(QWidget):
         layout.addWidget(log_group)
 
         self.auto_buy_seeds.toggled.connect(self._save)
+        self.seed_threshold.valueChanged.connect(self._save)
+        self.adjust_farm.toggled.connect(self._save)
         self.auto_add_seeds.toggled.connect(self._save)
         self.shiny_treasure.toggled.connect(self._save)
         self.order_submit_normal.toggled.connect(self._save)
@@ -171,8 +208,12 @@ class ApHomePage(QWidget):
 
     def _sync_seed_enabled(self) -> None:
         enabled = self.auto_buy_seeds.isChecked()
+        self.seed_threshold.setEnabled(enabled)
+        self.ratio_box.setVisible(self.adjust_farm.isChecked())
+        self.auto_add_seeds.setEnabled(not self.adjust_farm.isChecked())
         count = sum(check.isChecked() for check in self.seed_checks.values())
         self.seed_hint.setText(
+            f"已选 {count} 种，小屋和背包合计低于门槛时买满当日余量。" if enabled and count and self.seed_threshold.value() else
             f"已选 {count} 种，按当日限购数量购买。" if enabled and count else
             "未选择种子，将跳过小铺。" if enabled else
             "开启自动购买后可选择种子，关闭时保留已选项。"
@@ -189,6 +230,9 @@ class ApHomePage(QWidget):
             load_settings(),
             home_auto_buy_seeds=self.auto_buy_seeds.isChecked(),
             home_seeds=seeds,
+            home_seed_threshold=self.seed_threshold.value(),
+            home_adjust_farm=self.adjust_farm.isChecked(),
+            home_crop_ratios={k: v.value() for k, v in self.crop_ratios.items() if v.value()},
             home_auto_add_seeds=self.auto_add_seeds.isChecked(),
             home_shiny_treasure=self.shiny_treasure.isChecked(),
             order_submit_normal=self.order_submit_normal.isChecked(),

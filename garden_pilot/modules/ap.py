@@ -208,3 +208,6 @@ class ApModule(BaseGameModule):
 
     def bundle_dirs(self) -> tuple[tuple[str, str], ...]:
         return (("ap/vendor", "garden_pilot/ap/vendor"),)
+
+    def bundle_hidden_imports(self) -> tuple[str, ...]:
+        return ("scipy.optimize", "scipy.sparse")
