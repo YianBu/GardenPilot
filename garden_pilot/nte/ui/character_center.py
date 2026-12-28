@@ -15,6 +15,7 @@ from PySide6.QtGui import QDesktopServices, QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QCompleter,
     QDialog,
@@ -1204,7 +1205,12 @@ class NteTeamManagerPage(QWidget):
         preset_title = QLabel("队伍方案")
         preset_title.setObjectName("sectionTitle")
         preset_header.addWidget(preset_title)
-        preset_hint = QLabel("固定后自动战斗直接采用此方案，无需等待特征识别。")
+        self.auto_match = QCheckBox("自动匹配方案")
+        self.auto_match.setToolTip("开启会取消固定队伍。再次固定方案会关闭自动匹配。")
+        self.auto_match.clicked.connect(self._toggle_auto_match)
+        preset_header.addWidget(self.auto_match)
+        preset_hint = QLabel("全队成员一致即可匹配，顺序不限。未匹配时使用角色默认出招表。")
+        preset_hint.setWordWrap(True)
         preset_hint.setObjectName("hint")
         preset_header.addWidget(preset_hint)
         preset_header.addStretch(1)
@@ -1316,7 +1322,7 @@ class NteTeamManagerPage(QWidget):
         editor_layout.addLayout(slot_grid)
         bottom_hint = QLabel(
             "点击「应用方案」可更新方案中各角色绑定的出招表（未指定出招表则保持原配置）。"
-            "点击「固定」后自动战斗直接采用此阵容。"
+            "点击「固定」将关闭自动匹配，直接按号位使用此阵容。"
         )
         bottom_hint.setObjectName("hint")
         bottom_hint.setWordWrap(True)
@@ -1340,6 +1346,8 @@ class NteTeamManagerPage(QWidget):
         if refresh_options:
             self._reload_slot_options()
         presets = self.manager.get_team_presets()
+        with QSignalBlocker(self.auto_match):
+            self.auto_match.setChecked(bool(self.manager.get_team_selection()["auto_match"]))
         if selected_id is None:
             selected_id = self.current_preset_id
             if not any(p.get("id") == selected_id for p in presets):
@@ -1477,7 +1485,23 @@ class NteTeamManagerPage(QWidget):
         self.changed.emit()
         self._feedback(f"已更新 {len(applied)} 位角色的出招表。")
 
+    def _toggle_auto_match(self, enabled: bool) -> None:
+        try:
+            self.manager.set_auto_match_team(enabled)
+        except OSError as exc:
+            self._feedback(f"保存自动匹配设置失败：{exc}")
+        else:
+            self._feedback("已开启自动匹配，取消固定队伍。" if enabled else "已关闭自动匹配。")
+        self.refresh(self.current_preset_id, refresh_options=False)
+
     def _toggle_fixed(self) -> None:
+        try:
+            self._save_fixed()
+        except OSError as exc:
+            self.refresh(self.current_preset_id, refresh_options=False)
+            self._feedback(f"保存固定队伍失败：{exc}")
+
+    def _save_fixed(self) -> None:
         preset = self._current_preset()
         if preset is None:
             return

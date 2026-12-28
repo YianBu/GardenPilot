@@ -168,8 +168,9 @@ def sync_character_center(settings=None, on_log: Callable[[str], None] | None = 
     try:
         with _LOCK:
             manager = _manager()
-            fixed = manager.get_fixed_team()
-            if fixed.get("enabled"):
+            selection = manager.get_team_selection()
+            if selection["fixed_slots"]:
+                fixed = {"slots": selection["fixed_slots"]}
                 detail = _fixed_team_summary(manager, fixed)
                 _emit(on_log, f"角色循环：角色中心固定阵容 {detail}")
                 slots = [
@@ -187,6 +188,8 @@ def sync_character_center(settings=None, on_log: Callable[[str], None] | None = 
                 if isinstance(profile, dict)
             )
             if feature_count > 0:
+                if selection["auto_match"]:
+                    _emit(on_log, "角色循环：按全队成员自动匹配方案，未匹配时使用角色默认出招表")
                 _emit(
                     on_log,
                     "角色循环：角色中心特征自动识别"

@@ -1212,9 +1212,9 @@ def check_nte_character_center() -> None:
     ), "NTE external character aliases leaked into sys.modules['src']"
     for expected in ("builtin:adler", "builtin:hotori", "builtin:zero"):
         assert expected in ids, expected
-    from nte_combat.char.core.CharFactory import get_char_by_impl_id
+    from nte_combat.char.core.CharFactory import get_char_by_id
 
-    probe_char = get_char_by_impl_id(object(), 0, "builtin:adler")
+    probe_char = get_char_by_id(object(), 0, "", impl_id="builtin:adler")
     assert probe_char.__class__.__name__ == "Adler", probe_char
     assert probe_char.impl_id == "builtin:adler", probe_char.impl_id
 
@@ -1339,6 +1339,14 @@ def check_nte_character_center() -> None:
             assert alias_entry is not None, char_registry.get_external_errors()
             assert issubclass(alias_entry.char_cls, BaseChar)
 
+            manager.set_auto_match_team(True)
+            assert manager.get_team_selection() == {"auto_match": True, "fixed_slots": []}
+            assert not manager.get_fixed_team()["enabled"]
+            auto_logs: list[str] = []
+            character_center.sync_character_center(None, auto_logs.append)
+            assert any("自动匹配" in entry for entry in auto_logs), auto_logs
+            assert manager.apply_team_preset(preset["id"], fixed=True) is not None
+            assert manager.get_team_selection()["auto_match"] is False
             assert manager.clear_fixed_team_preset() is True
             manager.delete_character(char_id)
             generic_logs: list[str] = []
