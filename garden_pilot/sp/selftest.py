@@ -1479,14 +1479,14 @@ def check_sp_training_entry_energy() -> None:
     try:
         training_vision._balance_span = lambda task, frame: None
         training_vision._balance = (
-            lambda task, frame, x: 187 if x == 1623 else (165 if x == 1571 else None)
+            lambda task, frame, x: (187, 260) if x == 1623 else ((165, 260) if x == 1571 else (None, None))
         )
-        assert training_vision._entry_balance(None, None) == 187
-        assert training_vision._list_balance(None, None) == 165
-        training_vision._balance_span = lambda task, frame: 201
-        training_vision._balance = lambda task, frame, x: 98
-        assert training_vision._entry_balance(None, None) == 201
-        assert training_vision._list_balance(None, None) == 201
+        assert training_vision._entry_balance(None, None) == (187, 260)
+        assert training_vision._list_balance(None, None) == (165, 260)
+        training_vision._balance_span = lambda task, frame: (201, 260)
+        training_vision._balance = lambda task, frame, x: (98, 240)
+        assert training_vision._entry_balance(None, None) == (201, 260)
+        assert training_vision._list_balance(None, None) == (201, 260)
     finally:
         training_vision._balance_span, training_vision._balance = old_span, old_balance
     # 目标页识别与入场页识别都改用宽幅优先读数。

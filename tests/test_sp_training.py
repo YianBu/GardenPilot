@@ -434,19 +434,19 @@ class CoffeeAutoTests(unittest.TestCase):
         self.assertEqual(coffee.COSTS, (4, 6, 15, 20))
         self.assertEqual(coffee.COST, 20)
         for cost in coffee.COSTS:
-            ready = coffee.Reward("ready", 80, cost, (1236, 990), 0, True)
-            paid = coffee.Reward("paid", 80 - cost, 0, None, cost * 1000)
+            ready = coffee.Reward("ready", 80, 360, cost, (1236, 990), 0, True)
+            paid = coffee.Reward("paid", 80 - cost, 360, 0, None, cost * 1000)
             self.assertTrue(coffee._claimable(ready), cost)
             self.assertTrue(coffee.verified(ready, paid), cost)
-            self.assertFalse(coffee.verified(ready, coffee.Reward("paid", 79, 0, None, cost * 1000)))
-        self.assertFalse(coffee._claimable(coffee.Reward("ready", 80, 2, (1236, 990), 0, True)))
+            self.assertFalse(coffee.verified(ready, coffee.Reward("paid", 79, 360, 0, None, cost * 1000)))
+        self.assertFalse(coffee._claimable(coffee.Reward("ready", 80, 360, 2, (1236, 990), 0, True)))
 
     def test_claim_once_returns_checked_cost(self):
         scope = SimpleNamespace(assert_clear=Mock(), begin=Mock(return_value="t"),
                                 confirm=Mock(), mark_uncertain=Mock())
         journal = SimpleNamespace(coffee_reward=lambda: scope)
-        ready = coffee.Reward("ready", 40, 15, (1236, 990), 0, True)
-        paid = coffee.Reward("paid", 25, 0, None, 15000)
+        ready = coffee.Reward("ready", 40, 360, 15, (1236, 990), 0, True)
+        paid = coffee.Reward("paid", 25, 360, 0, None, 15000)
         reads = iter([ready, ready, ready, paid, paid])
         task = SimpleNamespace(config={"领取次数": reward_budget.AUTO_CLAIMS, "部分领取次数": 1},
                                sleep=Mock(), info_set=Mock())
@@ -458,7 +458,7 @@ class CoffeeAutoTests(unittest.TestCase):
         cost = coffee.claim_once(task, native, lease, journal, lambda why=None: next(reads), Mock(),
                                  budget=75 * 20)
         self.assertEqual(cost, 15)
-        self.assertEqual(task._coffee_last_energy, 25)
+        self.assertEqual(task._coffee_last_energy, coffee.Balance(25, 360))
         native.click_client.assert_called_once()
         scope.confirm.assert_called_once()
 

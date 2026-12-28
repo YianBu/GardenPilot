@@ -13,6 +13,7 @@ from garden_pilot.sp.settings import SpSettings, daily_actions
 
 engine_config.prepare_paths()
 from sp_engine.daily_flow import failure
+from sp_engine.daily_observation import Balance
 from sp_engine.daily_flow.modules import hotel_bail, hotel_door, hotel_free, hotel_progress, hotel_walk
 from sp_engine.daily_flow.modules import hotel_reward as reward
 
@@ -56,10 +57,11 @@ class HotelEntryEnergyTests(unittest.TestCase):
 
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         for words, expected in ((["0/240"], 0), (["59 / 240+"], 59), (["60/240"], 60),
-                                (["99/120"], None), (["45/240", "145/240"], None), ([], None)):
+                                (["99/120"], 99), (["99/121"], None), (["45/240", "145/240"], None), ([], None)):
             boxes = [SimpleNamespace(name=t, x=400, y=60, width=120, height=48) for t in words]
             task = SimpleNamespace(ocr=lambda **kw: boxes)
-            self.assertEqual(reward.entry_energy(frame, task), expected)
+            self.assertEqual(reward.entry_energy(frame, task), None if expected is None else
+                             Balance(expected, 120 if words == ["99/120"] else 240))
 
     def _entry_fixture(self, label, readings):
         import numpy as np
@@ -84,7 +86,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
             self.enterContext(patch.object(owner, key, return_value=value))
         self.enterContext(patch.object(hotel.hotel_fight, "RoomPlayer")).return_value.step.return_value = {"page": "other"}
         self.enterContext(patch.object(hotel, "FrameGate")).return_value.accept.side_effect = lambda f, *a, **kw: f
-        self.enterContext(patch.object(reward, "entry_energy", side_effect=readings))
+        self.enterContext(patch.object(reward, "entry_energy", side_effect=[Balance(n, 240) if n is not None else None for n in readings]))
         return task, native
 
     def test_short_before_renewal_returns_home_without_entering_or_training(self):
@@ -245,22 +247,22 @@ class AutoRewardTests(unittest.TestCase):
         def read_offer(frame, task, multiple):
             calls.append(multiple)
             cost = reward.BUTTONS[multiple][0]
-            return reward.Offer(reward.energy(frame, task), cost, (10, 20), multiple)
+            return reward.Offer(*reward.energy(frame, task), cost, (10, 20), multiple)
 
         with patch.object(reward, '_text', side_effect=self._texts), \
                 patch.object(reward, 'read_offer', side_effect=read_offer):
-            with patch.object(reward, 'energy', return_value=120):
+            with patch.object(reward, 'energy', return_value=Balance(120, 240)):
                 offer = reward.detect_offer('f', None)
             self.assertIsInstance(offer, reward.Offer)
             self.assertEqual(offer.multiple, reward.special.REWARD_MULT_DOUBLE)
             self.assertEqual(offer.cost, 120)
-            with patch.object(reward, 'energy', return_value=119):
+            with patch.object(reward, 'energy', return_value=Balance(119, 240)):
                 offer = reward.detect_offer('f', None)
             self.assertEqual(offer.multiple, reward.special.REWARD_MULT_SINGLE)
             self.assertEqual(offer.cost, 60)
-            with patch.object(reward, 'energy', return_value=59):
+            with patch.object(reward, 'energy', return_value=Balance(59, 240)):
                 offer = reward.detect_offer('f', None)
-            self.assertEqual(offer, reward.Short(59))
+            self.assertEqual(offer, reward.Short(59, 240))
             with patch.object(reward, 'energy', return_value=None):
                 self.assertIsNone(reward.detect_offer('f', None))
         self.assertEqual(calls, [reward.special.REWARD_MULT_DOUBLE, reward.special.REWARD_MULT_SINGLE])
@@ -268,16 +270,16 @@ class AutoRewardTests(unittest.TestCase):
     @patch.object(reward, 'popup', return_value=True)
     def test_detect_offer_rejects_stale_multiple(self, _popup):
         def read_offer(frame, task, multiple):
-            return reward.Offer(130, 60, (10, 20), multiple)  # 130 实际应选双倍
+            return reward.Offer(130, 240, 60, (10, 20), multiple)  # 130 实际应选双倍
 
         with patch.object(reward, '_text', side_effect=self._texts), \
                 patch.object(reward, 'read_offer', side_effect=read_offer), \
-                patch.object(reward, 'energy', return_value=119):
+                patch.object(reward, 'energy', return_value=Balance(119, 240)):
             self.assertIsNone(reward.detect_offer('f', None))
 
     def test_claim_once_short_below_60(self):
         journal = FakeJournal()
-        with patch.object(reward, 'detect_offer', return_value=reward.Short(40)):
+        with patch.object(reward, 'detect_offer', return_value=reward.Short(40, 240)):
             spent, problem = reward.claim_once(_claim_task(), SimpleNamespace(), journal, lambda: object(), lambda: None)
         self.assertIsNone(spent)
         self.assertEqual(problem, '精力 40 不够单倍的 60，未领取住宿激励')
@@ -291,8 +293,8 @@ class AutoRewardTests(unittest.TestCase):
         def text(frame, task, box):
             return '已获得' if box == reward.RECEIVED else ''
 
-        with patch.object(reward, 'detect_offer', return_value=reward.Offer(240, 120, (1355, 760), '双倍领取')), \
-                patch.object(reward, 'energy', return_value=120), \
+        with patch.object(reward, 'detect_offer', return_value=reward.Offer(240, 240, 120, (1355, 760), '双倍领取')), \
+                patch.object(reward, 'energy', return_value=Balance(120, 240)), \
                 patch.object(reward, '_text', side_effect=text):
             spent, problem = reward.claim_once(_claim_task(), native, journal, lambda: object(), lambda: None)
         self.assertEqual((spent, problem), (120, ''))

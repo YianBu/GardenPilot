@@ -1340,17 +1340,18 @@ def run_hotel(task, native, lease, journal, receipt=None):
         previous = None
 
         if check_energy:
-            if previous_energy is not None and balance in (previous_energy, previous_energy + 1):
+            if (previous_energy is not None and balance is not None and balance.cap == previous_energy.cap
+                    and 0 <= balance.amount - previous_energy.amount <= 1):
                 energy_checked = True
-                task.info_set('旅馆入场精力', f'{balance}/240（{label}前）')
-                if balance < hotel_reward.MIN_COST:
-                    receipt.entry_short = balance
-                    return f'精力 {balance} 不足单次领奖所需的 {hotel_reward.MIN_COST}，已跳过旅馆。'
+                task.info_set('旅馆入场精力', f'{balance}（{label}前）')
+                if balance.amount < hotel_reward.MIN_COST:
+                    receipt.entry_short = balance.amount
+                    return f'精力 {balance.amount} 不足单次领奖所需的 {hotel_reward.MIN_COST}，已跳过旅馆。'
             else:
                 final_entry = label.startswith(('登记入住难度', '续订客房', '选人登记入住'))
                 # 登记前或只读到一帧低余额时多等两帧，避免动画遮挡或漏掉百位。
                 if energy_retries < 2 and (final_entry or any(
-                        v is not None and v < hotel_reward.MIN_COST for v in (previous_energy, balance))):
+                        v is not None and v.amount < hotel_reward.MIN_COST for v in (previous_energy, balance))):
                     previous, previous_energy = signature, balance
                     energy_retries += 1
                     task.sleep(.12)

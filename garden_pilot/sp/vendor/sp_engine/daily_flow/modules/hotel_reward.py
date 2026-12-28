@@ -10,6 +10,7 @@ import numpy as np
 from sp_engine.daily_flow.reconnect import monotonic, recoveries
 from sp_engine.daily_flow import reward_budget
 from sp_engine.daily_flow.contracts import ActionPlan
+from sp_engine.daily_flow.idle_balance import parse_balance
 from sp_engine.daily_flow.modules import hotel_special as special
 from sp_engine.daily_flow.ocr import read_region_words as _read
 
@@ -27,6 +28,7 @@ MIN_COST = min(cost for cost, _, _ in BUTTONS.values())
 @dataclass(frozen=True)
 class Offer:
     energy: int
+    cap: int
     cost: int
     point: tuple[int, int]
     multiple: str = ''
@@ -36,6 +38,7 @@ class Offer:
 class Short:
     """弹窗正常，但实时精力不足单倍 60，应当点「放弃」。"""
     energy: int
+    cap: int
 
 
 class _Changed(Exception):
@@ -53,7 +56,7 @@ def popup(frame, task):
 
 
 def entry_energy(frame, task):
-    """待办、旅馆大厅和登记页的精力位置不同，只认右上角明确的 N/240。"""
+    """待办、旅馆大厅和登记页的精力位置不同，只认右上角唯一的余额与上限。"""
     from sp_engine.daily_flow.modules import training_vision
 
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
@@ -76,8 +79,7 @@ def energy(frame, task):
     if not answers or len(answers) != 1:
         return None
     text, score = answers[0]
-    match = re.fullmatch(r'([0-9]{1,4})/[0-9]{2,3}', text.strip())
-    return int(match[1]) if match and score >= .90 else None
+    return parse_balance(text, digits=4) if score >= .90 else None
 
 
 def read_offer(frame, task, multiple):
@@ -89,7 +91,7 @@ def read_offer(frame, task, multiple):
             or not re.fullmatch(f'[xX×]{cost}', _text(frame, task, price)) or _text(frame, task, button) != multiple):
         return None
     left = energy(frame, task)
-    return None if left is None else Offer(left, cost, ((button[0]+button[2])//2, (button[1]+button[3])//2), multiple)
+    return None if left is None else Offer(*left, cost, ((button[0]+button[2])//2, (button[1]+button[3])//2), multiple)
 
 
 def choose_multiple(left):
@@ -112,11 +114,11 @@ def detect_offer(frame, task):
     left = energy(frame, task)
     if left is None:
         return None
-    multiple = choose_multiple(left)
+    multiple = choose_multiple(left.amount)
     if multiple is None:
-        return Short(left)
+        return Short(*left)
     offer = read_offer(frame, task, multiple)
-    if offer is None or choose_multiple(offer.energy) != multiple:
+    if offer is None or (offer.energy, offer.cap) != left or choose_multiple(offer.energy) != multiple:
         return None
     return replace(offer, multiple=multiple)
 
@@ -172,7 +174,7 @@ def claim_once(task, native, journal, read, guard):
         if getattr(native, 'point', None) is not None:
             seen = detect_offer(read(), task)
             if not (isinstance(seen, Offer) and seen.multiple == offer.multiple
-                    and seen.cost == offer.cost and seen.point == offer.point
+                    and seen.cap == offer.cap and seen.cost == offer.cost and seen.point == offer.point
                     and seen.energy in (offer.energy, offer.energy+1)):
                 raise _Changed
 
@@ -212,7 +214,10 @@ def claim_once(task, native, journal, read, guard):
                 if online != recoveries():
                     got = wrong = 0
                     online = recoveries()
-                now = energy(frame, task)
+                reading = energy(frame, task)
+                if reading and reading.cap != offer.cap:
+                    raise RuntimeError('精力上限前后不一致')
+                now = reading.amount if reading else None
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
                 if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点
                     deducted, wrong = deducted or now in (left, left+1), 0

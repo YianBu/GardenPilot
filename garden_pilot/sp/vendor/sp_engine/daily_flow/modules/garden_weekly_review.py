@@ -46,7 +46,7 @@ def _read_world_energy(task, native, gate, guard):
             value = weekly_review_runner._claim_world_energy(task, frame)
         except Exception:  # noqa: BLE001
             value = None
-    return value if isinstance(value, int) else None
+    return value.amount if value is not None else None
 
 
 class GardenWeeklyReviewModule:
