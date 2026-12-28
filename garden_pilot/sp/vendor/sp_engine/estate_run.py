@@ -1,4 +1,6 @@
 """单轮地产任务。每次动作前切换等待状态，后续只能用新画面确认。"""
+from dataclasses import replace
+
 from sp_engine.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, View, clock, delta, pair
 
 ESC = 'Esc'
@@ -58,6 +60,16 @@ def _grown(old, view, elapsed: float) -> bool:
     if None in view.amount or None in old.amount or None in old.rate:
         return False
     return all(0 <= b - a <= rate * max(elapsed, 0) / 60 + 2 if rate > 0 else a == b
+               for a, b, rate in zip(old.amount, view.amount, old.rate))
+
+
+def income_progress(old, view, elapsed):
+    """限日常入页和发送前复读。只允许按已读速率自然增加，面板其他字段须完全相同。"""
+    if (old is None or old.page != ESTATE or not old.ready or not view.ready
+            or old.stage is None or None in old.balance or old.milestone_ready is None
+            or not 0 < elapsed <= 10 or replace(view, amount=old.amount) != old):
+        return False
+    return all(0 <= b - a <= (rate * elapsed / 60 + 2 if rate > 0 else 0)
                for a, b, rate in zip(old.amount, view.amount, old.rate))
 
 
@@ -240,6 +252,14 @@ class EstateRun:
         previous = self.session.last
         previous_time = self.session.last_time
         stable = self.session.feed(view, now, real_now=real_now).page
+        if (self.income_status_only and self._entry() and stable == UNKNOWN
+                and previous_time is not None and income_progress(previous, view, real_now - previous_time)):
+            stable = ESTATE
+        if self._entry() and view.page == ESTATE and view != PARTIAL:
+            # 转场帧的拒绝原因不能覆盖后续已读到的地产页。
+            self.last_reject = None
+            if stable == UNKNOWN and previous is not None and previous.page == ESTATE:
+                self.last_reject = (self._stage(), '收益或面板读数不稳定', 1, 1, now - self.stage_start)
         self._count(view, now, self._stage())
         while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
                 and now < self.entry_end and stable not in (HOME, MENU)

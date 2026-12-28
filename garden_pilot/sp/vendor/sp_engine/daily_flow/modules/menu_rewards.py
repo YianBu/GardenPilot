@@ -176,6 +176,8 @@ def _selected_level(frame, task):
         texts = [word.text for word in words]
         seen.append((f'{left}:{right}', texts))
         digits = [text for text in texts if re.fullmatch('[1-9][0-9]{0,2}', text)]
+        if len(digits) > 1:
+            return None, seen
         if len(digits) == 1:
             return int(digits[0]), seen
     return None, seen
@@ -254,20 +256,31 @@ def read_achievement(frame, task, hit):
             _diag(task, f'未认出成就总览：达成总数模板未命中且 OCR 未读到该文字，词数={len(words)}',
                   key=DIAG_ACHIEVEMENT)
             return Snapshot()
-        _diag(task, f'达成总数模板命中但 OCR 没读到，词={[w.text for w in words][:12]}', key=DIAG_ACHIEVEMENT)
-        return Snapshot()
+        # 模板命中后再单独识别标题，不能仅凭模板与一张空白 OCR 结果判为已领。
+        if not any(w.text == '达成总数' for w in _words(frame[900:1000, 80:280], task)):
+            _diag(task, '达成总数局部复核未通过', key=DIAG_ACHIEVEMENT)
+            return Snapshot()
     bad = next((w.text for w in words if any(key in w.text for key in ('商城', '破幕', '购买', '消耗', '确认', '取消'))), None)
     if bad is not None:
         _diag(task, f'成就页出现干扰词 {bad!r}', key=DIAG_ACHIEVEMENT)
         return Snapshot()
     buttons = [w for w in words if '领取' in w.text]
     if not buttons:
+        if button_state(frame, 1754, 988) == 'ready':
+            _diag(task, '按钮仍亮但未读清文字', key=DIAG_ACHIEVEMENT)
+            return Snapshot()
         return page(ACHIEVEMENT, payload=('gone',))
     if len(buttons) != 1 or buttons[0].text not in CLAIM_ALL:
         _diag(task, f'领取按钮不唯一或文字不认识：{[w.text for w in buttons]}', key=DIAG_ACHIEVEMENT)
         return Snapshot()
     button = buttons[0]
     x, y = round(button.x*1920), round(button.y*1080)
+    if not (1650 <= x <= 1830 and 930 <= y <= 1030):
+        _diag(task, '领取文字不在右下角按钮区域', key=DIAG_ACHIEVEMENT)
+        return Snapshot()
+    # 多帧定位常在 (1753,988) 与 (1754,988) 间跳动。只归一已落在按钮中心附近的坐标。
+    if abs(x-1754) <= 6 and abs(y-988) <= 6:
+        x, y = 1754, 988
     near = [w.text for w in words if w is not button and abs(w.x*1920-x) < 170 and abs(w.y*1080-y) < 40]
     if near:
         _diag(task, f'按钮旁有其它文字 {near}', key=DIAG_ACHIEVEMENT)

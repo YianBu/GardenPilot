@@ -7,7 +7,7 @@ from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.daily_flow.actions import check_task_runtime
 from sp_engine.daily_flow.contracts import ActionPlan
 from sp_engine.estate import ESTATE, pair
-from sp_engine.estate_run import BONUS, ESC, INCOME, PARTIAL, button
+from sp_engine.estate_run import BONUS, ESC, INCOME, PARTIAL, button, income_progress
 
 
 @dataclass
@@ -76,7 +76,8 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 tick_view = replace(view, milestone_ready=False)
             pending = flow.pending
             notes_before = len(flow.notes)
-            action = flow.tick(tick_view, monotonic(), real_now=reconnect.wall_time())
+            observed_at = reconnect.wall_time()
+            action = flow.tick(tick_view, monotonic(), real_now=observed_at)
             if locked_milestone:
                 if BONUS not in locked_actions:
                     locked_actions.append(BONUS)
@@ -107,11 +108,8 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                         if action == ESC:
                             if current.page != view.page:
                                 raise RuntimeError('返回前页面变化，本次未发送。')
-                        elif (action == INCOME and getattr(flow, 'income_status_only', False)):
-                            # 收益仍可领取、阶段及里程碑状态未变化才允许使用当前帧的真实按钮。
-                            if not (current.page == ESTATE and current.ready and view.ready
-                                    and view.stage is not None and current.stage == view.stage
-                                    and current.milestone_ready == view.milestone_ready):
+                        elif (mutating and view.ready and getattr(flow, 'income_status_only', False)):
+                            if current != view and not income_progress(view, current, reconnect.wall_time() - observed_at):
                                 raise RuntimeError('点击前地产状态已变化，本次未点击。')
                         elif (current != view and not (
                                 action == BONUS and current.cooldown is not None

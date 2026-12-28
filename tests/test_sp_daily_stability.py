@@ -1,0 +1,68 @@
+"""日常地产增长与成就按钮抖动的离线回归。"""
+from dataclasses import replace
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from garden_pilot.sp import engine_config
+
+engine_config.prepare_paths()
+from sp_engine.estate import ESTATE, View
+from sp_engine.estate_run import EstateRun, INCOME, ESC, income_progress
+from sp_engine.daily_flow.modules import menu_rewards as menu
+from sp_engine.daily import Word
+
+
+class EstateGrowthTests(unittest.TestCase):
+    base = View(ESTATE, (3838, 204), (220, 0), (395290, 394492), True, stage=2, milestone_ready=False)
+
+    def test_daily_income_once_then_wait_for_cooldown(self):
+        flow = EstateRun(0, stop_uncertain=True, income_status_only=True)
+        flow._send('地产', ESTATE, 0)
+        flow.tick(flow.observe(View(), ['未确认 · 标题证据缺失']), 8)
+        self.assertIsNone(flow.tick(self.base, 11))
+        self.assertEqual(flow.tick(replace(self.base, amount=(3849, 204)), 14), INCOME)
+        self.assertFalse(flow.diagnosis())
+        flow.dispatched(INCOME, 15)
+        self.assertIsNone(flow.tick(replace(self.base, amount=(3855, 204)), 16))
+        paid = replace(self.base, amount=(0, 0), available=False, cooldown=600)
+        self.assertIsNone(flow.tick(paid, 17))
+        self.assertEqual(flow.tick(replace(paid, cooldown=599), 18), ESC)
+        self.assertIsNone(flow.pending)
+
+    def test_unsafe_changes_do_not_enable_action(self):
+        for change in [dict(amount=(3837, 204)), dict(amount=(4000, 204)), dict(amount=(3839, 205)),
+                       dict(stage=3), dict(rate=(221, 0)), dict(balance=(1, 2)), dict(milestone_ready=True),
+                       dict(red=True), dict(available=False), dict(amount=(None, 204))]:
+            self.assertFalse(income_progress(self.base, replace(self.base, **change), 3), change)
+        for elapsed in (-1, 0, 11):
+            self.assertFalse(income_progress(self.base, replace(self.base, amount=(3839, 204)), elapsed))
+
+
+class MenuTests(unittest.TestCase):
+    def setUp(self):
+        self.frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        self.frame[970:1008, 1660:1840] = 240
+        self.total = Word('达成总数', .09, .9)
+
+    def read(self, words, local=()):
+        with patch.object(menu, '_achievement_words', return_value=words), patch.object(menu, '_words', return_value=local):
+            return menu.read_achievement(self.frame, Mock(), Mock(return_value=True))
+
+    def test_achievement_center_requires_matching_text(self):
+        views = []
+        for x in (1753, 1754, 1755):
+            button = Word('全部领取', x/1920, 988/1080)
+            views.append(self.read([self.total, button], [button]))
+        self.assertEqual(views[0].target('achievement_claim').point, (1754, 988))
+        self.assertEqual(len(set(views)), 1)
+        for words in ([self.total], [self.total, button], [self.total, button, Word('购买', .5, .6)],
+                      [self.total, Word('全部领取', .5, .5)], []):
+            self.assertEqual(self.read(words).page, menu.Snapshot().page)
+
+    def test_reputation_wider_crop_and_conflicting_levels(self):
+        with patch.object(menu, '_words', side_effect=[[], [Word('43', .5, .5)]]):
+            self.assertEqual(menu._selected_level(self.frame, Mock())[0], 43)
+        with patch.object(menu, '_words', return_value=[Word('43', .5, .5), Word('44', .5, .4)]):
+            self.assertIsNone(menu._selected_level(self.frame, Mock())[0])
