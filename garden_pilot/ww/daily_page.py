@@ -13,7 +13,8 @@ from __future__ import annotations
 import re
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QSize
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
@@ -34,6 +36,9 @@ from PySide6.QtWidgets import (
 
 from ..ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ..ui_theme import page_qss
+from .paths import ENGINE_DIR
+from .engine.src.task.boss_catalog import DISPLAY, LABELS
+from .settings import fourc_options
 from .settings import (
     FARM_CULTIVATION,
     FARM_FORGERY,
@@ -149,6 +154,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
     """鸣潮（WW）· 每日任务完整流程页。"""
 
     run_requested = Signal()
+    fusion_requested = Signal()
     stop_requested = Signal()
     progress_game = "wuthering"
     daily_live_steps = ("launch", "login", "monthly")
@@ -367,6 +373,27 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         extra_grid.addWidget(self.echo_box_check, 1, 1)
         extra_grid.addWidget(self.exit_check, 2, 0)
         editor_layout.addLayout(extra_grid)
+        self.fourc_row = QWidget()
+        fourc = QHBoxLayout(self.fourc_row)
+        fourc.setContentsMargins(0, 0, 0, 0)
+        self.fourc_target = QComboBox()
+        self.fourc_target.setIconSize(QSize(32, 32))
+        self.fourc_target.setMinimumContentsLength(10)
+        self.fourc_target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.fourc_target.addItem("默认 · 讨伐强敌第 1 项（序号）", "")
+        folder = ENGINE_DIR / "assets" / "templates"
+        portraits = {p.name.split("_1920x1080_")[0]: p for p in folder.glob("boss_picker_*.png")}
+        for key, mode, number, name in fourc_options():
+            path = portraits.get(f"boss_picker_{key.split(':')[0]}_{number:02}")
+            icon = QIcon(QPixmap(str(path)).copy(0, 0, 112, 112)) if path else QIcon()
+            self.fourc_target.addItem(icon, f"{LABELS[mode]} · {DISPLAY.get(name, name)}", key)
+        self.fourc_target.setToolTip("头像定位需要简体中文客户端。默认选项沿用原有序号。")
+        fourc.addWidget(self.fourc_target, 1)
+        self.fourc_count = QSpinBox()
+        self.fourc_count.setRange(1, 10000)
+        self.fourc_count.setSuffix(" 次")
+        fourc.addWidget(self.fourc_count)
+        editor_layout.addWidget(self.fourc_row)
         editor_layout.addStretch(1)
         self.editor.setVisible(False)
         config_layout.addWidget(self.editor)
@@ -409,6 +436,9 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_button.clicked.connect(lambda: self.run_requested.emit())
         action_layout.addWidget(self.run_button)
+        self.fusion_button = QPushButton("手动标准融合…")
+        self.fusion_button.clicked.connect(self._confirm_fusion)
+        action_layout.addWidget(self.fusion_button)
         self.stop_button = QPushButton("停止")
         self.stop_button.setObjectName("stop")
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -431,6 +461,15 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self.garden_check.setChecked(bool(settings.get("check_garden", True)))
         self.merge_check.setChecked(bool(settings.get("merge_echo", False)))
         self.fourc_check.setChecked(bool(settings.get("farm_4c", False)))
+        key = settings.get("fourc_target", "")
+        if self.fourc_target.findData(key) < 0:
+            self.fourc_target.addItem("目标无效，请重新选择", key)
+        self.fourc_target.setCurrentIndex(self.fourc_target.findData(key))
+        self.fourc_count.setValue(settings.get("fourc_count", 10000))
+        self.fourc_row.setVisible(self.fourc_check.isChecked())
+        self.fourc_check.toggled.connect(self.fourc_row.setVisible)
+        self.fourc_target.currentIndexChanged.connect(self._on_config_changed)
+        self.fourc_count.valueChanged.connect(self._on_config_changed)
         self.echo_box_check.setChecked(bool(settings.get("echo_box", False)))
         self.exit_check.setChecked(bool(settings.get("exit_after", False)))
 
@@ -488,6 +527,28 @@ class WwDailyPage(DailyFlowMixin, QWidget):
                 return value
         return FARM_CULTIVATION
 
+    def _confirm_fusion(self):
+        if self._running:
+            return
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("鸣潮 · 手动标准融合")
+        dialog.setText("融合会永久消耗未锁定的声骸，包括没有标为弃置的声骸。")
+        dialog.setInformativeText("仅支持简体中文客户端。请先进入大世界并锁定所有要保留的声骸。"
+                                  "本次将连续融合到剩余材料不足 5 件，结束后停留在标准融合页。")
+        check = QCheckBox("我已锁定要保留的声骸，确认本次融合")
+        dialog.setCheckBox(check)
+        cancel = dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        start = dialog.addButton("开始融合", QMessageBox.ButtonRole.AcceptRole)
+        start.setEnabled(False)
+        check.toggled.connect(start.setEnabled)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        confirmed = dialog.clickedButton() is start and check.isChecked()
+        dialog.deleteLater()
+        if confirmed and not self._running:
+            self.fusion_requested.emit()
+
     def _on_config_changed(self, *_args) -> None:
         save_settings(self.settings())
         self._refresh_config_summary()
@@ -525,7 +586,7 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         if self.merge_check.isChecked():
             extras.append("融合已弃置声骸")
         if self.fourc_check.isChecked():
-            extras.append("刷取 4C 声骸")
+            extras.append(f"4C · {self.fourc_target.currentText()} × {self.fourc_count.value()}")
         if self.echo_box_check.isChecked():
             extras.append("使用声骸箱子补足日常")
         if self.exit_check.isChecked():
@@ -545,6 +606,8 @@ class WwDailyPage(DailyFlowMixin, QWidget):
                 "check_garden": self.garden_check.isChecked(),
                 "merge_echo": self.merge_check.isChecked(),
                 "farm_4c": self.fourc_check.isChecked(),
+                "fourc_target": self.fourc_target.currentData(),
+                "fourc_count": self.fourc_count.value(),
                 "echo_box": self.echo_box_check.isChecked(),
                 "exit_after": self.exit_check.isChecked(),
             }
@@ -634,6 +697,12 @@ class WwDailyPage(DailyFlowMixin, QWidget):
     def set_running(self, running: bool) -> None:
         """由 GardenWindow 在每日引擎启动 / 结束时调用。"""
         running = bool(running)
+        self.fusion_button.setEnabled(not running)
+        if getattr(self, "_manual_fusion", False):
+            self._running = running
+            self._flow_started = False
+            self.edit_button.setEnabled(not running)
+            return
         if running:
             if self._editing:
                 self._toggle_editor()

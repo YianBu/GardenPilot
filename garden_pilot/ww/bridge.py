@@ -386,14 +386,24 @@ def run_engine(
     results: list | None = None,
     on_launcher_frame=None,
 ) -> bool:
-    """Run one engine task. mode is 'daily' or 'character'."""
+    """Run one engine task. Manual fusion requires a fresh, non-persisted confirmation."""
+    if mode not in ("daily", "character", "ww_fusion"):
+        raise ValueError("不支持的鸣潮任务")
+    if mode == "ww_fusion":
+        if settings.pop("_confirmed_standard_fusion", None) is not True:
+            on_log("缺少本次标准融合确认，未执行。")
+            return False
+        if find_game_window("wuthering") is None:
+            on_log("请先进入鸣潮大世界，锁定需保留的声骸后再确认。")
+            return False
     _clear_nte_src_aliases()
     for path in (str(ENGINE_DIR), str(RUNTIME_DIR)):
         if path not in sys.path:
             sys.path.insert(0, path)
     # 本周乐园已完成时 prepare_configs 不会把它加入引擎附加任务，后续几天直接跳过。
     seed_engine_configs()
-    prepare_configs(settings)
+    if mode != "ww_fusion":
+        prepare_configs(settings)
     tail_stop = threading.Event()
     watch_done = threading.Event()
     watchers = []
@@ -446,6 +456,9 @@ def run_engine(
         engine_config = _engine_config()
         if find_game_window("wuthering") is not None:
             ensure_window_size(on_log)
+        elif mode == "ww_fusion":
+            on_log("鸣潮窗口已关闭，已取消本次融合。")
+            return False
         else:
             kuro_launcher = find_wuthering_kuro_launcher()
             if kuro_launcher:
@@ -516,6 +529,9 @@ def run_engine(
         start_watcher(watch_stop)
 
         task_class = AutoCombatTask if mode == "character" else DailyTask
+        if mode == "ww_fusion":
+            from src.task.MergeEchoTask import MergeEchoTask
+            task_class = MergeEchoTask
         task = None
         try:
             if mode == "character":
@@ -562,6 +578,22 @@ def run_engine(
 
             start_watcher(stop_later)
             app.run_task(task or task_class)
+        elif mode == "ww_fusion":
+            if task is None:
+                raise RuntimeError("未连接标准融合任务")
+            task.manual_fusion_complete = False
+            task.manual_fusion_requested = True
+            try:
+                app.run_task(task)
+            finally:
+                task.manual_fusion_requested = False
+            if not task.manual_fusion_complete or stop_event.is_set():
+                on_log("标准融合未核验结束，请在游戏内检查当前状态。")
+                return False
+            if results is not None:
+                from ..results import result
+                results.append(result(mode, "手动标准融合", "success", "已确认剩余材料不足 5 件", game="wuthering"))
+            on_log("手动标准融合已结束。")
         else:
             on_log("每日任务：启动完整流程")
             farm = settings.get("farm")

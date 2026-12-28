@@ -228,8 +228,8 @@ class WwEngineExecutor(StepExecutor):
         launching: bool = False,
         admin: bool = False,
     ) -> None:
-        report_label = "鸣潮每日" if mode == "daily" else "角色循环"
-        report_keys = ["daily"] if mode == "daily" else ["character"]
+        report_label = {"daily": "鸣潮每日", "ww_fusion": "鸣潮-手动标准融合", "character": "角色循环"}[mode]
+        report_keys = [mode]
         super().__init__(report_keys)
         self.owner = owner
         self.mode = mode
@@ -249,6 +249,9 @@ class WwEngineExecutor(StepExecutor):
                     "提示：自动启动游戏需要管理员权限，请以管理员身份运行 GardenPilot。"
                 )
         self.start_status = "正在启动游戏…" if launching else "启动鸣潮每日流程…"
+        if mode == "ww_fusion":
+            self.launch_notices.clear()
+            self.start_status = "正在核对标准融合页面…"
         self.worker: WwEngineWorker | None = None
 
     @property
@@ -312,7 +315,11 @@ class WwEngineExecutor(StepExecutor):
         super().mark_stopping(target)
 
     def set_ui_running(self, running: bool) -> None:
+        if self.daily_page is not None:
+            self.daily_page._manual_fusion = self.mode == "ww_fusion"
         set_ww_daily_ui_running(self.owner, self.daily_page, running)
+        if not running and self.daily_page is not None:
+            self.daily_page._manual_fusion = False
 
     def set_status_text(self, text: str) -> None:
         if self.status_label is not None:

@@ -1025,7 +1025,7 @@
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
     "nte/combat_vendor": "203:981451bb1f79f7746ea4f3ec8d7af82dfdb8871df4fa6b521a69bb3d97b6e690",
     "sp/vendor": "742:3d2f6d05f30ff7f979db541896d07ebfbf96a3ced01ae9f787b551d4972b2bdc",
-    "ww/engine": "480:bdbfa4c0c28a42f899304246a0f1ad5b205133e117aa24a91604914a48b5451a"
+    "ww/engine": "481:9907d0b9c17dbe9563daa3071c7f0bff4482f386aa67186198d9e1fd988f162d"
   },
   "log_translation": {
     "dna_engine_runner": [
@@ -9293,6 +9293,8 @@
         "farm": "Cultivation Target",
         "farm_4c": false,
         "forgery_index": 1,
+        "fourc_count": 10000,
+        "fourc_target": "",
         "iuno_c6": false,
         "loop_seconds": 60,
         "material": "Shell Credit",
@@ -9647,6 +9649,8 @@
           "farm": "Tacet Suppression",
           "farm_4c": false,
           "forgery_index": 1,
+          "fourc_count": 10000,
+          "fourc_target": "",
           "iuno_c6": false,
           "loop_seconds": 60,
           "material": "Shell Credit",
@@ -9666,6 +9670,8 @@
           "farm": "Tacet Suppression",
           "farm_4c": false,
           "forgery_index": 1,
+          "fourc_count": 10000,
+          "fourc_target": "",
           "iuno_c6": false,
           "loop_seconds": 60,
           "material": "Shell Credit",
@@ -9685,6 +9691,8 @@
           "farm": "Tacet Suppression",
           "farm_4c": false,
           "forgery_index": 1,
+          "fourc_count": 10000,
+          "fourc_target": "",
           "iuno_c6": false,
           "loop_seconds": 60,
           "material": "Shell Credit",
@@ -9730,6 +9738,22 @@
       "resolved_class": "garden_pilot.ww.runner.GardenRunner",
       "weekly": true,
       "weekly_day": 0
+    },
+    {
+      "badge": "手动",
+      "description": "仅限手动确认后运行，连续融合未锁定声骸，无法撤销。",
+      "factory": null,
+      "game": "wuthering",
+      "group": "其他",
+      "key": "ww_fusion",
+      "kind": "engine",
+      "module": "wuthering",
+      "name": "鸣潮-手动标准融合",
+      "requires_foreground": false,
+      "requires_ocr": true,
+      "resolved_class": null,
+      "weekly": false,
+      "weekly_day": null
     },
     {
       "badge": "日常",

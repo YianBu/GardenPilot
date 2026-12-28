@@ -314,6 +314,7 @@ def check_ww() -> None:
     assert sorted(button.text() for button in daily.findChildren(QPushButton)) == [
         "停止",
         "复制日志",
+        "手动标准融合…",
         "编辑配置",
         "运行任务",
     ]

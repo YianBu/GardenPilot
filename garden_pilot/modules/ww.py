@@ -19,6 +19,12 @@ DAILY_TASK = TaskSpec(
     game="wuthering",
 )
 
+FUSION_TASK = TaskSpec(
+    key="ww_fusion", name="鸣潮-手动标准融合", group="其他", badge="手动", kind="engine",
+    description="仅限手动确认后运行，连续融合未锁定声骸，无法撤销。",
+    requires_ocr=True, game="wuthering",
+)
+
 GARDEN_TASK = TaskSpec(
     key="garden",
     name="鸣潮-周常乐园",
@@ -44,7 +50,7 @@ class WwModule(BaseGameModule):
     selftest_path = "garden_pilot.ww.selftest"
 
     def task_specs(self) -> tuple[TaskSpec, ...]:
-        return (DAILY_TASK, GARDEN_TASK)
+        return (DAILY_TASK, GARDEN_TASK, FUSION_TASK)
 
     def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (
@@ -58,6 +64,9 @@ class WwModule(BaseGameModule):
 
     def daily_entry(self) -> str:
         return "daily"
+
+    def allows_scheduled(self, key, now) -> bool:
+        return key != FUSION_TASK.key
 
     def hoists_daily_label(self) -> bool:
         return True
@@ -135,6 +144,16 @@ class WwModule(BaseGameModule):
 
         page = WwPage()
         page.daily.run_requested.connect(lambda: window.start_ww_daily())
+        def start_fusion():
+            if window._any_run_active():
+                return
+            page.daily._fusion_confirmed = True
+            try:
+                window.start_engine([FUSION_TASK.key])
+            finally:
+                page.daily._fusion_confirmed = False
+
+        page.daily.fusion_requested.connect(start_fusion)
         page.daily.stop_requested.connect(window.stop_ww_engine)
         page.weekly.run_requested.connect(window.start)
         page.weekly.stop_requested.connect(window.stop)
@@ -182,7 +201,15 @@ class WwModule(BaseGameModule):
 
         saved = load_settings(strict=True)
         scheduled = getattr(window, "_auto_sequence_active", False) is True
+        if FUSION_TASK.key in keys:
+            if (list(keys) != [FUSION_TASK.key] or scheduled or getattr(window, "_background_run_active", False)
+                    or getattr(daily, "_fusion_confirmed", False) is not True):
+                raise ValueError("请在鸣潮页面手动确认本次标准融合")
+            daily._fusion_confirmed = False
+            mode = FUSION_TASK.key
         settings = saved if scheduled or not hasattr(daily, "settings") else daily.settings()
+        if mode == FUSION_TASK.key:
+            settings = {"_confirmed_standard_fusion": True}
         if mode == "daily":
             if not settings:
                 raise ValueError("每日设置为空，已取消执行")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .paths import CONFIG_DIR, DEFAULT_CONFIG_DIR, SETTINGS_PATH
+from .engine.src.task.boss_catalog import FIELD, WEEKLY, NAMES, IDS, KEYS
 from ..settings_io import SettingsError, read_object, save_object
 
 
@@ -33,6 +34,8 @@ DEFAULT_SETTINGS = {
     "check_garden": True,
     "merge_echo": False,
     "farm_4c": False,
+    "fourc_target": "",
+    "fourc_count": 10000,
     "echo_box": False,
     "exit_after": False,
     "auto_target": True,
@@ -46,12 +49,33 @@ DEFAULT_SETTINGS = {
 }
 
 
+def fourc_options():
+    for group, mode in (("field", FIELD), ("weekly", WEEKLY)):
+        for number, name in enumerate(NAMES[mode], 1):
+            yield f"{group}:{number}", mode, number, name
+
+
+def fourc_config(settings):
+    key = settings.get("fourc_target", "")
+    count = settings.get("fourc_count", 10000)
+    if type(count) is not int or not 1 <= count <= 10000:
+        raise SettingsError("4C 刷取次数应在 1 到 10000 之间。")
+    target = next((row for row in fourc_options() if row[0] == key), None)
+    if key != "" and not target:
+        raise SettingsError("4C 图鉴目标无效，请重新选择。")
+    mode, number = target[1:3] if target else (FIELD, 1)
+    return {"Teleport to Boss": mode, KEYS[mode]: number, "Repeat Farm Count": count,
+            **dict.fromkeys(IDS.values(), 0), IDS[mode]: number if target else 0}
+
+
 def load_settings(*, strict=False) -> dict:
     settings = dict(DEFAULT_SETTINGS)
     data = read_object(SETTINGS_PATH, strict=strict, defaults=settings) or {}
     settings.update({key: data[key] for key in settings if key in data})
     if strict and data and data.get("farm") not in (FARM_CULTIVATION, FARM_TACET, FARM_FORGERY, FARM_SIMULATION):
         raise SettingsError("鸣潮每日目标无效，已取消执行。")
+    if strict and settings["farm_4c"]:
+        fourc_config(settings)
     return settings
 
 
@@ -137,10 +161,8 @@ def prepare_configs(settings: dict) -> None:
         echo = _read_json("FarmEchoTask.json")
         echo.update(
             {
-                "Teleport to Boss": "Boss Challenge",
-                "Which Boss Challenge to Teleport": 1,
+                **fourc_config(settings),
                 "Boss Level": "80",
-                "Repeat Farm Count": 10000,
                 "Combat Wait Time": 0,
                 "Echo Pickup Method": "Walk",
                 "Use Liberation": True,

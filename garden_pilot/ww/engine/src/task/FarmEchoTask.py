@@ -40,6 +40,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             'Which Weekly Boss to Teleport': 1,
             'Which Boss Challenge to Teleport': 1,
             'Which Special Nightmare to Teleport': 1,
+            **dict.fromkeys(boss_picker.IDS.values(), 0),
         })
         self.config_description.update({
             'Boss': 'Select boss profile (includes Combat Wait Time)',
