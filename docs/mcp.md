@@ -35,12 +35,12 @@
 ..\.venv\Scripts\python.exe -m unittest tests.test_garden_mcp
 ```
 
-在 Codex 打开的外层工作区的 `.codex/config.toml` 中配置本机绝对路径。示例假设仓库和虚拟环境都在外层目录内。项目配置仅适用于受信任的工作区。
+在 Codex 打开的外层工作区的 `.codex/config.toml` 中配置本机绝对路径。示例假设仓库和虚拟环境都在外层目录内，把 `<外层工作区>` 换成自己的目录。
 
 ```toml
 [mcp_servers.gardenpilot]
-command = 'C:\Projects\GardenPilot\.venv\Scripts\python.exe'
-cwd = 'C:\Projects\GardenPilot\GardenPilot'
+command = '<外层工作区>\GardenPilot\.venv\Scripts\python.exe'
+cwd = '<外层工作区>\GardenPilot\GardenPilot'
 args = ["-B", "-X", "utf8", "-m", "tools.garden_mcp"]
 startup_timeout_sec = 30
 tool_timeout_sec = 60
