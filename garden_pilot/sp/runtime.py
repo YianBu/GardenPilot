@@ -74,6 +74,11 @@ def _daily_base_config(settings: SpSettings) -> dict:
         "声望奖励": False,
         "成就奖励": False,
         "城中漫游/足迹": False,
+        "足迹自动补满": False,
+        "补满可刷狼人": False,
+        "补满可打旅馆": False,
+        "补满可用空闲行程": False,
+        "补满可用精力": False,
         "侦探行令": False,
         "每日送礼": False,
         "咖啡工坊": False,
@@ -128,6 +133,24 @@ def daily_unified_config(
         elif which in DAILY_FREE_REWARD_KEYS:
             config[DAILY_FREE_REWARD_KEYS[which]] = True
         wants_training = which == "training"
+    if (mode == "module:roam" and not test_mode and settings.roam_topup is True
+            and "sp_roam" in settings.extra_tasks):
+        use_energy = settings.roam_energy is True and training_dungeon_valid(settings)
+        config.update({
+            "足迹自动补满": True,
+            "补满可刷狼人": settings.roam_wolf is True,
+            "补满可打旅馆": settings.roam_hotel is True,
+            "补满可用空闲行程": settings.roam_idle is True,
+            "补满可用精力": use_energy,
+        })
+        if use_energy:
+            target = settings.training_target
+            config.update({
+                "允许消耗精力领奖": True, "按培养目标选副本": False,
+                "历练目标": target, target: settings.training_dungeons[target],
+                "历练精力消耗": "旧版预算", "本轮精力预算（0仅单场）": 150,
+                "领取倍率": "自动选择",
+            })
     training_ok = wants_training and training_ready(settings)
     if training_ok:
         goal = bool(settings.training_by_goal)
@@ -507,6 +530,8 @@ def run_sp_task(
         "DailyUnifiedTask": daily_unified_config(
             settings, mode, test_mode=test_mode, min_entry_energy=min_entry_energy),
         "CoffeeTask": coffee_config(settings, test_mode=test_mode),
+        "CoffeeIdleTask": {"Exit After Task": False, "消耗模式": "部分", "部分领取次数": 1},
+        "StreetHuntTask": {"Exit After Task": False},
         "TrainingTask": {"Exit After Task": False},
         "CombatTask": {"Exit After Task": False},
         "HotelTask": hotel_config(settings),

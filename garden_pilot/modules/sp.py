@@ -84,7 +84,7 @@ SP_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
         key="sp_roam",
         name="城中漫游/足迹",
-        description="读取城中漫游任务行与足迹档位，领取已完成项目与对应足迹礼盒。",
+        description="领取已完成的漫游任务与足迹礼盒。启用自动补满后，按所选方式补到 100 足迹。",
         badge="闲趣",
         group="每日任务",
         requires_ocr=False,

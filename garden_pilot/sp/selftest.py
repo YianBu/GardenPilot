@@ -715,7 +715,7 @@ def check_sp_engine() -> None:
     assert config["windows"]["exe"] == ["SilverPalaceClient-Win64-Shipping.exe"]
     assert config["windows"]["hwnd_class"] == "UnrealWindow"
     assert config["windows"]["start_exe"] is False
-    assert len(config["onetime_tasks"]) == 5
+    assert len(config["onetime_tasks"]) == 7
     assert config["my_app"] == ["sp_engine.preview", "Preview"]
     for key in engine_config.TASK_CLASSES:
         assert engine_config.load_task_class(key) is not None

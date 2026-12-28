@@ -59,6 +59,8 @@ class SpEngineTask(PilotTask):
             else engine_step_rows(self.key, self.name, "sp", info)
         )
         self.evidence = str(info.get("任务结果") or "")
+        if self.key == "sp_roam" and info.get("结果 · 足迹补满"):
+            self.evidence += f" · 足迹补满 {info['结果 · 足迹补满']}"
         if self.key == "sp_coffee":
             self.evidence = f"剩余行程 {info.get('已核验剩余行程')}，不足单笔消耗"
         if self.key == "sp_weekly_review":

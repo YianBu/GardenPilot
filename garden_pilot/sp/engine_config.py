@@ -100,6 +100,8 @@ ONETIME_TASKS: tuple[tuple[str, str], ...] = (
     ("sp_engine.tasks.HotelTask", "HotelTask"),
     ("sp_engine.tasks.WeeklyReviewTask", "WeeklyReviewTask"),
     ("sp_engine.tasks.TrainingTask", "TrainingTask"),
+    ("sp_engine.tasks.StreetHuntTask", "StreetHuntTask"),
+    ("sp_engine.tasks.ActivityTask", "CoffeeIdleTask"),
 )
 
 _PREPARE_LOCK = threading.Lock()

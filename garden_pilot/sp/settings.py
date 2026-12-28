@@ -134,6 +134,11 @@ class SpSettings:
     # 每日免费奖励：邮件后领取声望与成就奖励（默认开启，可单独关闭）。
     claim_reputation: bool = True
     claim_achievement: bool = True
+    roam_topup: bool = False
+    roam_wolf: bool = True
+    roam_hotel: bool = False
+    roam_idle: bool = False
+    roam_energy: bool = False
     # 希尔伯特旅馆：三档模式（off 关闭 / weekly 周常 / daily 周常+日常）。
     # 关闭时只在周常页手动运行；周常=达标（功绩 3000 且领完每周报酬）前替代每日历练；
     # 周常+日常=达标后每天继续跑旅馆（达标次日为重案回顾日时不打旅馆）。
@@ -265,6 +270,10 @@ def daily_actions(settings: SpSettings | None = None, moment=None) -> list[str]:
         and bool(getattr(current, "hotel_weekly", False))
     ):
         keys.append("sp_hotel")
+    if current.roam_topup and "sp_roam" in keys:
+        # 先让其他日常自然推进足迹，最后才按实际缺口补做。
+        keys.remove("sp_roam")
+        keys.append("sp_roam")
     return keys
 
 
@@ -308,7 +317,7 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
         default = getattr(defaults, item.name)
         value = raw[item.name]
         if isinstance(default, bool):
-            values[item.name] = _as_bool(value, default)
+            values[item.name] = value is True if item.name.startswith("roam_") else _as_bool(value, default)
         elif isinstance(default, int):
             bounds = _INT_BOUNDS.get(item.name, (0, 10**6))
             values[item.name] = _as_int(value, default, *bounds)

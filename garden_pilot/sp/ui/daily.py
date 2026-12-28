@@ -189,6 +189,31 @@ class SpDailyOptions(QWidget):
         extras_hint.setObjectName("hint")
         extras_hint.setWordWrap(True)
         extras_layout.addWidget(extras_hint)
+        self.roam_topup = QCheckBox("日常最后自动补到 100 足迹")
+        self.roam_topup.setChecked(self.settings.roam_topup)
+        extras_layout.addWidget(self.roam_topup)
+        self.roam_methods = QWidget()
+        methods = QVBoxLayout(self.roam_methods)
+        methods.setContentsMargins(22, 0, 0, 4)
+        self.roam_checks = {}
+        for field_name, title in (
+            ("roam_wolf", "抓 1 个狼人，不领奖"),
+            ("roam_hotel", "打 1 次旅馆，不开宝箱、不用会员印章"),
+            ("roam_idle", "允许速清 1 次，最多消耗 20 点空闲行程"),
+            ("roam_energy", "允许刷所选历练副本，最多消耗 150 精力，不用体力药"),
+        ):
+            check = QCheckBox(title)
+            check.setChecked(getattr(self.settings, field_name))
+            self.roam_checks[field_name] = check
+            methods.addWidget(check)
+        hint = QLabel("优先免费任务。每次补做后回到漫游复核，进度未变就停止。补做历练须手选副本。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        methods.addWidget(hint)
+        extras_layout.addWidget(self.roam_methods)
+        self.task_checks["sp_roam"].toggled.connect(self._sync_roam)
+        self.roam_topup.toggled.connect(self._sync_roam)
+        self._sync_roam()
         self.exit_after_check = QCheckBox("完成后退出游戏并关闭启动器")
         self.exit_after_check.setChecked(bool(self.settings.exit_after_task))
         self.exit_after_check.toggled.connect(self._save)
@@ -256,7 +281,7 @@ class SpDailyOptions(QWidget):
         self._populate_dungeons(initial)
         self.training_detail.setVisible(bool(self._selected_category()))
 
-        for check in self.task_checks.values():
+        for check in (*self.task_checks.values(), self.roam_topup, *self.roam_checks.values()):
             check.toggled.connect(self._save)
         for category, check in self.training_checks.items():
             check.toggled.connect(
@@ -277,6 +302,11 @@ class SpDailyOptions(QWidget):
         self.training_dungeon.currentIndexChanged.connect(self._save)
         self.daily_timeout.valueChanged.connect(self._save)
         self._loading = False
+
+    def _sync_roam(self) -> None:
+        enabled = self.task_checks["sp_roam"].isChecked()
+        self.roam_topup.setEnabled(enabled)
+        self.roam_methods.setVisible(enabled and self.roam_topup.isChecked())
 
     def _populate_dungeons(self, category: str) -> None:
         saved = str((self.settings.training_dungeons or {}).get(category, "") or "")
@@ -344,6 +374,8 @@ class SpDailyOptions(QWidget):
             load_settings(),
             daily_tasks=tasks,
             extra_tasks=extras,
+            roam_topup=self.roam_topup.isChecked(),
+            **{name: check.isChecked() for name, check in self.roam_checks.items()},
             exit_after_task=self.exit_after_check.isChecked(),
             training_target=category or TRAINING_OFF,
             training_dungeons=dungeons,
@@ -618,6 +650,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             parts.append("　".join("✓ " + name for name in labels))
         if free_labels:
             parts.append("免费：" + "　".join("✓ " + name for name in free_labels))
+        if current.roam_topup and "sp_roam" in tasks:
+            parts.append("日常最后补足迹至 100")
         self.summary_tasks.setText("　".join(parts) if parts else "无附加任务")
         if not self._running:
             self._reset_flow_to_config()
