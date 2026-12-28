@@ -23,7 +23,7 @@
 | `close` | 单独发起的上款游戏释放或本步结束后退出确认，含退出前取证 |
 | `report_write` | 写入报告并更新历史索引，不含取证停止、耗时文件自身写入和过期清理 |
 
-`python -m garden_pilot.run_timing [报告根目录]` 读取每个子目录的主报告和阶段文件。分组键为 `kind`、有序 `task_keys`、`run_location.desktop` 和 `outcome`。各阶段独立统计有效样本数、中位数和最近秩 P95（升序第 ⌈0.95 × 样本数⌉ 项）。缺失或无效值不计入样本。旧报告、尚未写完的文件和没有生成报告的取消操作不会产生零耗时样本。
+`python -m garden_pilot.run_timing [报告根目录]` 读取每个子目录的主报告和阶段文件。分组键为 `kind`、有序 `task_keys`、`run_location.desktop`、`outcome`、`run_location.host_build` 和执行步骤列表。步骤列表按回执中的顺序汇总，排除此前完成、延后和未启动的项。各阶段独立统计有效样本数、中位数和最近秩 P95（升序第 ⌈0.95 × 样本数⌉ 项）。缺失或无效值不计入样本。旧报告、尚未写完的文件和没有生成报告的取消操作不会产生零耗时样本。
 
 上述阶段覆盖的时间区间与主报告的起止时间不同，不能将各项相加替代 `duration_seconds`。对比两批结果时，应另行确认机器、任务设置、游戏版本与网络条件相同。
 
@@ -47,7 +47,9 @@
 | `error` | 顶层失败原因（字符串，可为空） |
 | `cleanup_error` | 游戏退出未确认时的警告，独立于任务结果，旧版可缺省 |
 | `run_location` | 记录执行位置、子会话进程标识、缺帧说明及双方版本和构建标识（`host_version`、`runner_version`、`host_build`、`runner_build`），旧版可缺省 |
-| `started_at` / `ended_at` / `duration_seconds` | 开始、结束、总用时 |
+| `started_at` / `ended_at` / `duration_seconds` | 派发或报告开始时间、结束时间、总用时。启动失败也包含派发后的等待 |
+| `launch_started_at` / `execution_started_at` | 首次启动、执行的本地时间，未进入该阶段时为 null |
+| `launch_seconds` / `execution_seconds` | 启动器和执行器的累计秒数，未进入时为 0。引擎内部启动游戏的时间计入执行阶段 |
 | `task_keys` / `game_keys` | 参与的任务与游戏 key |
 | `failure` | 首选失败项的结论：`category`（失败分类）、`recovery`/`next_step`（下一步建议）、`needs_agent`、`retryable`、`source`、`message`；无失败时为 `null` |
 | `results` | 逐项结果行（见下表） |
@@ -55,7 +57,7 @@
 | `timeline` | 按相对秒数排序的时间线：任务起止、阶段状态、问题、逐项结果、子步骤、取证事件 |
 | `evidence.index` / `evidence.events` | 取证索引路径与事件列表（每个事件含 `clip`、三帧 `frames`、`offset_seconds`、`context`） |
 | `artifacts` | 报告目录内相对路径：`report_html`、`report_json`、`run_log`、`frames`、`final_frame` |
-| `metrics` | `frames`、`issues`、`log_lines`、`evidence_events`、`clips`、`result_rows`、`step_rows` |
+| `metrics` | `preview_frames_received`（报告收到的预览帧）、`frames`（保存的时间线帧）、`issues`、`log_lines`、`evidence_events`、`clips`、`result_rows`、`step_rows` |
 | `log_tail` | 日志末尾（最多 120 行） |
 
 ### results 行
@@ -70,7 +72,8 @@
 | `failure_class` / `recovery` / `needs_agent` / `retryable` | 失败分类、恢复建议、是否适合交给修复 agent、是否可重试 |
 | `steps` | 引擎返回的子步骤结果（同结构，`key` 带 `:step:`） |
 | `seconds` | 该任务/测试从开始到结束的秒数 |
-| `period` / `started_at` / `attempts` | 逻辑日或周标识、开始时间、尝试次数 |
+| `period` / `started_at` / `attempts` | 开始时的逻辑日或周标识、开始时间、尝试次数 |
+| `finished_at` | 逐项回执生成时间。每日进度优先按该时间归属，旧数据回退到开始时间。周常仍按开始时间归属 |
 
 ### timeline 条目
 

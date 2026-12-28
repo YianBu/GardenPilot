@@ -129,30 +129,43 @@ class DailyFlowMixin:
         return finished, len(keys), max(done.values(), default="")
 
     def _restore_daily_states(self, keys) -> dict[str, str]:
+        self._flow_day = daily_progress.logical_day()
         done = self._daily_done()
         return {str(key): "done" for key in keys if str(key) in done}
 
+    def _progress_warning(self, exc):
+        from .runtime_log import append_runtime_log
+
+        message = f"今日进度未能同步，请在重跑前核对。{exc}"
+        append_runtime_log(message)
+        if hasattr(self, "log_view"):
+            self.log_view.appendPlainText(message)
+
+    def _accept_live_progress(self):
+        # 日志没有核验时间。跨过刷新点后只接受带时间的逐项回执。
+        return self.progress_game and getattr(self, "_flow_day", None) == daily_progress.logical_day()
+
     def _persist_done(self, *keys) -> None:
-        if not self.progress_game:
+        if not self._accept_live_progress():
             return
         valid = [str(key) for key in keys if key and key in self._run_step_keys]
         if not valid:
             return
         try:
             daily_progress.mark_done(self.progress_game, valid)
-        except Exception:
-            pass
+        except OSError as exc:
+            self._progress_warning(exc)
 
     def _forget_done(self, *keys) -> None:
-        if not self.progress_game:
+        if not self._accept_live_progress():
             return
         valid = [str(key) for key in keys if key]
         if not valid:
             return
         try:
             daily_progress.unmark_done(self.progress_game, valid)
-        except Exception:
-            pass
+        except OSError as exc:
+            self._progress_warning(exc)
 
     def _pending_step_keys(self) -> list[str]:
         return [
@@ -223,23 +236,28 @@ class DailyFlowMixin:
 
         if not self._flow_started:
             return
+        hour, now = daily_progress.batch_time()
+        changes = {}
         for row in rows:
             key = self.result_keys.get(row["key"], row["key"])
             if key not in self._run_step_keys:
                 continue
             state = row["outcome"]
-            if state in ("blocked", "unstarted", "deferred"):
+            stamp = daily_progress.result_stamp(row, hour=hour, now=now)
+            if (state in ("blocked", "unstarted", "deferred") or stamp is None
+                    or (state == "already" and "已跳过" in str(row.get("evidence", "")))):
                 # 此次没有执行，沿用今日已确认的记录。日志推进产生的临时完成状态不算。
                 self._step_states[key] = "done" if key in self._daily_done() else "pending"
-            elif state in UNRESOLVED:
-                self._step_states[key] = "failed"
-                self._forget_done(key)
-            elif state == "stopped":
-                self._step_states[key] = "stopped"
-                self._forget_done(key)
-            else:
+            elif state in UNRESOLVED or state == "stopped":
+                self._step_states[key] = "stopped" if state == "stopped" else "failed"
+                changes[key] = None
+            elif state in ("success", "already", "empty"):
                 self._step_states[key] = "done"
-                self._persist_done(key)
+                changes[key] = stamp
+        try:
+            daily_progress.apply_changes(self.progress_game, changes, hour=hour, now=now)
+        except OSError as exc:
+            self._progress_warning(exc)
         self._render_flow()
 
     def _advance_to(self, key: str) -> None:

@@ -145,7 +145,7 @@ PENDING_KINDS = (Kind.SUBMITTED, Kind.UNCLEAR)
 QUIET_KINDS = (Kind.VERIFIED, Kind.FINISHED)
 NO_RECORD_ACTION = '没有留下待核验记录，重复领取不受保护；先在游戏内核对空闲行程和道具，确认前不要再启动'
 NO_RECORD_DAILY = '没有留下待核验记录，重复领取不受保护；先在游戏内核对奖励和消耗，确认前不要再启动'
-PENDING_ACTION = '先在游戏内核对，再到主界面左侧「待核验记录」处理这一笔，核对前不要重复领取'
+PENDING_ACTION = '先在游戏内核对，再到白银之城每日页的「待核验记录」处理这一笔，核对前不要重复领取'
 _ACTIONS = {
     Kind.FOCUS: '把游戏窗口切回前台并移开遮挡，看清停留的画面后再决定是否继续',
     Kind.TAKEOVER: '看清停留的画面，需要继续时再手动启动',

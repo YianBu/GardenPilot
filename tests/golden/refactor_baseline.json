@@ -1043,12 +1043,12 @@
     "sp_training_ready_default": false
   },
   "frozen_trees": {
-    "ap/vendor": "966:b44d86ec8437d4a381693fffca50fc445d3f9e19378acd8792f79a7aa09a53f5",
-    "dna/engine": "24:8acc75fd9253f315674987271fb6a22dbff0f754c696a455cef88151224a9eda",
+    "ap/vendor": "966:d733d4e677a55652df8ac88008163fbd249f21a62a4c561d08ab512d0ef4d864",
+    "dna/engine": "24:c0560f9144ec3a1d89f7963bef7a2f30eb8c33107f0299f930d2d9c46f55aec2",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
-    "nte/combat_vendor": "203:6c94fff4cf746aa90994012b88934fe871c3e29c6380b5ee5ab03dbe39d78956",
-    "sp/vendor": "742:3d2f6d05f30ff7f979db541896d07ebfbf96a3ced01ae9f787b551d4972b2bdc",
-    "ww/engine": "481:9907d0b9c17dbe9563daa3071c7f0bff4482f386aa67186198d9e1fd988f162d"
+    "nte/combat_vendor": "203:2b3f800916ac5c25e66e2df2f52c274f812c0c0fca0185fc260a754f7fb0ba41",
+    "sp/vendor": "742:a0341394a705acbcb533251c6529928cd35051734d64ed6d6c35cf67f6ea1a08",
+    "ww/engine": "481:c505741bb9dc6b8383ed07d49258604acc5399fac0640b7eabde660f98ccd323"
   },
   "log_translation": {
     "dna_engine_runner": [

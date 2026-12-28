@@ -303,7 +303,8 @@ class PortableBackupTests(unittest.TestCase):
     def test_partial_install_rolls_back_new_and_existing(self):
         previous = self.config / "ap.json"
         previous.write_bytes(b'{"old":true}')
-        self.archive({"config/nte.json": "{}", "config/ap.json": "{}", "config/sp.json": "{}"})
+        self.archive({"config/nte.json": '{"routine_steps":[]}', "config/ap.json": '{"daily_tasks":[]}',
+                      "config/sp.json": '{"daily_tasks":[]}'})
         replace = os.replace
 
         def fail_last(source, target):

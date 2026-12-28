@@ -185,20 +185,32 @@ class ApModule(BaseGameModule):
     def start_hotkey(self, window, page) -> None:
         window._hotkey_start_board(window._current_board())
 
+    @staticmethod
+    def legacy_screenshot_files(root):
+        import re
+
+        for path in sorted(root.glob("ap_launcher_wait_*.jpg")):
+            if (re.fullmatch(r"ap_launcher_wait_[0-9]{8}_[0-9]{6}\.jpg", path.name)
+                    and not path.is_symlink() and path.is_file()):
+                yield path
+
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
         from ..ap.assets import ASSETS_DIR, VENDOR_ENGINE_DIR, ap_assets_ready
+        from ..paths import LOG_DIR
 
+        old = [path.name for path in self.legacy_screenshot_files(LOG_DIR)]
+        notes = [CheckResult("蓝色星原旧版启动截图", "ok", "日志根目录保留：" + "、".join(old))] if old else []
         if ap_assets_ready():
             count = sum(1 for _ in (ASSETS_DIR / "templates").glob("*.png"))
-            return [
+            return notes + [
                 CheckResult(
                     "蓝色星原引擎",
                     "ok",
                     f"{VENDOR_ENGINE_DIR} · 模板 {count} 张",
                 )
             ]
-        return [
+        return notes + [
             CheckResult(
                 "蓝色星原引擎",
                 "warn",

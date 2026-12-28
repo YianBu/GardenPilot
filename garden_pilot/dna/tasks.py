@@ -33,9 +33,16 @@ class DnaEngineTask(PilotTask):
                 ]
             except Exception:  # noqa: BLE001 - progress is optional
                 skip_steps = []
+        last_notice = ""
+
+        def engine_log(message):
+            nonlocal last_notice
+            last_notice = str(message)
+            self.log_info(message)
+
         ok = run_dna_task(
             self.task_key,
-            on_log=self.log_info,
+            on_log=engine_log,
             on_status=self.status,
             on_frame=self.on_frame,
             stop_check=self.stopped,
@@ -46,9 +53,13 @@ class DnaEngineTask(PilotTask):
         if self.stopped():
             raise StopRequested()
         if not ok:
-            raise RuntimeError(f"{self.name}未完成，请查看上方日志")
+            if not any(row.get("outcome") == "uncertain" for row in self.step_results):
+                self.failure_state = "failed"
+            raise RuntimeError(last_notice or f"{self.name}未收到结束回执")
         if self.key == "dna_mijin":
-            self.evidence = self.step_results.pop()["evidence"]
+            row = self.step_results.pop()
+            self.timings = row.get("timings", [])
+            self.evidence = row["evidence"]
         self.log_info(f"{self.name}结束")
 
 

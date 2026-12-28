@@ -597,6 +597,12 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setObjectName("daElapsed")
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
+        from .pending import open_pending
+
+        self.pending_button = QPushButton("待核验记录")
+        self.pending_button.setObjectName("paperLink")
+        self.pending_button.clicked.connect(lambda: open_pending(self))
+        status_row.addWidget(self.pending_button)
         log_layout.addLayout(status_row)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")

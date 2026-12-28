@@ -147,12 +147,13 @@ class ChildSessionManager(QObject):
         self._emit_status()
 
     def _on_view_only_changed(self, value: bool) -> None:
-        settings = config.load_settings()
-        settings["view_only"] = bool(value)
         try:
-            config.save_settings(settings)
-        except OSError:
-            pass
+            config.save_settings({"view_only": bool(value)})
+        except (OSError, ValueError) as exc:
+            self._last_error = f"无法保存预览设置：{exc}"
+            if self._preview is not None:
+                self._preview.apply_view_only(True)
+            logger.warning(self._last_error)
         self._emit_status()
 
     def _install_startup_guard(self) -> None:

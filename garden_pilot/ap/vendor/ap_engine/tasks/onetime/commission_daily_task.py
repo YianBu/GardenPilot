@@ -242,8 +242,9 @@ class CommissionDailyTask(BaseGameTask):
     def _read_power(self, frame, bounds) -> int | None:
         boxes = self.ocr(box=self.box_of_screen(*bounds), frame=frame)
         text = "".join(box.name for box in boxes)
-        if match := re.fullmatch(r"\s*(\d+)\s*[/／]\s*\d+\s*", text):
-            return int(match[1])
+        if "/" in text or "／" in text:
+            match = re.fullmatch(r"\s*(\d{1,3})\s*[/／]\s*300\s*", text)
+            return int(match[1]) if match and int(match[1]) <= 300 else None
         # OCR 偶尔把「/300」读成「1300」。缺少明确分隔符时，只接受常规体力范围。
         if match := re.fullmatch(r"\s*(\d{1,3})/300", restore_ocr_slash(text, 300)):
             power = int(match[1])
@@ -254,14 +255,24 @@ class CommissionDailyTask(BaseGameTask):
         # 开箱、返回按钮都可能连续出现。只在再次读到关卡余额且已扣体力后计入一场。
         if self._pending_claim is not None:
             before, multiplier, cost = self._pending_claim
-            if power >= before:
+            # 短暂结算窗口允许跨过一次自然恢复。须连续两次读到同一笔可解释的扣费。
+            delta = before - power
+            actual = next((n for n in range(1, multiplier + 1) if n * cost - delta in (0, 1)), None)
+            if actual is None:
+                self._claim_candidate = None
+                if power >= before:
+                    return
+                raise RuntimeError(f"委托领取待核验：体力 {before} → {power}，与单价 {cost} 不符，停止入场。")
+            if getattr(self, "_claim_candidate", None) != power:
+                self._claim_candidate = power
                 return
-            # 扣费期间可能自然恢复体力。实扣落在更低档时按余额记录，不把选择倍率当成到账证据。
-            actual = min(multiplier, (before - power + cost - 1) // cost)
+            self._claim_candidate = None
             if actual != multiplier:
                 self.log_warning(f"选择 {multiplier} 倍后体力从 {before} 变为 {power}，按 {actual} 倍记录")
             self._multipliers.append(actual)
             self._pending_claim = None
+            if ctx := vars(self).get("queue_context"):
+                ctx.pending_review = ""
         self._entry_power = power
         detail = "、".join(f"{n}倍" for n in self._multipliers)
         rounds = f"已结算 {len(self._multipliers)} 场" + (f"（{detail}）" if detail else "")
@@ -269,6 +280,8 @@ class CommissionDailyTask(BaseGameTask):
         self.info["委托每日结算"] = self.daily_summary
 
     def _get_power(self):
+        if self._pending_claim is not None:
+            self._record_phase("委托扣费核验")
         for frame in self.loop(3, raise_if_time_out=CannotFindException("Failed to get power.")):
             if frame is not None and (power := self._read_power(frame, BOARD_POWER_BOX)) is not None:
                 self._record_balance(power)
@@ -438,9 +451,12 @@ class CommissionDailyTask(BaseGameTask):
                 if expected and (stage.chapter != expected.chapter or stage.cost != expected.cost):
                     continue
                 self._record_balance(stage.power)
+                if self._pending_claim is not None:
+                    continue
                 if stage.power < stage.cost:
                     leaving = True
                     continue
+                self._record_phase("委托导航与入场")
                 selected = stage
                 self.click(challenge)
             elif self._event_menu_visible(frame):
@@ -499,7 +515,7 @@ class CommissionDailyTask(BaseGameTask):
             callback(name)
 
     def run_once(self, previous: EventStage | None = None):
-        self._record_phase("委托导航与入场")
+        self._record_phase("委托扣费核验" if previous else "委托导航与入场")
         stage = self.commission_name
         use_game_auto = self._sub_task_cfg("使用游戏内自动战斗")
         group = self.commission_types[stage]
@@ -534,10 +550,12 @@ class CommissionDailyTask(BaseGameTask):
             if frame is None:
                 continue
             if self.is_loading_screen(frame):
+                self._record_phase("委托加载")
                 settled |= submitted_power is not None
                 continue
             enabled = self._game_auto_combat_enabled(frame)
             if enabled is not None:
+                self._record_phase("委托战斗")
                 if enabled:
                     auto_confirmed = True
                 elif not auto_confirmed:
@@ -552,8 +570,6 @@ class CommissionDailyTask(BaseGameTask):
             ):
                 self._record_phase("委托返回")
                 settled = True
-                if ctx:
-                    ctx.pending_review = ""
                 if self.active_time() >= next_return:
                     self.click(box)
                     next_return = self.active_time() + 0.6
@@ -578,8 +594,6 @@ class CommissionDailyTask(BaseGameTask):
                 if submitted_power is not None and power is not None and power <= submitted_power - cost:
                     self.info_set("领取后体力", power)
                     settled = True
-                    if ctx:
-                        ctx.pending_review = ""
                 if (
                     not settled
                     and submitted_power is None
@@ -589,24 +603,21 @@ class CommissionDailyTask(BaseGameTask):
                     if action is claim:
                         submitted_power = power
                         multiplier = _reward_multiplier(power, cost)
+                        self._claim_candidate = None
                         self._pending_claim = power, multiplier, cost
                         self.info_set("委托领取", f"{multiplier} 倍，消耗 {multiplier * cost} 体力")
                         self.info_set("领取前体力", power)
                         self.info_set("领取关卡", self.commission_name)
                         if ctx:
-                            ctx.pending_review = self.tr("未能确认活动入口、关卡或体力，已停止委托。")
+                            ctx.pending_review = self.tr("委托领取待核验，请核对剩余体力与奖励。")
                     if self.click(action) is False and action is claim:
                         raise RuntimeError("委托领奖未确认，已停止重复点击")
                 self.sleep(self.once_sleep_time)
                 continue
             if event_names:
                 if settled and self._event_challenge(frame, event_names):
-                    if ctx:
-                        ctx.pending_review = ""
                     return
             elif any(self._ui_page_appear_in_frame(page, frame) for page in COMMISSION_PAGES.values()):
-                if ctx:
-                    ctx.pending_review = ""
                 break
 
     def _run_preview(self):

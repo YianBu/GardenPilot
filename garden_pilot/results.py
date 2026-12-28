@@ -70,6 +70,7 @@ def result(key, name, outcome, evidence="", *, game="", started=None, safe=None,
         "key": key, "game": game, "name": name, "outcome": outcome,
         "period": week_key(when) if weekly else logical_date(when).isoformat(),
         "started_at": when.isoformat(timespec="seconds"), "attempts": attempts,
+        "finished_at": datetime.now().isoformat(timespec="seconds"),
         "evidence": str(evidence), "safe": safe, "action": action,
         "error": str(evidence) if outcome in UNRESOLVED else "",
         # 逐项结果（可选）、失败分类与恢复建议：报告、通知与修复证据包共用。

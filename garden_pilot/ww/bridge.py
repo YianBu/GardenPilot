@@ -272,16 +272,19 @@ class _StartupReporter:
         self.on_log = on_log
         self.last_remaining = None
         self.ready = False
+        self.error = ""
 
     def __call__(self, done, error, seconds_left) -> None:
         if error:
-            self.on_log("每日任务：游戏启动或登录失败 - " + str(error))
+            self.error = "每日任务：游戏启动或登录失败 - " + str(error)
+            self.on_log(self.error)
             self.last_remaining = None
             return
         if done:
             if not self.ready:
                 self.on_log("每日任务：游戏窗口已就绪，开始执行")
                 self.ready = True
+                self.error = ""
             self.last_remaining = None
             return
         try:
@@ -295,10 +298,21 @@ class _StartupReporter:
             self.last_remaining = remaining
 
 
-def _watch_task_progress(task, on_log: Callable[[str], None], stop: threading.Event) -> None:
+def _watch_task_progress(task, on_log: Callable[[str], None], stop: threading.Event,
+                         executor=None, on_frame=None) -> None:
     """Turn the engine task's info dictionary into readable progress lines."""
     last = {}
+    next_preview = 0.0
     while not stop.wait(0.2):
+        if on_frame and time.monotonic() >= next_preview:
+            next_preview = time.monotonic() + 3.0
+            try:
+                image = executor.recent_preview()
+                if image is not None and image.size and image[::8, ::8, :3].max() > 5:
+                    on_frame(image)
+            except Exception as exc:
+                on_log(f"引擎预览不可用：{type(exc).__name__}")
+                on_frame = None
         info = getattr(task, "info", None)
         if not isinstance(info, dict):
             continue
@@ -387,15 +401,20 @@ def run_engine(
     on_launcher_frame=None,
 ) -> bool:
     """Run one engine task. Manual fusion requires a fresh, non-persisted confirmation."""
+    def fail(message):
+        on_log(message)
+        if results is not None and not stop_event.is_set():
+            from ..results import result
+            results.append(result("engine", "鸣潮引擎", "failed", message, game="wuthering"))
+        return False
+
     if mode not in ("daily", "character", "ww_fusion"):
         raise ValueError("不支持的鸣潮任务")
     if mode == "ww_fusion":
         if settings.pop("_confirmed_standard_fusion", None) is not True:
-            on_log("缺少本次标准融合确认，未执行。")
-            return False
+            return fail("缺少本次标准融合确认，未执行。")
         if find_game_window("wuthering") is None:
-            on_log("请先进入鸣潮大世界，锁定需保留的声骸后再确认。")
-            return False
+            return fail("请先进入鸣潮大世界，锁定需保留的声骸后再确认。")
     _clear_nte_src_aliases()
     for path in (str(ENGINE_DIR), str(RUNTIME_DIR)):
         if path not in sys.path:
@@ -457,8 +476,7 @@ def run_engine(
         if find_game_window("wuthering") is not None:
             ensure_window_size(on_log)
         elif mode == "ww_fusion":
-            on_log("鸣潮窗口已关闭，已取消本次融合。")
-            return False
+            return fail("鸣潮窗口已关闭，已取消本次融合。")
         else:
             kuro_launcher = find_wuthering_kuro_launcher()
             if kuro_launcher:
@@ -489,11 +507,10 @@ def run_engine(
                 if launcher:
                     on_log(f"每日任务：将启动鸣潮（{launcher}）")
                 else:
-                    on_log(
+                    return fail(
                         "每日任务：未找到鸣潮启动器。请确认游戏目录，"
                         "或在 config/game_paths.json 中填写 wuthering 路径。"
                     )
-                    return False
         if stop_event.is_set():
             return False
         # 启动时和运行全程都盯着窗口尺寸：游戏登录后可能自行改回 2K。
@@ -545,7 +562,9 @@ def run_engine(
         if task is not None:
             on_log("每日任务：已连接进度监控")
             progress_thread = threading.Thread(
-                target=_watch_task_progress, args=(task, on_log, progress_done), daemon=True
+                target=_watch_task_progress,
+                args=(task, on_log, progress_done, app.task_executor, on_launcher_frame),
+                daemon=True
             )
             progress_thread.start()
 
@@ -588,8 +607,7 @@ def run_engine(
             finally:
                 task.manual_fusion_requested = False
             if not task.manual_fusion_complete or stop_event.is_set():
-                on_log("标准融合未核验结束，请在游戏内检查当前状态。")
-                return False
+                return fail("标准融合未核验结束，请在游戏内检查当前状态。")
             if results is not None:
                 from ..results import result
                 results.append(result(mode, "手动标准融合", "success", "已确认剩余材料不足 5 件", game="wuthering"))
@@ -616,12 +634,13 @@ def run_engine(
             rows = getattr(monitored, "step_results", ())
             from ..results import resolve_completion
 
-            if not rows or resolve_completion("success", rows).outcome != "success":
+            if not rows:
+                return fail(startup_reporter.error or "缺少每日任务结果")
+            if resolve_completion("success", rows).outcome != "success":
                 on_log("每日任务：存在未核验的步骤")
                 return False
         if fatal is not None and not stop_event.is_set():
-            on_log(f"每日任务：任务异常中止 - {fatal}")
-            return False
+            return fail(f"每日任务：任务异常中止 - {fatal}")
         if mode == "daily" and settings.get("exit_after") and not stop_event.is_set():
             # 引擎的「完成后退出游戏」只结束游戏进程，这里把启动器一并收尾。
             try:
@@ -638,8 +657,7 @@ def run_engine(
                     results[-1]["cleanup_error"] = warning
         return True
     except Exception as exc:  # noqa: BLE001 - reported to the UI
-        on_log("引擎错误：" + _engine_error_text(exc))
-        return False
+        return fail("引擎错误：" + _engine_error_text(exc))
     finally:
         if communicate is not None and startup_reporter is not None:
             try:

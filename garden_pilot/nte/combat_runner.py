@@ -361,6 +361,11 @@ def _run_headless_task(
         last_activity[0] = time.monotonic()
         original_on_log(message)
 
+    def failure(reason):
+        if result_out is not None:
+            result_out.setdefault("error", reason)
+        original_on_log(reason)
+
     on_log = _activity_log
     window_watch_stop = None
     try:
@@ -383,7 +388,7 @@ def _run_headless_task(
         if stop_requested():
             return False
         if not app.task_executor.connected():
-            on_log(f"{label}未连接异环游戏窗口，请先进入大世界并保持窗口可见")
+            failure(f"{label}未连接异环游戏窗口，请先进入大世界并保持窗口可见")
             return False
         initial_size = (
             int(getattr(app.device_manager, "width", 0) or 0),
@@ -400,7 +405,12 @@ def _run_headless_task(
 
         def stop_later() -> None:
             nonlocal next_resolution_retry
+            previous = None
             while not finished.is_set():
+                progress = getattr(task, "round_progress", None)
+                if progress and progress != previous and progress[1]:
+                    previous = progress
+                    on_log(f"{label}：{progress[1]}（第 {progress[0] + 1} 回合）")
                 try:
                     current_size = (
                         int(getattr(app.device_manager, "width", 0) or 0),
@@ -467,7 +477,7 @@ def _run_headless_task(
                         )
                         next_resolution_retry = time.monotonic() + 10.0
                 if idle_timeout > 0 and time.monotonic() - last_activity[0] > idle_timeout:
-                    on_log(f"{label} 已 {int(idle_timeout // 60)} 分钟没有进度，自动结束当前任务")
+                    failure(f"{label} 已 {int(idle_timeout // 60)} 分钟没有进度，自动结束当前任务")
                     watchdog_stopped.set()
                     try:
                         app.task_executor.stop_current_task()
@@ -478,6 +488,8 @@ def _run_headless_task(
                 timed_out = deadline is not None and time.monotonic() >= deadline
                 if stop_requested() or timed_out:
                     if timed_out:
+                        if result_out is not None:
+                            result_out["timeout"] = True
                         on_log(f"{label}达到设定运行时长")
                     try:
                         app.task_executor.stop_current_task()
@@ -499,14 +511,14 @@ def _run_headless_task(
             return False
         error = _task_error(task)
         if error:
-            on_log(f"{label}未完成：{error}")
+            failure(f"{label}未完成：{error}")
             return False
         return True
     except Exception as exc:  # noqa: BLE001 - surfaced to the task log
         if stop_requested():
             on_log(f"{label}已停止")
         else:
-            on_log(f"{label}原版任务失败：{exc}")
+            failure(f"{label}原版任务失败：{exc}")
         return False
     finally:
         if window_watch_stop is not None:
@@ -555,7 +567,7 @@ def run_fishing_task(
 
 @engine_entry()
 def run_volleyball_task(
-    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool], *, on_error=None
 ) -> bool:
     """Run the complete vendored volleyball flow, including weekly matches."""
     _prepare_path()
@@ -603,7 +615,11 @@ def run_volleyball_task(
         max_seconds=minutes * 60,
         result_out=result_out,
     )
-    return ok and (test_mode or bool(getattr(result_out.get("task"), "_wc_completed", False)))
+    completed = ok and (test_mode or bool(getattr(result_out.get("task"), "_wc_completed", False)))
+    if not completed and on_error and not stop_requested():
+        cause = result_out.get("error") or ("已达到设定运行时长" if result_out.get("timeout") else "")
+        on_error(f"{cause}，未确认周赛结算" if cause else "未确认周赛结算或激励金满额")
+    return completed
 
 
 @engine_entry(rejected=_rejected_energy)

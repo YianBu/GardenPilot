@@ -288,6 +288,17 @@ class TaskExecutor:
     def nullable_frame(self):
         return self._frame
 
+    def recent_preview(self, max_age=3.0):
+        """只在预览采样时复制，不向游戏请求新帧。"""
+        stamp = self._last_frame_time
+        frame = self._last_frame
+        if frame is None or not 0 <= time.time() - stamp <= max_age:
+            return None
+        image = frame.copy()
+        if frame is not self._last_frame or stamp != self._last_frame_time:
+            return None
+        return image
+
     def enable_frame_snapshots(self):
         """Keep an independent observation frame while an MCP runner is attached."""
         with self.lock:

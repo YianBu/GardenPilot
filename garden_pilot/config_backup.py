@@ -165,6 +165,38 @@ def export_config(*, replacing=()) -> Path:
         return target
 
 
+def _validate_staged(name, path):
+    """使用运行时的严格读取器检查临时文件，不写入实际配置。"""
+    if name == "app_settings.json":
+        from .app_settings import load_settings
+    elif name == "ap.json":
+        from .ap.settings import load_settings
+    elif name == "sp.json":
+        from .sp.settings import load_settings
+    elif name == "nte.json":
+        from .nte.settings import load_settings
+    elif name == "daily_settings.json":
+        from .ww.settings import load_settings
+    elif name == "dna_daily.json":
+        from .dna.settings import load_settings
+    elif name.startswith("dna/") and name != "dna/home/profile.json":
+        from .dna.settings import DAILY_COMBAT_CONFIGS, DAILY_COMBAT_DEFAULTS, MIJIN_TASK_DEFAULTS
+        from .settings_io import read_object
+
+        defaults = DAILY_COMBAT_DEFAULTS if Path(name).stem in DAILY_COMBAT_CONFIGS else MIJIN_TASK_DEFAULTS
+        try:
+            read_object(path, defaults=defaults)
+        except ValueError as exc:
+            raise OSError(f"备份中的 {name} 无法运行：{exc}") from exc
+        return
+    else:
+        return
+    try:
+        load_settings(path, strict=True)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise OSError(f"备份中的 {name} 无法运行：{exc}") from exc
+
+
 def _stage(archive, work):
     members = archive.infolist()
     if len(members) > _MAX_ENTRIES or sum(m.file_size for m in members) > _MAX_TOTAL:
@@ -192,6 +224,7 @@ def _stage(archive, work):
         target = _destination(rel)
         temp = work / f"new-{len(staged)}"
         temp.write_bytes(_portable(rel, archive.read(info), restoring=True))
+        _validate_staged(rel, temp)
         staged[target] = temp
     if not staged:
         raise OSError("备份中没有可恢复的配置。")

@@ -72,6 +72,38 @@ class CommissionTests(unittest.TestCase):
         self.assertIn("3 场（3倍、3倍、1倍）", result["evidence"])
         self.assertIn("剩余体力 9", result["evidence"])
 
+    def test_balance_needs_two_consistent_affordable_reads(self):
+        for after in (217, 9, 127, 0):
+            child = CommissionReplay()
+            child._pending_claim = (218, 3, 30)
+            with self.assertRaisesRegex(RuntimeError, "待核验"):
+                child._record_balance(after)
+            self.assertIsNotNone(child._pending_claim)
+        child = CommissionReplay()
+        child._multipliers = []
+        child._pending_claim = (218, 3, 30)
+        for after in (218, 129, 128, 218, 128):
+            child._record_balance(after)
+            self.assertIsNotNone(child._pending_claim)
+        child._record_balance(128)
+        self.assertEqual(child._multipliers, [3])
+        for text in ("9999/9", "218/30", "399/300"):
+            child.ocr = Mock(return_value=[SimpleNamespace(name=text)])
+            self.assertIsNone(commission.CommissionDailyTask._read_power(child, None, ()))
+
+    def test_return_does_not_release_pending_review(self):
+        child = CommissionReplay()
+        child.queue_context = SimpleNamespace(pending_review="")
+        child.power = child._entry_power = 218
+        child._multipliers = []
+        child.tr = str
+        child._finish_commission(True, 30, event_names=[child.commission_name])
+        self.assertIn("待核验", child.queue_context.pending_review)
+        child._record_balance(129)
+        self.assertTrue(child.queue_context.pending_review)
+        child._record_balance(129)
+        self.assertFalse(child.queue_context.pending_review)
+
     def test_highest_affordable_multiplier_and_fresh_price(self):
         for power, expected in ((29, 0), (30, 1), (39, 1), (59, 1), (60, 2), (89, 2), (90, 3), (218, 3)):
             self.assertEqual(commission._reward_multiplier(power, 30), expected)

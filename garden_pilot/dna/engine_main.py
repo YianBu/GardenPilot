@@ -27,6 +27,7 @@ for path in (str(REPO_ROOT), str(RUNTIME_DIR)):
 
 from garden_pilot.weekly import week_key, weekly_due
 from garden_pilot.results import result
+from garden_pilot.run_timing import TaskTiming
 
 PREVIEW_INTERVAL = 0.6
 PREVIEW_MAX_WIDTH = 800
@@ -260,6 +261,9 @@ def main() -> int:
         def run_mijin(weekly):
             started, tick = datetime.now(), time.monotonic()
             task_holder["task"] = weekly
+            timing = TaskTiming()
+            timing.enter("迷津进度核对")
+            weekly.record_phase = timing.enter
             weekly.weekly_progress_check = True
             set_state("检查迷津进度")
             try:
@@ -270,11 +274,13 @@ def main() -> int:
                 if error or not weekly.info.get("迷津周常已核验"):
                     raise RuntimeError(error or "迷津周进度或奖励未确认")
             except Exception as exc:
-                rows.append(result("dna_mijin", "迷津", "uncertain", exc,
-                                   game="dna", weekly=True, started=started, seconds=time.monotonic() - tick))
+                timing.enter()
+                rows.append(dict(result("dna_mijin", "迷津", "uncertain", exc, game="dna", weekly=True,
+                                        started=started, seconds=time.monotonic() - tick), timings=timing.samples))
                 raise
-            rows.append(result("dna_mijin", "迷津", "success", "36000/36000，行迹奖励已核验",
-                               game="dna", weekly=True, started=started, seconds=time.monotonic() - tick))
+            timing.enter()
+            rows.append(dict(result("dna_mijin", "迷津", "success", "36000/36000，行迹奖励已核验", game="dna",
+                                    weekly=True, started=started, seconds=time.monotonic() - tick), timings=timing.samples))
 
         if args.task == "dna_daily":
             from garden_pilot.dna.engine.daily import (

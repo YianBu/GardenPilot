@@ -519,6 +519,7 @@ class RunReportRecorder:
         game_keys: list[str] | tuple[str, ...] | None = None,
         *,
         kind: str = "run",
+        timing: StepTiming | None = None,
     ) -> None:
         self.task_keys = list(task_keys or [])
         self.results: list[dict] = []
@@ -533,7 +534,8 @@ class RunReportRecorder:
                 pass
         self.label = str(label or "任务")
         self.game_keys = list(game_keys or [])
-        self.started = datetime.now()
+        self.timing = timing if isinstance(timing, StepTiming) else StepTiming()
+        self.started = self.timing.dispatched or datetime.now()
         self.report_id = (
             self.started.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
         )
@@ -544,7 +546,6 @@ class RunReportRecorder:
         self.log_path = self.folder / "run.log"
         self.report_path = self.folder / "report.html"
         self.json_path = self.folder / "report.json"
-        self.timing = StepTiming()
         self.kind = str(kind or "run")
 
         self._lock = threading.RLock()
@@ -553,6 +554,7 @@ class RunReportRecorder:
         self._finished = False
         self._latest_frame: np.ndarray | None = None
         self._latest_frame_at = 0.0
+        self._received_frames = 0
         self._capture = None
         self._capture_window = None
         self._capture_game = ""
@@ -765,6 +767,7 @@ class RunReportRecorder:
             if image.ndim != 3 or image.shape[2] < 3:
                 return
         with self._lock:
+            self._received_frames += 1
             self._latest_frame = image
             self._latest_frame_at = time.time()
         if self.kind == "test" and self.location and self.location.remote and self.evidence:
@@ -1373,6 +1376,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
             "started_at": self.started.strftime("%Y-%m-%d %H:%M:%S"),
             "ended_at": ended.strftime("%Y-%m-%d %H:%M:%S"),
             "duration_seconds": duration,
+            **self.timing.report_fields(),
             "task_keys": list(self.task_keys),
             "game_keys": list(self.game_keys),
             "run_location": {
@@ -1405,6 +1409,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
             },
             "metrics": {
                 "frames": len(self._frames),
+                "preview_frames_received": self._received_frames,
                 "issues": len(self._issues),
                 "log_lines": len(self._log_lines),
                 "evidence_events": len(evidence_events),
@@ -1440,6 +1445,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
                 "run_location": (self._document or {}).get("run_location"),
                 "issues": list(self._issues),
                 "frame_count": len(self._frames),
+                **self.timing.report_fields(),
                 **self._final_metadata(),
                 "report_path": str(self.report_path),
                 "report_json": str(self.json_path),

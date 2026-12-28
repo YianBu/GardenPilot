@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from .app_settings import load_settings as load_app_settings
 from .ui_art import glyph
+from .modules import REGISTRY
 from .ui_theme import FAILED, NEUTRAL, STOPPED, SUCCESS, TEXT_MUTED, ink
 from .run_reports import (
     REPORT_ROOT,
@@ -79,6 +80,8 @@ class ReportsPage(QWidget):
         menu = QMenu(more)
         self.open_action = menu.addAction("打开选中报告", self._open_selected)
         self.open_action.setEnabled(False)
+        self.review_action = menu.addAction("查看待核验记录", self._review_selected)
+        self.review_action.setEnabled(False)
         menu.addAction("打开报告目录", self._open_folder)
         menu.addAction("导出报告", self._export_reports)
         menu.addSeparator()
@@ -182,6 +185,21 @@ class ReportsPage(QWidget):
     def _sync_open_action(self):
         selected = self.tree.selectedItems()
         self.open_action.setEnabled(bool(selected and selected[0].data(0, Qt.UserRole)))
+        self.review_action.setEnabled(self._review_handler() is not None)
+
+    def _review_handler(self):
+        selected = self.tree.selectedItems()
+        games = selected[0].data(0, Qt.UserRole + 2) if selected else None
+        if games:
+            for module in REGISTRY.modules:
+                if module.key in games and hasattr(module, "open_pending_review"):
+                    return module.open_pending_review
+        return None
+
+    def _review_selected(self):
+        handler = self._review_handler()
+        if handler:
+            handler(self)
 
     def _filter_entries(self):
         query = self.search.text().strip().casefold()
@@ -288,11 +306,14 @@ class ReportsPage(QWidget):
                 symbol = {"success": "harvest", "failed": "failed", "stopped": "stopped"}.get(outcome)
                 if symbol:
                     child.setIcon(2, QIcon(glyph(symbol, 16)))
+                if type(entry.get("execution_seconds")) in (int, float):
+                    child.setToolTip(4, f"总时长 {duration}，其中任务执行 {entry['execution_seconds']:.1f} 秒")
                 child.setToolTip(5, child.text(5))
                 child.setForeground(5, colour if outcome == "failed" else QColor(ink(TEXT_MUTED)))
                 if issues:
                     child.setForeground(3, QColor(ink(STOPPED[0])))
                 child.setData(0, Qt.UserRole, str(entry.get("report_path") or ""))
+                child.setData(0, Qt.UserRole + 2, list(entry.get("game_keys") or ()))
                 task_keys = [str(key) for key in (entry.get("task_keys") or []) if key]
                 child.setToolTip(
                     1,

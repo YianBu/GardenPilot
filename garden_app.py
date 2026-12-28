@@ -704,11 +704,9 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         try:
             from garden_pilot import child_session
 
-            settings = child_session.load_settings()
-            if game_key not in settings["games"]:
+            if game_key not in child_session.CLIENT_GAMES:
                 return
-            settings["games"][game_key] = enabled
-            saved = child_session.save_settings(settings)
+            saved = child_session.save_settings({"games": {game_key: enabled}})
             if hasattr(self, "library_page"):
                 self.library_page.set_child_session(
                     game_key, bool(saved["games"].get(game_key))
@@ -738,6 +736,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             else:
                 self.append_log(f"子会话：{name}已改回主桌面运行（游戏库卡片）。")
         except Exception as exc:  # noqa: BLE001
+            if hasattr(self, "library_page"):
+                self.library_page.set_child_session(game_key, not enabled)
             self.append_log(f"保存子会话游戏选择失败：{exc}")
 
     def _build_game_page(self, key: str) -> QWidget:
@@ -1243,6 +1243,9 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self._schedule_timer.timeout.connect(self._check_schedule_times)
         self._schedule_timer.start()
         self._cleanup_plan_markers()
+        if getattr(self.app_settings, "load_error", ""):
+            self.append_log("后台调度与唤醒同步已暂停，请恢复设置。" + self.app_settings.load_error)
+            return
         # A wake task may have just started this tray instance.  Check due
         # plans soon instead of waiting for the first 30-second tick.
         QTimer.singleShot(2000, self._check_schedule_times)
@@ -1298,6 +1301,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         timer.start(max(0, int(debounce_ms)))
 
     def _start_schedule_bootstrap_job(self) -> None:
+        if getattr(self.app_settings, "load_error", ""):
+            return
         if self._wake_sync_running:
             self._wake_sync_dirty = True
             return
@@ -1396,9 +1401,9 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self._append_schedule_log(f"计划「{item.name}」跳过：{reason}。")
         return bool(reason)
 
-    def _mark_plan_done(self, keys, *, stopped=False, markers=None) -> None:
+    def _mark_plan_done(self, keys, *, stopped=False, markers=None) -> bool:
         started = self._auto_started_at if self._auto_sequence_active else ""
-        (markers or self._plan_markers(started)).mark(
+        return (markers or self._plan_markers(started)).mark(
             keys, self._background_marker, stopped=stopped, on_error=_append_runtime_log,
         )
 
@@ -1436,6 +1441,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             return
         self.plans = list(snapshot.plans)
         markers = PlanMarkers(LOG_DIR, snapshot.now, snapshot.reset_hour, snapshot.one_offs)
+        markers.retry_pending()
         self._schedule_dispatcher().scan(
             snapshot.plans, snapshot.one_offs, snapshot.now,
             reset_hour=snapshot.reset_hour,
@@ -1563,20 +1569,13 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             from garden_pilot import child_session
 
             incoming = values.get("child_session") if isinstance(values, dict) else None
-            current = child_session.load_settings()
-            if isinstance(incoming, dict):
-                games = incoming.get("games")
-                if isinstance(games, dict):
-                    for key in list(current["games"]):
-                        if key in games:
-                            current["games"][key] = bool(games[key])
-                for key in ("elevate", "close_on_exit"):
-                    if key in incoming:
-                        current[key] = bool(incoming[key])
-            saved = child_session.save_settings(current)
+            changes = {key: incoming[key] for key in ("elevate", "close_on_exit")
+                       if isinstance(incoming, dict) and key in incoming}
+            saved = child_session.save_settings(changes)
             panel.apply_settings(saved)
             panel.set_status("已保存子会话设置。")
         except Exception as exc:  # noqa: BLE001
+            panel.apply_settings(child_session.load_settings())
             panel.set_status(f"保存子会话设置失败：{exc}", error=True)
 
     def _apply_hotkeys_from_ui(self, values: dict, source: str) -> None:
@@ -1860,6 +1859,10 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         )
 
     def _apply_app_settings(self, settings: AppSettings) -> tuple[bool, str]:
+        try:
+            load_app_settings(strict=True)
+        except ValueError as exc:
+            return False, str(exc)
         if settings.autostart_enabled and not is_admin():
             return False, "开机自启需要管理员权限，请以管理员身份重启 GardenPilot 后再保存。"
         try:
@@ -2803,40 +2806,28 @@ def _launch_options() -> tuple[bool, list[str], bool, bool]:
     exit_after = "-e" in sys.argv or "--exit" in sys.argv
     wait_previous = "--wait-prev" in sys.argv
     keys = list(DEFAULT_TASKS)
-    if "--tasks" in sys.argv:
-        index = sys.argv.index("--tasks")
-        if index + 1 < len(sys.argv):
-            keys = [key for key in sys.argv[index + 1].split(",") if key]
+    if any(arg.startswith(("--tasks=", "--plan-id=")) for arg in sys.argv):
+        raise ValueError("任务或计划 ID 请用空格分隔，不能使用等号。")
+    if "--tasks" in sys.argv or "--plan-id" in sys.argv:
+        if sys.argv.count("--tasks") + sys.argv.count("--plan-id") != 1:
+            raise ValueError("只能指定一组任务或一个计划 ID。")
+        option = "--tasks" if "--tasks" in sys.argv else "--plan-id"
+        index = sys.argv.index(option)
+        value = sys.argv[index + 1].strip() if index + 1 < len(sys.argv) else ""
+        if option == "--plan-id":
+            keys = next((p.active_task_keys for p in load_plans(strict=True)
+                         if p.enabled and p.id == value), [])
+        else:
+            keys = [key.strip() for key in value.split(",")]
+        if not keys or not all(keys):
+            raise ValueError("未指定有效的任务或计划已停用。")
+        for key in keys:
+            try:
+                get_spec(key)
+            except KeyError as exc:
+                raise ValueError(f"未识别的任务：{key}") from exc
+        keys = normalize_plan_keys(keys)
     return auto, keys, exit_after, wait_previous
-
-
-def _reconcile_plan_keys(keys: list[str]) -> list[str]:
-    """旧 Windows 触发器可能只带旧 key；以内部计划的完整顺序为准。"""
-    try:
-        plans = load_plans()
-    except Exception:
-        return keys
-    best_prefix = None
-    best_superset = None
-    best_extra = None
-    wanted = set(keys)
-    for plan in plans:
-        active = plan.active_task_keys
-        if not plan.enabled or not active:
-            continue
-        if active[: len(keys)] == list(keys):
-            if best_prefix is None or len(active) > len(best_prefix):
-                best_prefix = list(active)
-            continue
-        # Also accept a plan that contains all old keys in another order; a
-        # card inserted before the old first module must not make the legacy
-        # trigger fall back to its stale list.
-        if wanted.issubset(set(active)):
-            extra = len(active) - len(wanted)
-            if best_extra is None or extra < best_extra:
-                best_extra = extra
-                best_superset = list(active)
-    return best_prefix or best_superset or keys
 
 
 class _NullStream:
@@ -2909,7 +2900,11 @@ def main() -> int:
         sys.stdout = _NullStream()
     if sys.stderr is None:
         sys.stderr = _NullStream()
-    auto, keys, exit_after, wait_previous = _launch_options()
+    try:
+        auto, keys, exit_after, wait_previous = _launch_options()
+    except ValueError as exc:
+        _append_runtime_log(f"启动参数无效，已取消运行：{exc}")
+        return 2
     background = "--background" in sys.argv or "--tray" in sys.argv
     instance = SingleInstance()
     try:
@@ -2946,8 +2941,6 @@ def main() -> int:
     font = QFont("Microsoft YaHei UI", 10)
     app.setFont(font)
     window = GardenWindow()
-    if auto:
-        keys = _reconcile_plan_keys(keys)
     window.auto_mode = auto
     window.auto_exit = exit_after
     window.auto_wait_previous = wait_previous

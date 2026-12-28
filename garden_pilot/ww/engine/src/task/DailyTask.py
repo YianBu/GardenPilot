@@ -134,6 +134,7 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
 
     def _run_step(self, key, name, fn):
         started = datetime.now()
+        tick = time.monotonic()
         weekly = key == "garden"
         if weekly and (self.run_week != week_key(started) or not weekly_due(key, started)):
             return
@@ -153,7 +154,7 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             raise
         except Exception as exc:
             row = result(key, name, "uncertain", str(exc), game="wuthering",
-                         started=started, safe=False, weekly=weekly)
+                         started=started, safe=False, weekly=weekly, seconds=time.monotonic() - tick)
             self.step_results.append(row)
             self.log_warning(f"{name}未完成：{exc}")
             self.ensure_main(time_out=30)
@@ -162,7 +163,7 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             row.update(safe=True, action="继续独立任务")
             return
         row = result(key, name, "success", evidence if isinstance(evidence, str) else "流程完成",
-                     game="wuthering", started=started, weekly=weekly)
+                     game="wuthering", started=started, weekly=weekly, seconds=time.monotonic() - tick)
         self.step_results.append(row)
         if weekly:
             confirm_weekly(row)

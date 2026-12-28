@@ -51,6 +51,7 @@ def _from_document(folder):
     row = {key: doc.get(key) for key in (
         "id", "kind", "label", "outcome", "started_at", "ended_at", "duration_seconds",
         "task_keys", "game_keys", "issues", "failure", "run_location", "cleanup_error",
+        "launch_started_at", "execution_started_at", "launch_seconds", "execution_seconds",
     )}
     artifacts = doc.get("artifacts") or {}
     final = str(artifacts.get("final_frame") or "")

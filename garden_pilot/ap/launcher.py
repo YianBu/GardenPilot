@@ -228,8 +228,9 @@ def _save_wait_snapshot(frame, main_score: float, on_log: Callable[[str], None])
     try:
         from ..paths import LOG_DIR
 
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        path = LOG_DIR / f"ap_launcher_wait_{time.strftime('%H%M%S')}.jpg"
+        folder = LOG_DIR / "screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"ap_launcher_wait_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
         if cv2.imwrite(str(path), frame):
             on_log(
                 f"等待主界面超过 {int(DIAG_SNAPSHOT_AFTER_SECONDS)} 秒，已保存当前画面：{path}"

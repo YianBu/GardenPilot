@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..paths import CONFIG_DIR
-from ..settings_io import read_object, save_object
+from ..settings_io import read_object, save_object, SettingsError
 from .assets import nte_asset
 
 SETTINGS_PATH = CONFIG_DIR / "nte.json"
@@ -74,7 +74,11 @@ def _boss_target_options(folder_name: str, fallback: tuple[tuple[str, str], ...]
     return tuple(options) or fallback
 
 
-def _normalize_target(value: object, options, default: str) -> str:
+class SelectionError(SettingsError):
+    """原件结构完整，但任务或目标需要用户重新确认。"""
+
+
+def _normalize_target(value: object, options, default: str, *, strict=False) -> str:
     keys = {key for _label, key in options}
     labels = {label: key for label, key in options}
     if isinstance(value, str):
@@ -87,6 +91,8 @@ def _normalize_target(value: object, options, default: str) -> str:
         for key in keys:
             if key.casefold() == folded:
                 return key
+    if strict:
+        raise SelectionError("异环的目标缺失或已失效，请重新选择。")
     return default if default in keys else options[0][1]
 
 
@@ -129,19 +135,7 @@ def pilgrimage_target_options() -> tuple[tuple[str, str], ...]:
 def normalize_pilgrimage_target(value: object) -> str:
     """Accept either a template key or its Chinese display name."""
     options = pilgrimage_target_options()
-    keys = {key for _label, key in options}
-    labels = {label: key for label, key in options}
-    if isinstance(value, str):
-        text = value.strip()
-        if text in keys:
-            return text
-        if text in labels:
-            return labels[text]
-        folded = text.casefold()
-        for key in keys:
-            if key.casefold() == folded:
-                return key
-    return options[0][1]
+    return _normalize_target(value, options, options[0][1])
 
 
 def pilgrimage_target_label(value: object) -> str:
@@ -285,6 +279,26 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
             values["pilgrimage_target"] = legacy_targets[0]
         elif isinstance(legacy_targets, str) and legacy_targets.strip():
             values["pilgrimage_target"] = legacy_targets
+    if strict:
+        if "routine_steps" not in raw:
+            raise SelectionError("异环缺少日常步骤，请重新确认。")
+        steps = raw["routine_steps"]
+        if "pilgrimage" in steps:
+            _normalize_target(values.get("pilgrimage_target"), pilgrimage_target_options(), "", strict=True)
+        if "hunter" in steps:
+            hunter = values.get("hunter_target", "").strip()
+            _normalize_target(HUNTER_LEGACY_TARGETS.get(hunter, hunter), hunter_target_options(), "", strict=True)
+        if "domain" in steps:
+            kind = raw.get("anomaly_domain_type", raw.get("anomaly_domain_tab"))
+            if kind not in ("exp", "arc", "console", "skill"):
+                raise SelectionError("异象界域类型缺失或无效，请重新选择。")
+            if kind == "exp" and raw.get("anomaly_domain_exp_target") not in ("char", "arc", "coin"):
+                raise SelectionError("异象界域奖励目标无效，请重新选择。")
+            if kind != "exp":
+                field_name = "ability" if kind == "skill" else kind
+                limit = 6 if kind == "console" else 5
+                if not 1 <= raw.get(f"anomaly_domain_{field_name}_id", 0) <= limit:
+                    raise SelectionError("异象界域材料序号缺失或无效，请重新选择。")
     values["pilgrimage_target"] = normalize_pilgrimage_target(
         values.get("pilgrimage_target", defaults.pilgrimage_target)
     )
@@ -317,7 +331,8 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
     anomaly_steps = {"domain", "pilgrimage", "hunter"}
     core_steps = {"coffee", "claim"}
     steps = list(values.get("routine_steps", defaults.routine_steps))
-    extras = list(values.get("extra_tasks", defaults.extra_tasks))
+    # 旧文件可在 routine_steps 中混存附加项目，缺省时不增加新的授权。
+    extras = list(values.get("extra_tasks", []))
     kept_steps = []
     for step in steps:
         if step in anomaly_steps or step in core_steps:
@@ -344,7 +359,12 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
     return NteSettings(**values)
 
 
-def save_settings(settings: NteSettings, path: Path | None = None) -> Path:
+def save_settings(settings: NteSettings, path: Path | None = None, *, confirm_selection=False) -> Path:
     target = Path(path) if path else SETTINGS_PATH
+    try:
+        load_settings(target, create_missing=False, strict=True)
+    except SelectionError:
+        if not confirm_selection:
+            raise
     save_object(target, asdict(settings), defaults=vars(NteSettings()))
     return target

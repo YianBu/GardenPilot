@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 
 from ..paths import CONFIG_DIR
+from ..settings_io import atomic_json, read_object, SettingsError
 
 # 可放到 Windows 子会话中运行的游戏（键与 GameProfile.key 一致）。
 CLIENT_GAMES: tuple[str, ...] = ("wuthering", "nte", "ap", "sp", "dna")
@@ -79,7 +80,7 @@ def load_settings(path: str | Path | None = None) -> dict:
         if path is None and _CACHE["path"] == str(target) and _CACHE["mtime"] == mtime:
             return _normalize(_CACHE["data"])
         try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             raw = None
         data = _normalize(raw)
@@ -88,21 +89,38 @@ def load_settings(path: str | Path | None = None) -> dict:
         return _normalize(data)
 
 
+def checked_settings(target: Path) -> dict:
+    raw = read_object(target)
+    if raw is None:
+        return _normalize(None)
+    games = raw.get("games")
+    apps = raw.get("close_apps", [])
+    if (not isinstance(games, dict) or any(type(v) is not bool for v in games.values())
+            or any(type(raw.get(k, False)) is not bool for k in ("elevate", "view_only", "close_on_exit"))
+            or not isinstance(apps, list) or any(not isinstance(v, str) for v in apps)):
+        raise SettingsError("子会话运行位置配置无效，请检查 child_session.json。")
+    return _normalize(raw)
+
+
 def save_settings(values: dict, path: str | Path | None = None) -> dict:
+    """在同一把锁下读取并合并变更，界面缺省值不能覆盖损坏的配置。"""
     target = Path(path) if path is not None else settings_path()
-    data = _normalize(values)
     with _LOCK:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(target)
-        if path is None:
-            try:
-                mtime = target.stat().st_mtime_ns
-            except OSError:
-                mtime = None
-            _CACHE.update(path=str(target), mtime=mtime, data=data)
-    return _normalize(data)
+        data = checked_settings(target)
+        games = values.get("games", {})
+        if not isinstance(games, dict) or any(type(v) is not bool for v in games.values()):
+            raise SettingsError("游戏运行位置应为布尔值。")
+        data["games"].update({k: v for k, v in games.items() if k in CLIENT_GAMES})
+        for key in ("elevate", "view_only", "close_on_exit"):
+            if key in values:
+                if type(values[key]) is not bool:
+                    raise SettingsError(f"{key} 应为布尔值。")
+                data[key] = values[key]
+        if "close_apps" in values:
+            data["close_apps"] = _normalize(values)["close_apps"]
+        atomic_json(target, data)
+        reset_cache()
+        return data
 
 
 def reset_cache() -> None:
@@ -119,16 +137,7 @@ def games_enabled(settings: dict | None = None) -> dict[str, bool]:
 def dispatch_games() -> dict[str, bool]:
     """首次使用允许缺省配置。已存在的配置损坏时禁止猜测执行位置。"""
     with _LOCK:
-        try:
-            raw = json.loads(settings_path().read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return dict(DEFAULTS["games"])
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"无法读取子会话运行位置：{exc}") from exc
-    games = raw.get("games") if isinstance(raw, dict) else None
-    if not isinstance(games, dict) or any(type(value) is not bool for value in games.values()):
-        raise ValueError("子会话运行位置配置无效，请检查 child_session.json")
-    return games_enabled(raw)
+        return checked_settings(settings_path())["games"]
 
 
 def enabled_for(game_key: str) -> bool:

@@ -245,7 +245,9 @@ class DailyProgressFlowTests(TestCase):
         page._reset_flow_to_config()
         self.assertEqual(page.daily_flow_progress(), (0, 3, ""))
 
-        now = datetime(2026, 12, 28, 7, 11)
+        # 使用当前逻辑日，避免固定日期导致次日恢复测试失效。
+        today = datetime.fromisoformat(daily_progress.logical_day(self.reset_hour))
+        now = today.replace(hour=7, minute=11)
         daily_progress.mark_done(
             "nte", ["domain", "coffee"],
             reset_hour_value=self.reset_hour, now=now,
@@ -253,7 +255,7 @@ class DailyProgressFlowTests(TestCase):
         self.assertEqual(page.daily_flow_progress(), (2, 3, "07:11"))
         daily_progress.mark_done(
             "nte", ["claim"],
-            reset_hour_value=self.reset_hour, now=datetime(2026, 12, 28, 9, 46),
+            reset_hour_value=self.reset_hour, now=today.replace(hour=9, minute=46),
         )
         self.assertEqual(page.daily_flow_progress(), (3, 3, "09:46"))
 

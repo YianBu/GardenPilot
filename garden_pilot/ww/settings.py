@@ -68,9 +68,9 @@ def fourc_config(settings):
             **dict.fromkeys(IDS.values(), 0), IDS[mode]: number if target else 0}
 
 
-def load_settings(*, strict=False) -> dict:
+def load_settings(path=None, *, strict=False) -> dict:
     settings = dict(DEFAULT_SETTINGS)
-    data = read_object(SETTINGS_PATH, strict=strict, defaults=settings) or {}
+    data = read_object(path or SETTINGS_PATH, strict=strict, defaults=settings) or {}
     settings.update({key: data[key] for key in settings if key in data})
     if strict and data and data.get("farm") not in (FARM_CULTIVATION, FARM_TACET, FARM_FORGERY, FARM_SIMULATION):
         raise SettingsError("鸣潮每日目标无效，已取消执行。")

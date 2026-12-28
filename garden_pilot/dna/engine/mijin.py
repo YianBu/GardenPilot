@@ -229,6 +229,9 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             self.total_spinline = 0
             self.info_set("累计时之纺线", 0)
 
+    def record_phase(self, name):
+        """宿主运行时注入计时回调，独立运行无需采样。"""
+
     def do_run(self):
         """主循环：读一次屏，按当前页面推进；认不出就等下一轮再读。"""
         if not self.reward_claim_pending:
@@ -236,6 +239,7 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             self.reset_round_state()
         while True:
             if self.reward_claim_pending:
+                self.record_phase("迷津行迹奖励")
                 if self.handle_reward_claim():
                     return
                 self.sleep(0.2, reset_scene=False)
@@ -245,8 +249,10 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
                 return
             self.update_screen_text()
             if self.find_text(TEXT_ENTER):
+                self.record_phase("迷津进场")
                 self.handle_enter()
             elif self.find_text(TEXT_START):
+                self.record_phase("迷津进场")
                 self.handle_start()
             elif self.find_text(TEXT_ESC_EXIT) or self.find_any(TEXT_ESC_MENU):
                 self.handle_esc_exit()
@@ -255,11 +261,13 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
             elif self.find_text(TEXT_REVIVE):
                 self.handle_death()
             elif self.wave_done_now():
+                self.record_phase("迷津结算")
                 self.handle_wave_cleared()
             elif self.pending_esc:
                 # 「获得烛芯」弹窗刚点掉，补上那一脚 ESC
                 self.press_esc()
             elif self.find_text(TEXT_SPINLINE):
+                self.record_phase("迷津结算")
                 self.handle_settlement()
             elif self.find_close_hint_box() is not None:
                 self.handle_close_popup()
@@ -276,6 +284,7 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
 
     def mijin_weekly_complete(self):
         """仅在迷津入口连续两帧读到同一周进度时使用。"""
+        self.record_phase("迷津进度核对")
         # 每日领奖结束后可能停在今日行程页，先退回大世界/主菜单。
         for _ in range(4):
             self.update_screen_text()
@@ -340,12 +349,15 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
 
     def handle_in_mission(self):
         """局内：先按「挂机模式」处理一次位置（默认开局向前走 1 秒），再按角色手法放技能。"""
+        if not getattr(self, "_mission_started", False):
+            self.record_phase("迷津入场移动")
         if not self.move_on_begin():
             return
         if not self.has_character_rotation():
             self.log_info("没有可用的止流角色循环，跳过技能释放")
             return
         self.settle_before_sequence()
+        self.record_phase("迷津战斗")
         self.play_character_sequence()
 
     def mission_settle(self):
@@ -712,6 +724,7 @@ class AutoMijinTask(DnaMenuNavigationMixin, CharacterRotationMixin, DNAOneTimeTa
 
         返回 True 表示这一步做了导航动作；False 表示当前画面没有可做的动作。
         """
+        self.record_phase("迷津寻路")
         go = self._mijin_go_box()
         if go is not None:
             self.log_info("歧路足音页：点「前往」进迷津")

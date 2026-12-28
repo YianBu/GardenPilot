@@ -214,6 +214,7 @@ class EvidenceRecorder:
         self.ring = ClipRing(before=self.before, after=self.after, fps=self.fps, size=size)
         self._lock = threading.RLock()
         self._pending: list[dict] = []
+        self._accepted = 0
         self._events: list[dict] = []
         self._started = False
         self._stopped = False
@@ -243,20 +244,12 @@ class EvidenceRecorder:
         with self._lock:
             if not self._started or self._stopped:
                 return self.summary()
+            self._stopped = True
         self._stop.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
-        # 线程真正退出后再关闭帧源（截图会话），避免与采样线程并发使用。
-        close = getattr(self.frame_source, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:
-                pass
-        with self._lock:
-            self._stopped = True
-        self._write_index()
+        # 超时后由采样线程完成编码和关闭，避免同时关闭帧源或覆盖较新的索引。
         return self.summary()
 
     def note(self, kind: str, message: str, context: dict | None = None) -> bool:
@@ -270,11 +263,12 @@ class EvidenceRecorder:
         with self._lock:
             if not self._started or self._stopped:
                 return False
-            if len(self._events) + len(self._pending) >= self.max_events:
+            if self._accepted >= self.max_events:
                 return False
             last = self._last_note.get(key)
             if last is not None and now - last < 1.5:
                 return False
+            self._accepted += 1
             self._last_note[key] = now
             self._pending.append(
                 {
@@ -289,14 +283,21 @@ class EvidenceRecorder:
     # ------------------------------------------------------------------ loop
     def _loop(self) -> None:
         interval = 1.0 / self.fps
-        while True:
+        try:
+            while True:
+                self._sample()
+                self._flush(float(self._clock()), final=False)
+                if self._stop.wait(interval):
+                    break
             self._sample()
-            self._flush(float(self._clock()), final=False)
-            if self._stop.wait(interval):
-                break
-        self._sample()
-        self._flush(float(self._clock()), final=True)
-        self._write_index()
+            self._flush(float(self._clock()), final=True)
+        finally:
+            close = getattr(self.frame_source, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
 
     def _sample(self) -> None:
         source = self.frame_source
@@ -329,11 +330,6 @@ class EvidenceRecorder:
             folder = _event_folder_name(index)
         event_dir = self.root / folder
         event_dir.mkdir(parents=True, exist_ok=True)
-        clip_rel = ""
-        if len(frames) >= 2:
-            clip_path = event_dir / "clip.mp4"
-            if self._clip_writer(clip_path, frames, fps=self.fps):
-                clip_rel = f"{folder}/clip.mp4"
         keyframes: dict[str, str] = {}
         if frames:
             picks = {
@@ -357,7 +353,7 @@ class EvidenceRecorder:
             "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)),
             "offset_seconds": round(max(0.0, at - self._started_epoch), 2),
             "frames": keyframes,
-            "clip": clip_rel,
+            "clip": "",
             "frame_times": [
                 round(max(0.0, when - at), 2) for when, _data in frames
             ],
@@ -365,7 +361,17 @@ class EvidenceRecorder:
         }
         with self._lock:
             self._events.append(event)
+        # 编码器首次加载耗时不确定。先发布可独立使用的关键帧，再补短片。
         self._write_index()
+        if len(frames) >= 2:
+            try:
+                written = self._clip_writer(event_dir / "clip.mp4", frames, fps=self.fps)
+            except Exception:
+                return
+            if written:
+                with self._lock:
+                    event["clip"] = f"{folder}/clip.mp4"
+                self._write_index()
 
     # ----------------------------------------------------------------- output
     def _write_index(self) -> None:
@@ -409,7 +415,7 @@ class WindowFrameSource:
     """按游戏 key 懒创建截图会话的帧源；窗口不存在时返回 None。
 
     子会话里鸣潮窗口用 WGC（windows_capture）可能一直拿到黑帧或超时，而同一
-    进程里引擎自带的 WGC 正常。从未拿到有效画面时，连续失败多次就切换到另一种
+    进程里引擎自带的 WGC 正常。连续失败多次时切换到另一种
     截图方式（WGC ↔ PrintWindow）再试，避免整场报告没有画面证据。
     """
 
@@ -427,7 +433,6 @@ class WindowFrameSource:
         self._cached = None
         self._cached_at = 0.0
         self._failures = 0
-        self._ever_valid = False
 
     def __call__(self):
         from .capture import create_capture
@@ -464,6 +469,7 @@ class WindowFrameSource:
             frame = capture.grab()
         except Exception as exc:
             self.last_error = f'截图失败（{type(exc).__name__}）'
+            self.prefer_wgc = self._backend != "WGC"
             self.close()
             return None
         if (
@@ -474,14 +480,13 @@ class WindowFrameSource:
             self.last_error = "检测到黑帧" if getattr(capture, "last_black_frame", False) else "未收到有效画面"
             self._clear_cache()
             self._failures += 1
-            if self._failures >= self.FAILURES_BEFORE_SWITCH and not self._ever_valid:
+            if self._failures >= self.FAILURES_BEFORE_SWITCH:
                 # 这种截图方式一直没给出有效画面：换另一种再试（WGC ↔ PrintWindow）。
                 self.prefer_wgc = self._backend != "WGC"
                 self.close()
             return None
         self.last_error = ""
         self._failures = 0
-        self._ever_valid = True
         with self._lock:
             if self._capture is capture:
                 self._cached = frame

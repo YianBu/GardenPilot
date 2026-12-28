@@ -30,7 +30,7 @@ GUARD_INFIX = '-archiving-'  # daily-pending-archiving-*.json：移出原记录�
 UNLISTABLE = 'unlistable.json'  # 目录列不出时虚拟的保护记录名，不对应真实文件
 BUSY_WAITS = (.05, .1, .2, .3, .4, .5)  # 记录文件被占用时，每次重试前等的秒数
 BUSY = ('待核验记录一直被其他程序占用，没能更新，这一笔按结果不明保留。'
-        '请在杀毒软件或网盘同步软件里排除 ok-sp 的 configs 文件夹，核对这一笔后再启动')
+        '请检查配置文件是否被占用，核对这一笔后再启动')
 
 
 def _patient(step):

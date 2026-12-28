@@ -60,6 +60,7 @@ class WwEngineWorker(QObject):
         self.settings = dict(settings)
         self.stop_event = threading.Event()
         self.results: list[dict] = []
+        self.error = ""
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -74,6 +75,7 @@ class WwEngineWorker(QObject):
                 ok = child_session.run_engine_remote(
                     self.mode, self.settings, self.log.emit, self.results, self.stop_event.is_set,
                     location=location, on_frame=self.preview.emit,
+                    on_error=self._set_error,
                 )
             else:
                 with child_session.use_location(location):
@@ -81,9 +83,13 @@ class WwEngineWorker(QObject):
                         self.mode, self.settings, self.log.emit, self.stop_event, results=self.results
                     )
         except Exception as exc:
-            self.log.emit(f"每日任务启动失败：{exc}")
+            self.error = f"每日任务启动失败：{exc}"
+            self.log.emit(self.error)
             ok = False
         self.finished.emit(ok)
+
+    def _set_error(self, message):
+        self.error = message
 
 
 def launch_ww_engine(
@@ -297,6 +303,7 @@ class WwEngineExecutor(StepExecutor):
         if self.ok is not None:
             return
         self.ok = bool(ok)
+        self.launch_error = getattr(self.worker, "error", "")
         self.finished.emit()
 
     def stop(self) -> None:

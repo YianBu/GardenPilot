@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from datetime import datetime
+
 from ...errors import StopRequested
 from ...input import GameInput
 from ..base import NteDailyStep
@@ -83,6 +86,7 @@ class NteRoutineTask(NteDailyStep):
             if key not in pending:
                 continue
             self.check_stop()
+            started, clock = datetime.now(), time.monotonic()
             self.status(name)
             # A login/world failure must abort the whole routine instead of
             # spending another timeout on every remaining step.
@@ -126,7 +130,7 @@ class NteRoutineTask(NteDailyStep):
             safe = ok or self.safe_to_continue()
             self.step_results.append(task_result(
                 task_class.key, "success" if ok else "failed", reason or ("流程完成" if ok else "未确认完成"),
-                safe=None if ok else safe,
+                started=started, seconds=time.monotonic() - clock, safe=None if ok else safe,
             ))
             if not safe:
                 self.step_results.extend(

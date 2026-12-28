@@ -1,4 +1,4 @@
-"""按执行步骤记录单调时钟耗时。仅写入阶段和毫秒数，分析时按报告属性分组。"""
+"""以单调时钟计算阶段耗时，同时记录派发及各阶段首次开始的本地时间。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import math
 import time
 from collections import defaultdict
+from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import median
 
@@ -20,6 +21,8 @@ class StepTiming:
         self._phase = None
         self._started = None
         self._seconds = {}
+        self.dispatched = None
+        self.phase_starts = {}
 
     def enter(self, phase=None, *, since=None):
         if phase is not None and phase not in PHASES:
@@ -30,6 +33,21 @@ class StepTiming:
             self._seconds[self._phase] = self._seconds.get(self._phase, 0) + elapsed
         self._phase = phase
         self._started = now if since is None else min(since, now)
+
+        start = datetime.now() - timedelta(seconds=now - self._started)
+        if self.dispatched is None:
+            self.dispatched = start
+        if phase:
+            self.phase_starts.setdefault(phase, start.isoformat(timespec="milliseconds"))
+
+    def report_fields(self):
+        ms = self.milliseconds()
+        return {
+            "launch_started_at": self.phase_starts.get("launch"),
+            "execution_started_at": self.phase_starts.get("execution"),
+            "launch_seconds": ms.get("launch", 0) / 1000,
+            "execution_seconds": ms.get("execution", 0) / 1000,
+        }
 
     def milliseconds(self):
         return {name: round(seconds * 1000, 3) for name, seconds in self._seconds.items()}
@@ -77,6 +95,15 @@ def _task_samples(rows):
         yield from _task_samples(row.get("steps"))
 
 
+def _executed(rows):
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or row.get("outcome") in ("already", "deferred", "unstarted"):
+            continue
+        if isinstance(row.get("key"), str):
+            yield row["key"]
+        yield from _executed(row.get("steps"))
+
+
 def summarize(root: Path):
     """只比较相同任务序列、执行桌面、结果和报告类型。P95 取最近秩。"""
     samples = defaultdict(list)
@@ -90,6 +117,8 @@ def summarize(root: Path):
             kind, outcome = doc["kind"], doc["outcome"]
             if not all(isinstance(v, str) for v in (desktop, kind, outcome)):
                 continue
+            build = str(doc["run_location"].get("host_build") or "")
+            executed = tuple(_executed(doc.get("results")))
             values = list(_task_samples(doc.get("results")))
             try:
                 timing = json.loads(path.with_name("timings.json").read_text(encoding="utf-8"))
@@ -99,14 +128,14 @@ def summarize(root: Path):
                 pass
             for phase, value in values:
                 if type(value) in (float, int) and 0 <= value <= 1e12 and math.isfinite(value):
-                    samples[kind, tuple(keys), desktop, outcome, phase].append(value)
+                    samples[kind, tuple(keys), desktop, outcome, build, executed, phase].append(value)
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
     rows = []
-    for (kind, keys, desktop, outcome, phase), values in sorted(samples.items()):
+    for (kind, keys, desktop, outcome, build, executed, phase), values in sorted(samples.items()):
         values.sort()
         rows.append(dict(kind=kind, task_keys=list(keys), desktop=desktop, outcome=outcome,
-                         phase=phase, samples=len(values), median_ms=round(median(values), 3),
+                         build=build, executed=list(executed), phase=phase, samples=len(values), median_ms=round(median(values), 3),
                          p95_ms=values[math.ceil(len(values) * 0.95) - 1]))
     return rows
 

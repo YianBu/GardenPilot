@@ -16,7 +16,7 @@ from sp_engine.daily_flow.journal_parse import DAILY, LEGACY_ESTATE, VINE_SHOP
 from sp_engine.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
-SHOP_ACTION = '先在本局商店核对库存和线索，再到主界面左侧「待核验记录」处理这一笔'
+SHOP_ACTION = '先在本局商店核对库存和线索，再到白银之城每日页的「待核验记录」处理这一笔'
 SHOP_NO_RECORD = '没有留下待核验记录；先在本局商店核对库存和线索，再决定是否继续'
 _VINE_START = '停在大世界、主菜单或红藤的关卡选择、牌局画面后再启动'
 # 与咖啡共用的原文在红藤里换成自己的说法：原因 → (原因, 建议)。

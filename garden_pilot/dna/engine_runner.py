@@ -380,10 +380,9 @@ def _run_locked(
                 confirm_weekly(row)
         on_log(f"二重螺旋：{label} 已完成")
         return True
-    if error:
-        on_log(f"二重螺旋：{label} 未完成 - {error}")
-    else:
-        on_log(f"二重螺旋：{label} 结束（退出码 {code}）")
+    stage = last_status.get("stage", "")
+    reason = error or ("缺少有效的结束回执" if not valid or not rows else "未确认全部步骤完成")
+    on_log(f"二重螺旋：{label} 未完成 - {reason}（退出码 {code}，最后阶段：{stage or '未知'}）")
     return False
 
 

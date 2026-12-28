@@ -302,6 +302,11 @@ class SpModule(BaseGameModule):
     def start_hotkey(self, window, page) -> None:
         window._hotkey_start_board(window._current_board())
 
+    def open_pending_review(self, parent):
+        from ..sp.ui.pending import open_pending
+
+        open_pending(parent)
+
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
         from ..sp.assets import ASSETS_DIR, VENDOR_ENGINE_DIR, sp_assets_ready

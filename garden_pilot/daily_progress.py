@@ -7,19 +7,20 @@
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from .paths import CONFIG_DIR
+from .settings_io import atomic_json, read_object, SettingsError
 
 # 测试可把 STORE_PATH 指到临时文件；None 时按环境变量 / config 目录解析。
 STORE_PATH: Path | None = None
 ENV_OVERRIDE = "GARDENPILOT_DAILY_PROGRESS_FILE"
 
 _LOCK = threading.RLock()
+_pending: dict[Path, dict] = {}
 
 
 def reset_hour() -> int:
@@ -53,28 +54,60 @@ def store_path() -> Path:
 
 def _load() -> dict:
     path = store_path()
+    if path in _pending:
+        data = _pending[path]
+        try:
+            _save(data)
+        except OSError:
+            pass
+        return data
     try:
-        if not path.is_file():
-            return {}
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+        return read_object(path) or {}
+    except SettingsError as exc:
+        raise OSError(str(exc)) from exc
 
 
 def _save(data: dict) -> None:
     path = store_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        target = path.with_name(
-            path.name + f".{os.getpid()}.{threading.get_ident()}.tmp"
-        )
-        target.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(target, path)
+        atomic_json(path, data)
     except OSError:
-        pass
+        _pending[path] = data
+        raise
+    _pending.pop(path, None)
+
+
+def batch_time():
+    return reset_hour(), datetime.now()
+
+
+def result_stamp(row, *, hour, now):
+    """按核验时刻归属，旧回执使用开始时间。过期或无效的回执不能改写今天。"""
+    stamp = row.get("finished_at") or row.get("started_at")
+    try:
+        when = datetime.fromisoformat(stamp) if stamp else now
+    except (TypeError, ValueError):
+        return None
+    return when.strftime("%H:%M") if logical_day(hour, when) == logical_day(hour, now) else None
+
+
+def apply_changes(game_key, changes, *, hour, now):
+    """同批回执用同一刷新点，只读写一次进度文件。None 表示撤销。"""
+    if not game_key or not changes:
+        return
+    day = logical_day(hour, now)
+    with _LOCK:
+        data = _load()
+        old = _steps_for_day(data, game_key, day)
+        steps = dict(old)
+        for key, stamp in changes.items():
+            if stamp is None:
+                steps.pop(key, None)
+            else:
+                steps.setdefault(key, stamp)
+        if old != steps:
+            data[game_key] = {"day": day, "steps": steps}
+            _save(data)
 
 
 def _steps_for_day(data: dict, game_key: str, day: str) -> dict[str, str]:
@@ -170,6 +203,7 @@ def clear(game_key: str | None = None) -> None:
     with _LOCK:
         if game_key is None:
             path = store_path()
+            _pending.pop(path, None)
             try:
                 path.unlink()
             except OSError:

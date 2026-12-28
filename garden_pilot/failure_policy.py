@@ -30,7 +30,7 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
     (
         "cancelled",
         "用户停止",
-        r"用户停止|已停止|StopRequested|已取消|stopped",
+        r"用户停止|用户取消|StopRequested|^已停止$|^已取消$|^stopped$",
         "无需处理；如需继续请手动重新运行本项",
         False,
         False,
@@ -77,7 +77,7 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         "environment",
         "窗口/前台",
         r"未找到.*窗口|窗口.*(关闭|消失|最小化|变化|失效)|游戏窗口|截图失败|InputFocusError|失焦|前台|焦点"
-        r"|管理员|UIPI|目标窗口|窗口绑定|没有找到.*窗口|未连接游戏窗口",
+        r"|管理员|UIPI|目标窗口|窗口绑定|没有找到.*窗口|未连接游戏窗口|未取得画面|子会话运行器连接已关闭",
         "确认游戏窗口存在、未最小化且可置前（必要时以管理员运行 GardenPilot）后重跑本项",
         True,
         False,
@@ -114,7 +114,7 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         "recognition",
         "识别/模板",
         r"识别|模板|未匹配|匹配失败|未找到奖励|PageNotFound|Unknown page|Failed to get|Could not read|Could not verify"
-        r"|Could not open|未读清|ocr|OCR|置信|未确认.*(页面|按钮|标题)",
+        r"|Could not open|未读清|ocr|OCR|置信|未确认.*(页面|按钮|标题)|未取得连续一致的页面证据",
         "用离线回放核对该失败帧，修正模板/阈值或定位步骤后再实机复验",
         True,
         True,
@@ -124,7 +124,8 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         "code",
         "程序异常",
         r"KeyError|AttributeError|TypeError|ValueError|IndexError|NameError|ImportError|Traceback"
-        r"|name '[^']*' is not defined|cannot import name|unexpected keyword|object has no attribute|NoneType",
+        r"|name '[^']*' is not defined|cannot import name|unexpected keyword|object has no attribute|NoneType"
+        r"|UnboundLocalError|cannot access local variable",
         "把报告证据包交给修复 agent，修正后跑自检、离线回放，再只复验失败的单步",
         False,
         True,
@@ -146,6 +147,8 @@ def classify_failure(
     key = str(task_key or "")
     if stopped or outcome == "stopped":
         rule = _RULES[0]
+    elif outcome == "uncertain":
+        rule = _RULES[1]
     else:
         rule = None
         for candidate in _RULES:

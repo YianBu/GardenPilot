@@ -70,20 +70,23 @@ class NteVolleyballTask(NteTask):
         )
         from ..combat_runner import run_volleyball_task
 
-        ok = run_volleyball_task(settings, self.log_info, self.stopped)
+        errors = []
+        ok = run_volleyball_task(settings, self.log_info, self.stopped, on_error=errors.append)
         if self.stopped():
             self.status("已停止")
             return
-        if not test_mode:
-            self._return_to_world()
+        returned = None if test_mode else self._return_to_world()
         if not ok:
             self.status("失败")
-            raise RuntimeError(f"{self.name}未完成，请查看异环引擎日志")
+            reason = errors[-1] if errors else "未收到比赛结果"
+            if returned is not None:
+                reason += "，已回到大世界" if returned else "，未确认返回大世界"
+            raise RuntimeError(f"{self.name}未完成：{reason}")
         self.status("已完成")
         self.evidence = "测试模式，不计周常" if test_mode else "已确认冠军结算或激励金满额"
         self.log_info(f"{self.name}结束")
 
-    def _return_to_world(self) -> None:
+    def _return_to_world(self) -> bool:
         """排球结束后可能还停在比赛/菜单里，多按几次 ESC 回到大世界。"""
         # A completed weekly match can leave a court/cinematic view that still
         # exposes the HP bar.  Close the top layer once before trusting the
@@ -98,11 +101,12 @@ class NteVolleyballTask(NteTask):
                 self.sleep(0.8)
                 if self.is_in_team():
                     self.log_info("已回到大世界")
-                    return
+                    return True
             self.log_info(f"{self.name}结束，按 ESC 返回大世界")
             self.press_foreground("esc", times=1, interval=0.3)
             self.sleep(1.2)
         self.log_warning(f"{self.name}结束，但未确认回到大世界")
+        return False
 
     def _close_result_screen(self) -> bool:
         """Weekly tournament results can use a generic top-right X close button."""

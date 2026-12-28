@@ -125,6 +125,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
         self.sleep_check_interval = 0.2
         self._wc_next = False
         self._wc_completed = False
+        self.round_progress = (0, "")
         self._wc_complete_checked_at = 0.0
         self._wc_select_attempts = 0
         self._player_view_selected = False
@@ -726,6 +727,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                 self._adjust_match_camera()
                 if not in_game:
                     self._wc_next = False
+                    self.round_progress = (self.round_progress[0] + 1, "回合开始")
                     self.log_info("round begin")
                     in_game = True
                     self.wait_until(self.find_exit, settle_time=1, time_out=1.5)
@@ -746,6 +748,7 @@ class VolleyballTask(NTEOneTimeTask, RecordTask):
                 self.play_once()
             else:
                 if in_game:
+                    self.round_progress = (self.round_progress[0], "回合结束")
                     self.log_info("round end")
                 in_game = False
                 self._set_move_keys(set())

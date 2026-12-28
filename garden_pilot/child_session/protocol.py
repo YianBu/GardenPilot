@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover - non-Windows
     _winapi = None  # type: ignore[assignment]
 
 PROTOCOL_VERSION = 1
-BUILD_ID = "20261228.1"
+BUILD_ID = "20261228.2"
 AGENT_VERSION = 3  # 单项测试与运行位置绑定，旧运行器需重启。
 HOST = "127.0.0.1"
 PIPE_PREFIX = "GardenPilot-child-runner-"

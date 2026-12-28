@@ -9,7 +9,6 @@ from garden_pilot.background_task import BackgroundTask
 from garden_pilot.modules import REGISTRY
 from garden_pilot.orchestration import summary as orch_summary
 from garden_pilot.results import task_result
-from garden_pilot.run_timing import StepTiming
 from garden_pilot.run_reports import (
     DAILY_TASK_KEYS,
     RunReportRecorder,
@@ -116,22 +115,21 @@ class ReportsWindowMixin:
         old = self.report_recorder
         if old is not None:
             BackgroundTask(self).start(lambda _log: old.finish("stopped"))
-        self.report_recorder = RunReportRecorder(label, list(task_keys), list(game_keys))
+        self.report_recorder = RunReportRecorder(
+            label, list(task_keys), list(game_keys), timing=getattr(self, "_step_timing", None),
+        )
         location = getattr(self, "_run_location", None)
         remote = bool(location and location.remote)
         self.report_recorder.location = location
-        timing = getattr(self, "_step_timing", None)
-        if isinstance(timing, StepTiming):
-            self.report_recorder.timing = timing
         self.report_recorder.start(capture=not remote)
         if not remote:
             self._attach_report_evidence(self.report_recorder, game_keys)
         self._run_failed = False
         self._last_run_error = ""
 
-    def _unstarted_report(self, keys, message, *, scheduled=False):
+    def _unstarted_report(self, keys, message, *, scheduled=False, timing=None):
         games = list(dict.fromkeys(get_spec(key).game for key in keys))
-        recorder = RunReportRecorder(report_task_label(keys) or task_names(keys), keys, games)
+        recorder = RunReportRecorder(report_task_label(keys) or task_names(keys), keys, games, timing=timing)
         recorder.start(capture=False)
         recorder.add_issue("未启动", message)
         for key in keys:
@@ -142,10 +140,9 @@ class ReportsWindowMixin:
 
     def _report_start_failure(self, keys, message):
         auto = self._auto_sequence_active
-        self.report_recorder = self._unstarted_report(keys, message, scheduled=auto)
-        timing = getattr(self, "_step_timing", None)
-        if isinstance(timing, StepTiming):
-            self.report_recorder.timing = timing
+        self.report_recorder = self._unstarted_report(
+            keys, message, scheduled=auto, timing=getattr(self, "_step_timing", None),
+        )
         self.report_recorder.location = getattr(self, "_run_location", None)
         self._finish_report("failed", message, blocking=True)
 

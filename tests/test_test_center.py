@@ -185,7 +185,8 @@ class EvidenceTests(unittest.TestCase):
             # 同名事件 1.5 秒内合并。
             self.assertFalse(recorder.note("错误", "示例失败", {"step": "历练"}))
             time.sleep(0.55)
-            summary = recorder.stop()
+            # 首次加载系统编码器可能较慢，此处需要核对完整视频。
+            summary = recorder.stop(timeout=30)
             self.assertEqual(len(summary["events"]), 1)
             event = summary["events"][0]
             self.assertEqual(event["kind"], "错误")

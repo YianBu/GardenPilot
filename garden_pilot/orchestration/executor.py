@@ -131,7 +131,8 @@ class Worker(QObject):
                 except Exception as error:
                     self.log.emit(f"未确认安全返回：{error}")
             message = f"{spec.name}失败：{exc}"
-            decision = classify_failure(message, safe=safe, task_key=key)
+            decision = classify_failure(message, safe=safe, task_key=key,
+                                        outcome=getattr(runner, "failure_state", "failed"))
             self.log.emit("错误：" + message)
             self.results.append(task_result(
                 key, getattr(runner, "failure_state", "failed"), str(exc),

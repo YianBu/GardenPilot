@@ -121,7 +121,6 @@ class NteWeeklyPage(WeeklyTasksPage):
         self.volleyball_mode.addItem("测试（只执行比赛内操作）", "test")
         if settings.volleyball_mode not in {"wc", "test"}:
             settings.volleyball_mode = "wc"
-            save_nte_settings(settings)
         self.volleyball_mode.setCurrentIndex(
             max(0, self.volleyball_mode.findData(settings.volleyball_mode))
         )
@@ -228,7 +227,10 @@ class NteWeeklyPage(WeeklyTasksPage):
         settings.volleyball_mode = self.volleyball_mode.currentData()
         settings.volleyball_minutes = float(self.volleyball_minutes.value())
         settings.volleyball_auto_chase = self.volleyball_auto_chase.isChecked()
-        save_nte_settings(settings)
+        try:
+            save_nte_settings(settings)
+        except (OSError, ValueError) as exc:
+            self.append_log(f"异环设置未保存：{exc}")
 
     def _reset_task(self, key: str) -> None:
         defaults = NteSettings()

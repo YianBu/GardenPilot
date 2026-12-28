@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -38,6 +39,7 @@ from ...ui_common import (
 from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, status_tone
 from ...ui_theme import page_qss
 from ..settings import (
+    SelectionError,
     active_nte_extras,
     hunter_target_options,
     load_settings as load_nte_settings,
@@ -685,7 +687,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         steps.extend(["coffee", "claim"])
         return list(dict.fromkeys(steps))
 
-    def _save(self, *_args) -> None:
+    def _save(self, *_args) -> bool:
         settings = load_nte_settings()
         steps = self._routine_step_keys()
         settings.routine_steps = list(steps)
@@ -707,10 +709,29 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         if hasattr(self, "hunter_target"):
             settings.hunter_target = self.hunter_target.currentData() or self.hunter_target.currentText()
             settings.hunter_keep_dungeon = self.hunter_keep.isChecked()
-        save_nte_settings(settings)
+        try:
+            try:
+                save_nte_settings(settings)
+            except SelectionError as exc:
+                if not self._editing:
+                    raise
+                extras = "、".join(label for key, label in self.EXTRAS if key in settings.extra_tasks)
+                if QMessageBox.question(
+                    self, "重新确认异环日常",
+                    f"{exc}\n目标：{self._target_summary()}\n固定任务：咖舍、领取\n"
+                    f"附加任务：{extras or '无'}\n要按当前页面的全部设置保存吗？",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                ) != QMessageBox.Yes:
+                    return False
+                save_nte_settings(settings, confirm_selection=True)
+        except (OSError, ValueError) as exc:
+            self.append_log(f"异环设置未保存：{exc}")
+            return False
+        return True
 
     def selected_keys(self) -> list[str]:
-        self._save()
+        if not self._save():
+            return []
         keys = active_nte_extras(
             key for key, check in self.extra_checks.items() if check.isChecked()
         )

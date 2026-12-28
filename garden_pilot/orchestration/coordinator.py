@@ -86,17 +86,23 @@ class RunCoordinator:
             notification = self.aggregate_summary(outcome)
             if not aborted and notification and notification.get("outcome") != "success":
                 state._auto_run_failed = True
+            saved = True
             if aborted:
                 if state.auto_keys and mark_stopped:
-                    mark(state.auto_keys, stopped=True)
+                    saved = mark(state.auto_keys, stopped=True)
             elif state._auto_run_failed:
                 log("计划存在失败项，不写当日完成标记，便于补跑。")
             elif state.auto_keys:
-                mark(state.auto_keys)
+                saved = mark(state.auto_keys)
+            if saved is False:
+                action = "已停止" if aborted else "已执行"
+                raise OSError(f"任务{action}，部分防重标记未保存。重启前请核对，勿重复执行。")
         except Exception as exc:
             state._auto_run_failed = True
             state._auto_error = str(exc)
             log(f"计划汇总或防重标记写入失败：{exc}")
+            if notification is not None:
+                notification = self.aggregate_summary("failed")
         finally:
             self.clear_progress()
         return notification, background

@@ -560,7 +560,7 @@ class RunnerServer:
                 frame = cv2.resize(frame, (960, max(1, h * 960 // w)), interpolation=cv2.INTER_AREA)
             ok, data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
             if ok:
-                self._send_to(conn, {"event": "frame", "job_id": job_id}, data.tobytes())
+                return self._send_to(conn, {"event": "frame", "job_id": job_id}, data.tobytes())
         except Exception as exc:
             self.log(f"preview: {exc}")
 
@@ -677,6 +677,23 @@ class RunnerServer:
         finished = threading.Event()
         log, _ = self._event_sender(conn, req["job_id"])
 
+        last_engine = float("-inf")
+        counts = {"engine": 0, "fallback": 0, "sent": 0}
+        lock = threading.Lock()
+
+        def preview(frame, *, source="engine"):
+            nonlocal last_engine
+            if frame is None or finished.is_set():
+                return
+            with lock:
+                if finished.is_set() or (source == "fallback" and time.monotonic() - last_engine < interval):
+                    return
+                counts[source] += 1
+                if self._send_preview(conn, req["job_id"], frame):
+                    counts["sent"] += 1
+                    if source == "engine":
+                        last_engine = time.monotonic()
+
         def sample():
             from garden_pilot.evidence import WindowFrameSource
 
@@ -684,13 +701,16 @@ class RunnerServer:
             last_reason = None
             try:
                 while not finished.is_set():
+                    if time.monotonic() - last_engine < interval:
+                        finished.wait(interval)
+                        continue
                     frame = source()
                     reason = source.last_error
                     if reason and reason != last_reason:
                         log(f"子会话预览：{reason}")
                     last_reason = reason
                     if not finished.is_set() and frame is not None:
-                        self._send_preview(conn, req["job_id"], frame)
+                        preview(frame, source="fallback")
                     finished.wait(interval)
             except Exception as exc:
                 log(f"子会话预览异常：{type(exc).__name__}")
@@ -701,10 +721,11 @@ class RunnerServer:
         sampler = threading.Thread(target=sample, daemon=True, name="EnginePreview")
         sampler.start()
         try:
-            yield
+            yield preview
         finally:
             finished.set()
             sampler.join(timeout=2)
+            log(f"子会话预览：引擎 {counts['engine']} 帧，窗口 {counts['fallback']} 帧，已发送 {counts['sent']} 帧")
 
     def _run_engine(self, req: dict, stop_event: threading.Event, conn) -> dict:
         from garden_pilot.ww.bridge import run_engine
@@ -713,10 +734,10 @@ class RunnerServer:
         settings = dict(req.get("settings") or {})
         on_log, _on_status = self._event_sender(conn, req["job_id"])
         results: list = []
-        with self._sampling(req, conn, "wuthering", 3):
+        with self._sampling(req, conn, "wuthering", 3) as preview:
             ok = bool(run_engine(
                 mode, settings, on_log, stop_event, results=results,
-                on_launcher_frame=lambda frame: self._send_preview(conn, req["job_id"], frame),
+                on_launcher_frame=preview,
             ))
         return {
             "ok": ok,

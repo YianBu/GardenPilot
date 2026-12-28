@@ -162,9 +162,12 @@ def route_close(game_key: str, on_log, *, after_run: bool = False) -> bool | Non
     return bool(result.get("ok"))
 
 
-def run_engine_remote(mode, settings, on_log, results, stop_requested, *, location=None, on_frame=None) -> bool:
+def run_engine_remote(mode, settings, on_log, results, stop_requested, *, location=None, on_frame=None,
+                      on_error=None) -> bool:
     manager = get_manager()
     if manager is None:
+        if on_error:
+            on_error("子会话管理器不可用")
         return False
     payload = manager.run_step(
         "run_engine",
@@ -188,6 +191,8 @@ def run_engine_remote(mode, settings, on_log, results, stop_requested, *, locati
         error=payload.get("error") or ("缺少每日任务结果" if mode == "daily" and not rows else ""),
     )
     if final.error:
+        if on_error:
+            on_error(final.error)
         try:
             on_log("每日任务：子会话执行失败 - " + final.error)
         except Exception:  # noqa: BLE001
