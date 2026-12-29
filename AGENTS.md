@@ -84,6 +84,12 @@
 - **二重螺旋**：界面在 `garden_pilot/dna/ui/`（`DnaPage`、`DnaDailyRunPage`、每日选项与设置页）；选项行、状态配色与帧转换复用 `ui_common.py` 的 `option_row`、`status_color`、`frame_to_pixmap`。细节见 `docs/dna-module.md`、`docs/dna-daily-requirements.md`、`docs/nte-volleyball-energy.md`。
 - **蓝色星原 / 白银之城**：界面在 `garden_pilot/ap/ui/` 与 `garden_pilot/sp/ui/`（每日运行台、周常页与家园大模块页）；引擎在各自 `vendor/` 兼容区并由 `garden_pilot/vendor_engine.py` 驱动无头 `gpcore`。细节见 `docs/ap-module.md`、`docs/sp-module.md`。
 
+## 版本与发布
+
+- 版本号在 `garden_pilot/version.py` 的 `VERSION`，从 `1.0.0` 开始；GitHub Release 标签加 `v` 前缀（如 `v1.0.0`）。
+- 每次更新发布把版本号加 `0.0.1`，逢十进一（`1.0.9` → `1.1.0`，`1.9.9` → `2.0.0`）。用 `python -m garden_pilot.version bump` 改写版本号，`next` 只查看下一版本。
+- 「关于」页（`garden_pilot/ui_about.py`、`garden_pilot/updates.py`）展示项目支持内容、检查更新（只读查询 GitHub Releases 最新正式发布，发现新版本时打开发布页）与爱发电链接；不要在后台自动下载或静默安装，也不要在启动时自动弹窗。
+
 ## 打包约定
 
 - 不要主动打包 exe 或运行 PyInstaller；只有用户明确要求时才打包。

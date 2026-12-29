@@ -236,6 +236,7 @@ from garden_pilot.window import (
 )
 
 from garden_pilot.ui_library import GameLibraryPage
+from garden_pilot.ui_about import AboutPage
 from garden_pilot.ui_logs import LOG_SOURCES, LogsPage
 from garden_pilot.ui_reports import ReportsPage
 from garden_pilot import evidence as evidence_mod
@@ -551,6 +552,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             ("logs", "日志"),
             ("test", "测试页"),
             ("settings", "设置"),
+            ("about", "关于"),
         ]
         self._nav_buttons_by_key = {}
         self.game_modules = {module.key: module for module in REGISTRY.modules}
@@ -559,14 +561,14 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             (module.key, module.profile.name) for module in REGISTRY.modules
         )
         self.page_entries.extend(
-            [("reports", "运行报告"), ("logs", "日志"), ("settings", "设置")]
+            [("reports", "运行报告"), ("logs", "日志"), ("settings", "设置"), ("about", "关于")]
         )
         self.page_keys = [key for key, _label in self.page_entries]
         self._page_index = {
             key: index for index, (key, _label) in enumerate(self.page_entries)
         }
         symbols = {"schedule": "calendar", "library": "grid", "reports": "report",
-                   "logs": "log", "test": "test", "settings": "settings"}
+                   "logs": "log", "test": "test", "settings": "settings", "about": "info"}
         for index, (key, text) in enumerate(self.nav_entries):
             if key == "test":
                 rail_layout.addSpacing(10)
@@ -658,6 +660,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
                 page = self.logs_page
             elif key == "settings":
                 page = self._build_settings_page()
+            elif key == "about":
+                page = self._build_about_page()
             else:
                 page = QWidget()
             self.pages.addWidget(page)
@@ -885,6 +889,11 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self.page_subtitle.setText(
                 "管理快捷键、后台与启动、子会话、通知、运行维护和界面主题。"
             )
+        elif key == "about":
+            self.page_title.setText("关于")
+            self.page_subtitle.setText(
+                "查看版本与支持内容，检查更新，或通过爱发电支持作者。"
+            )
 
     def _show_game_section(self, key: str, label: str) -> None:
         page = self.game_pages.get(key)
@@ -917,6 +926,11 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         index = self._page_index.get(key) if key else None
         if index is not None:
             self.show_page(index)
+
+    def _build_about_page(self):
+        page = AboutPage()
+        self.about_page = page
+        return page
 
     def _build_test_page(self):
         page = TestPage(test_center.specs_by_game())

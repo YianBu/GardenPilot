@@ -757,6 +757,7 @@ def check_gui_pages() -> None:
             ("reports", "运行报告"),
             ("logs", "日志"),
             ("settings", "设置"),
+            ("about", "关于"),
         ]
         game_modules = {module.key: module for module in _REGISTRY.modules}
 
@@ -764,6 +765,7 @@ def check_gui_pages() -> None:
         ("游戏库", "library"),
         ("计划任务", "schedule"),
         ("运行报告", "reports"),
+        ("关于", "about"),
         ("鸣潮", "wuthering"),
         ("异环", "nte"),
         ("二重螺旋", "dna"),
@@ -772,6 +774,17 @@ def check_gui_pages() -> None:
         ("不存在", ""),
     ):
         assert _GardenWindow._nav_key(_NavStub(), label) == expected, label
+
+    from garden_pilot import updates as _updates, version as _version
+    from garden_pilot.ui_about import AboutPage
+
+    assert garden_app.AboutPage is AboutPage
+    assert _version.version_tag() == f"v{_version.VERSION}"
+    assert _version.bump_version("1.0.0") == "1.0.1"
+    assert _version.bump_version("1.0.9") == "1.1.0"
+    assert _version.bump_version("1.9.9") == "2.0.0"
+    assert _updates.parse_release({"tag_name": "v1.2.3"})["version"] == "1.2.3"
+    assert _updates.is_newer("1.0.1", "1.0.0") and not _updates.is_newer("1.0.0", "1.0.0")
 
     class _SummaryStub:
         _latest_summary_path = staticmethod(garden_app.GardenWindow._latest_summary_path)
