@@ -7,7 +7,12 @@
 并在问题、寻宝完成、塔到达、天气等事件触发。这个模式适合作为 GardenPilot 的其中一种渠道，
 但不应该把 GardenPilot 的通知层写成只支持 Server酱。
 
-本轮只实现 Server酱3，其他渠道暂不排期。代码仍然把“消息内容”和“发送渠道”分开，
+当前实现按 **Server酱 Max** 官方文档接入（<https://doc.max.ft07.com/api/send.md>）：
+Server酱³ 已公告 2027 年 Q1 停运并迁移到 Server酱 Max，Max 专注 App 推送。
+除了 `title` / `desp`，还发送 `short`（通知栏预览摘要，不点进 App 就能看到结果）
+和 `tags`（App 内按标签分组）；`desp` 的 Markdown 只在 App 详情页显示。
+旧的 Server酱³（`*.push.ft07.com`）与 Server酱 Turbo（`sctapi.ftqq.com`）仍兼容。
+其他渠道暂不排期，代码仍把“消息内容”和“发送渠道”分开，
 以后要加 Bark、邮件或 Webhook 时不需要改运行队列和报告代码。
 
 ## OCNFarmer 的实现
@@ -39,7 +44,9 @@ GardenPilot 可以沿用这些设计，把“发送到哪个渠道”换成适�
 
 | 渠道 | 手机看到消息的位置 | 配置难度 | 适合场景 | 备注 |
 | --- | --- | --- | --- | --- |
-| Server酱3 | 微信服务号 | 低 | 个人、国内网络 | OCNFarmer 已验证；免费额度有限 |
+| Server酱 Max | SCMax App 通知栏与消息列表 | 低 | 个人、国内网络 | 官方推荐；免费版可用，单 Key 防火墙 1000 次/24h、账号 50 条/分钟；通知栏直接显示 `short` 摘要 |
+| Server酱³ | Server酱³ App（2027 年 Q1 停运） | 低 | 老用户 | 已公告停运，可迁移到 Server酱 Max；原有 Key 和推送地址可继续使用 |
+| Server酱 Turbo | 微信服务号等服务通知 | 低 | 个人、国内网络 | 微信里只显示标题，正文要点进网页；免费额度有限，SendKey 与 Server酱 Max / Server酱³ 不通用 |
 | 企业微信群机器人 | 企业微信 App | 低 | 个人或团队群 | 需要群；约 20 条/分钟限制 |
 | Bark | iPhone 通知中心 | 低 | iOS 用户 | 需要 Bark App 和密钥 |
 | SMTP 邮件 | 邮箱 App | 中 | 需要报告附件、长期留存 | QQ/163 需要授权码 |
@@ -49,14 +56,16 @@ GardenPilot 可以沿用这些设计，把“发送到哪个渠道”换成适�
 | PushPlus / WxPusher | 微信 | 低 | 国内个人推送 | 需要注册和 token |
 | Discord / Slack | 对应 App | 低 | 团队或海外 | Webhook 简单，国内访问看网络 |
 
-如果你只是想在手机上看 GardenPilot 的结果，Server酱3 是最省事的一条路：
+如果你只是想在手机上看 GardenPilot 的结果，Server酱 Max App 推送是最省事的一条路：
 
-- 想在 **微信** 里看：Server酱3；
+- 想在 **SCMax App** 通知栏直接看到结果摘要：注册登录 <https://max.ft07.com>，安装 SCMax App，在「Key 管理」复制 `scx-` 开头的 SendKey 填进设置；
+- 旧 **Server酱³** 用户：按 <https://max.ft07.com/mo3> 迁移（原有推送地址与 SendKey 无需修改）；
+- 想在 **微信** 等服务通知里看：Server酱 Turbo（`sctapi.ftqq.com`），与 Server酱 Max / Server酱³ 的账号和 SendKey 不通用；
 - 想在 **企业微信** 里看：企业微信群机器人；
 - 想不依赖第三方账号：Bark 或自建 ntfy；
 - 想要报告附件：SMTP 邮件。
 
-以上企业微信、Bark、邮件、ntfy 仅作为以后可选的资料，本轮不实现。
+以上企业微信、Bark、邮件、ntfy 仅作为以后可选的资料，暂不实现。
 
 ## 推荐架构
 
@@ -82,7 +91,7 @@ class NotificationChannel(Protocol):
 
 渠道实现：
 
-- 本轮只有 `ServerChanChannel`：表单 POST `title`、`desp` 到配置的 API URL；
+- 本轮只有 Server酱 渠道：向 Server酱 Max `/v1/send` 或旧版兼容地址 JSON POST `title`、`desp`、`short`、`tags`；
 - 企业微信、Webhook、Bark、SMTP、ntfy 等接口先不实现，保留为以后扩展方向。
 
 发送层：
@@ -106,22 +115,62 @@ class NotificationChannel(Protocol):
 ```json
 {
   "enabled": false,
-  "api_url": "https://<uid>.push.ft07.com/send/<sendkey>.send",
+  "api_url": "scx-<uid>-<24位字符>",
   "bypass_proxy": true,
   "notify_on": "auto",
   "timeout_seconds": 10
 }
 ```
 
+`api_url` 字段沿用旧名，但推荐直接填 Server酱 Max 的 SendKey（`scx-<uid>-<24位字符>`，区分大小写）。
+保存时原样保留，发送时从 `scx-<uid>-…` 提取 `<uid>`，自动请求
+`https://<uid>.max.ft07.com/v1/send`（`Authorization: Bearer <SendKey>`）。
+
+也兼容三种旧值：
+
+- `sctp…` 开头的 Server酱³ SendKey：转成 `https://<uid>.push.ft07.com/send/<sendkey>.send`；
+- `SCT…` 开头的 Server酱 Turbo SendKey：转成 `https://sctapi.ftqq.com/<sendkey>.send`；
+- 完整的旧版 API URL（如 `https://<uid>.push.ft07.com/send/<sendkey>.send`）：按兼容接口发送。
+
+Server酱 Max、Server酱³、Server酱 Turbo 的账号和 SendKey 不通用（SC3 迁移到 Max 后旧 Key 可继续用）。
+只填 `https://<uid>.max.ft07.com` 域名无法发送（Max 还需要 SendKey 鉴权），设置页会提示改填 SendKey。
+
 `notify_on` 取值：`always`、`failure`、`auto`。
 `auto` 只通知计划任务，不通知手动运行，适合不想被手动测试打扰的场景。
 
+## API 请求（Server酱 Max）
+
+按官方文档 <https://doc.max.ft07.com/api/send.md>，向专属域名发送 JSON：
+
+```http
+POST https://<uid>.max.ft07.com/v1/send
+Authorization: Bearer scx-<uid>-<24位字符>
+Content-Type: application/json;charset=utf-8
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `title` | 推送标题（必填，超 100 字截断） |
+| `desp` | Markdown 正文，在 App 详情页显示（最大 32 KB） |
+| `short` | 通知栏预览摘要，纯文本（超 200 字截断），不点进 App 就能看到完成情况和出错位置 |
+| `tags` | 固定 `["GardenPilot"]`，用于 App 内按标签筛选 |
+
+成功返回 HTTP 200 与 `{"pushid","message_id"}`；错误返回 HTTP 400/401/403/429 及
+`code` / `message`，429 带 `Retry-After`（账号限流 50 条/分钟，防火墙单 Key 1000 次/24h）。
+失败信息只把 `message` / `code` 显示到界面和日志，不输出完整 SendKey 或 Authorization 头。
+
+旧版 Server酱³ / Turbo 兼容地址继续发送 JSON（不含 `max` 专属鉴权）：
+`title` / `desp` / `short`，Server酱³ 额外带 `tags: "GardenPilot"`；
+响应按 `{code, message, data?}` 解析，`code` 为 `0` 表示成功。
+
 ## 消息格式
 
-### Server酱3
+### Server酱 Max / Server酱³
 
 通知只保留两部分：**各游戏完成情况** 与 **出错位置**，不再列出开始时间、用时与逐条问题流水。
 完整细节在运行报告的 `report.html` / `report.json` 里。
+`short` 用同样的内容生成纯文本：首行是各游戏完成情况（用「；」分隔），
+有出错位置或退出未确认时逐行追加，长度上限 200 字。
 
 成功：
 
@@ -144,6 +193,15 @@ desp=**各游戏完成情况**
 **出错位置**
 - 异环每日：运通全城未完成
 ```
+
+对应的 `short`（通知卡片直接显示）：
+
+```text
+二重螺旋：已完成；异环：异环每日 失败
+异环每日：运通全城未完成
+```
+
+全部成功时 `short` 就是一行，例如 `鸣潮：已完成；异环：已完成`。
 
 游戏完成情况按每日模块名给出：全部正常为「已完成」，有未完成项时写成
 「<名称> 失败 / 待核验 / 已停止 / 未启动」，同游戏部分完成时加「部分完成 · 」前缀。
@@ -192,12 +250,18 @@ desp=**各游戏完成情况**
 - 计划失败必须发，成功可选；
 - 包含失败任务、失败流程和错误摘要；报告路径保留在本机运行报告和日志里；
 - 同一渠道短时间内重复失败时，记录一次错误并暂停一段时间，避免刷屏；
-- Server酱免费额度有限，建议一天 1 到 2 条汇总；
+- Server酱 Max 免费版可用：单 Key 防火墙 1000 次/24h、账号 50 条/分钟，正常一天 1～2 条汇总远低于上限；
+  Server酱 Turbo 免费额度有限；建议一天 1 到 2 条汇总；
 - 企业微信群机器人约 20 条/分钟，正常使用不会触发，但不要按任务逐条发；
 - 邮件和 Discord 可以附带 HTML 运行报告，其他渠道发摘要。
 
-Server酱消息在微信的服务号/服务通知里。消息收到但没有横幅提示时，先检查
-微信「服务通知」、Server酱服务号免打扰和手机专注模式，不要先怀疑发送代码。
+Server酱 Max 消息由 App 通过厂商系统通道推送（iOS APNs、小米、华为、荣耀、OPPO、vivo 等），
+通知栏预览就是 `short`，不点进去也能看到完成情况和出错位置；完整 Markdown 在 App 消息详情里。
+收不到或没有横幅时，先看 App「我的 › 本机诊断」，再检查通知权限、后台/省电设置和系统专注模式，
+不要先怀疑发送代码。
+
+Server酱 Turbo 才是微信服务号通道，通知栏只显示标题，正文要点进网页；
+消息收到但没有横幅提示时，先检查微信「服务通知」、Server酱服务号免打扰和手机专注模式。
 
 ## 安全
 
@@ -213,11 +277,13 @@ Server酱消息在微信的服务号/服务通知里。消息收到但没有横�
 ### 第一步：通知核心 + Server酱
 
 - [x] 运行摘要字段（任务、结果、耗时、问题、失败流程；报告路径仅留在本机报告）；
-- [x] `ServerChanSettings` 和 `send_serverchan`，支持 API URL、绕过代理、测试消息；
+- [x] `ServerChanSettings` 和 `send_serverchan`，支持 SendKey / API URL、绕过代理、测试消息；
+- [x] 按 Server酱 Max 官方 API 接入 `POST https://<uid>.max.ft07.com/v1/send`（Bearer 鉴权、JSON），
+      补 `short` 通知栏摘要和 `tags`；兼容 Server酱³（`sctp…`）与 Turbo（`SCT…`）SendKey；
 - [x] 计划结束调用通知，自动计划合并成一条汇总；
-- [x] 设置页增加“Server酱通知”分组、保存按钮和测试按钮。
+- [x] 设置页增加“Server酱 Max 通知”分组、保存按钮和测试按钮。
 
-已用模拟请求验证表单字段和响应解析；真实 API URL 需要填入设置页后点“发送测试”确认。
+已用模拟请求验证请求字段和响应解析；真实 SendKey 需要填入设置页后点“发送测试”确认。
 
 ### 暂不排期
 

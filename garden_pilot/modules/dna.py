@@ -43,7 +43,6 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
 class DnaModule(BaseGameModule):
     key = "dna"
     profile = DNA
-    schedule_last = True
     plan_lane = "cloud"
     # The cloud client lives in a Playwright-controlled Edge window, so the
     # generic window lookup must not expect a game process.

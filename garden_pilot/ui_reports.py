@@ -5,15 +5,14 @@ from __future__ import annotations
 import os
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtCore import QRectF, QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QLineEdit,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -28,9 +27,9 @@ from PySide6.QtWidgets import (
 )
 
 from .app_settings import load_settings as load_app_settings
-from .ui_art import glyph
+from .ui_art import SearchEdit, glyph, paint_placeholder, set_symbol
 from .modules import REGISTRY
-from .ui_theme import FAILED, NEUTRAL, STOPPED, SUCCESS, TEXT_MUTED, ink
+from .ui_theme import FAILED, NEUTRAL, STOPPED, SUCCESS, TEXT_MUTED, current_theme, ink
 from .run_reports import (
     REPORT_ROOT,
     check_history,
@@ -45,6 +44,33 @@ from .run_reports import (
 )
 
 
+class _SuccessRing(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(48, 48)
+        self.fraction = 0
+
+    def paintEvent(self, event):
+        theme = current_theme()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            circle = QRectF(self.rect()).adjusted(4, 4, -4, -4)
+            painter.setPen(QPen(QColor(theme.line), 5))
+            painter.drawEllipse(circle)
+            painter.setPen(QPen(QColor(theme.accent), 5, Qt.SolidLine, Qt.RoundCap))
+            painter.drawArc(circle, 90 * 16, -round(self.fraction * 360 * 16))
+            painter.drawPixmap(14, 14, glyph("harvest", 20))
+
+
+class _ReportTree(QTreeWidget):
+    empty_message = ""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.empty_message:
+            paint_placeholder(self.viewport(), self.empty_message)
+
+
 class ReportsPage(QWidget):
     """Run history grouped by day, with screenshots and HTML reports."""
 
@@ -52,15 +78,22 @@ class ReportsPage(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(14)
 
         strip = QFrame()
         strip.setObjectName("paperPanel")
         bar = QHBoxLayout(strip)
-        bar.setContentsMargins(18, 12, 14, 12)
-        bar.setSpacing(10)
+        bar.setContentsMargins(20, 16, 18, 16)
+        bar.setSpacing(14)
+        self.ring = _SuccessRing()
+        bar.addWidget(self.ring)
         self.metrics = []
         for label in ("近 7 天成功率", "运行次数", "累计耗时"):
+            if self.metrics:
+                rule = QFrame()
+                rule.setObjectName("paperRule")
+                rule.setFixedSize(1, 36)
+                bar.addWidget(rule)
             metric = QVBoxLayout()
             metric.setSpacing(2)
             caption = QLabel(label)
@@ -72,6 +105,7 @@ class ReportsPage(QWidget):
             metric.addWidget(value)
             bar.addLayout(metric, 1)
         daily = QPushButton("今日完成报告")
+        set_symbol(daily, "report", color="#FFFFFF")
         daily.setObjectName("start")
         daily.setToolTip("按游戏汇总今天最后一次成功领取后的截图")
         daily.clicked.connect(self._open_daily_report)
@@ -104,10 +138,9 @@ class ReportsPage(QWidget):
                              ("已停止", "stopped"), ("有问题", "issues")):
             self.outcome_filter.addItem(label, value)
         history.addWidget(self.outcome_filter)
-        self.search = QLineEdit()
+        self.search = SearchEdit()
         self.search.setAccessibleName("搜索运行记录")
         self.search.setPlaceholderText("搜索日期、任务或问题…")
-        self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(250)
         history.addWidget(self.search, 1)
         self.reset_filter = QPushButton("重置")
@@ -115,12 +148,13 @@ class ReportsPage(QWidget):
         self.reset_filter.clicked.connect(self._reset_filter)
         history.addWidget(self.reset_filter)
         refresh = QPushButton("刷新")
+        set_symbol(refresh, "refresh")
         refresh.setObjectName("paperLink")
         refresh.clicked.connect(self.refresh)
         history.addWidget(refresh)
         layout.addLayout(history)
 
-        self.tree = QTreeWidget()
+        self.tree = _ReportTree()
         self.tree.setColumnCount(6)
         self.tree.setHeaderLabels(["时间", "任务", "结果", "问题", "时长", "问题摘要"])
         self.tree.setRootIsDecorated(True)
@@ -157,22 +191,27 @@ class ReportsPage(QWidget):
         entries.sort(key=lambda item: str(item.get("started_at", "")), reverse=True)
 
         self._entries = entries
-        success = sum(1 for entry in entries if entry.get("outcome") == "success")
-        failed = sum(1 for entry in entries if entry.get("outcome") == "failed")
-        stopped = sum(1 for entry in entries if entry.get("outcome") == "stopped")
-        if entries:
-            total_seconds = sum(entry_seconds(entry) for entry in entries)
-            rate = success * 100 // max(1, len(entries))
+        today = datetime.now().date()
+        start = (today - timedelta(days=6)).isoformat()
+        recent = [e for e in entries if start <= str(e.get("started_at") or "")[:10] <= today.isoformat()]
+        success = sum(e.get("outcome") == "success" for e in recent)
+        failed = sum(e.get("outcome") == "failed" for e in recent)
+        stopped = sum(e.get("outcome") == "stopped" for e in recent)
+        if recent:
+            total_seconds = sum(entry_seconds(e) for e in recent)
+            rate = success * 100 // len(recent)
             hours, remainder = divmod(total_seconds, 3600)
             minutes = remainder // 60
             duration = f"{hours} 小时 {minutes} 分" if hours else f"{minutes} 分 {remainder % 60} 秒"
-            values = (f"{rate}%", f"{len(entries)} 次", duration)
-            self._summary_text = f"成功 {success}   ·   失败 {failed}   ·   已停止 {stopped}"
+            values = (f"{rate}%", f"{len(recent)} 次", duration)
         else:
             values = ("—", "0 次", "—")
-            self._summary_text = "最近 7 天还没有运行记录"
+        self._summary_text = f"共 {len(entries)} 次" if entries else "暂无运行记录"
+        self.ring.setToolTip(f"近 7 天成功 {success} 次，失败 {failed} 次，已停止 {stopped} 次")
         for widget, text in zip(self.metrics, values):
             widget.setText(text)
+        self.ring.fraction = success / len(recent) if recent else 0
+        self.ring.update()
 
         self._filter_entries()
 
@@ -243,14 +282,12 @@ class ReportsPage(QWidget):
         weekdays = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
         today = datetime.now().date()
 
+        self.tree.empty_message = ""
         if not grouped:
-            empty = QTreeWidgetItem(["没有匹配的运行记录，请重置筛选。" if filtered
-                                     else "任务运行并保存报告后，记录会出现在这里。"])
-            empty.setFlags(Qt.ItemIsEnabled)
-            empty.setForeground(0, QColor(ink(TEXT_MUTED)))
-            self.tree.addTopLevelItem(empty)
-            empty.setFirstColumnSpanned(True)
-            return
+            self.tree.empty_message = ("没有匹配的运行记录，请重置筛选。" if filtered
+                                       else "任务运行并保存报告后，记录会出现在这里。")
+        self.tree.setAccessibleDescription(self.tree.empty_message)
+        self.tree.viewport().update()
 
         for day, day_entries in grouped.items():
             try:

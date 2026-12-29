@@ -2,14 +2,17 @@
 
 from functools import lru_cache
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import QFrame, QLineEdit, QPlainTextEdit
 from PySide6.QtSvg import QSvgRenderer
 
 from .ui_landscapes import Landscape, landscape
 from .ui_theme import ACCENT_HOVER, AMBER_TEXT, BRAND, FAILED, TEXT_SECONDARY, current_theme, ink
 
 _PATHS = {
+    "search": "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+    "export": "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
     "calendar": "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5",
     "grid": "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
     "report": "M4 3v18h17M9 16v-4m5 4V5m5 11V9",
@@ -140,5 +143,85 @@ def set_symbol(widget, name: str, size: int = 16, color: str = "") -> None:
         widget.setPixmap(glyph(name, size, color))
 
 
+class ScenicStrip(QFrame):
+    """Keep the theme landscape on the trailing edge, clear of the text."""
+
+    art_fraction = .42
+
+    def paintEvent(self, event):
+        theme = current_theme()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            bounds = QRectF(self.rect())
+            clip = QPainterPath()
+            clip.addRoundedRect(bounds, theme.radius, theme.radius)
+            painter.setClipPath(clip)
+            painter.fillRect(bounds, theme.soft)
+            # Crop the 320 × 135 scene instead of stretching it in taller empty states.
+            width = round((self.height() + 8) * 320 / 135)
+            visible = min(round(self.width() * self.art_fraction), width - 6)
+            region = QRectF(self.width() - visible, 0, visible, self.height())
+            art = QRectF(region.left() - (width - visible - 6) / 2, -5, width, self.height() + 8)
+            painter.setClipRect(region, Qt.IntersectClip)
+            landscape(theme, "preview").render(painter, art)
+            fade = QLinearGradient(region.left(), 0, region.left() + visible * .48, 0)
+            color = QColor(theme.soft)
+            fade.setColorAt(0, color)
+            color.setAlpha(0)
+            fade.setColorAt(1, color)
+            painter.fillRect(region, fade)
+
+
 def illustration(name: str) -> Landscape:
     return landscape(current_theme(), name)
+
+
+def paint_placeholder(viewport, text: str, symbol: str = "") -> None:
+    """Keep empty views quiet. Never insert placeholder text into the document."""
+    theme = current_theme()
+    with QPainter(viewport) as p:
+        p.setRenderHint(QPainter.Antialiasing)
+        font = p.font()
+        font.setFamily("Microsoft YaHei UI")
+        font.setPixelSize(13)
+        p.setFont(font)
+        area = viewport.rect().adjusted(12, 0, -12, 0)
+        flags = Qt.AlignCenter | Qt.TextWordWrap
+        text_h = p.boundingRect(area, flags, text).height()
+        available = area.height() - text_h - 32
+        if available >= 46:
+            size = min(60 if symbol else 106, available, area.width() // 3)
+            y = (area.height() - size - text_h - 14) // 2
+            x = (viewport.width() - size) // 2
+            if symbol:
+                p.drawPixmap(x, y, glyph(symbol, size, theme.edge))
+            else:
+                p.setOpacity(.7)
+                illustration("right").render(p, QRectF(x, y, size, size * 118 / 128))
+                p.setOpacity(1)
+            area.setTop(y + size + 14)
+            area.setHeight(text_h + 2)
+        p.setPen(QColor(theme.muted))
+        p.drawText(area, flags, text)
+
+
+class LogView(QPlainTextEdit):
+    def paintEvent(self, event):
+        if self.document().isEmpty() and self.placeholderText() and self.isReadOnly():
+            paint_placeholder(self.viewport(), self.placeholderText())
+        else:
+            super().paintEvent(event)
+
+
+class SearchEdit(QLineEdit):
+    def __init__(self):
+        super().__init__()
+        self.search_action = self.addAction(QIcon(glyph("search", 18, TEXT_SECONDARY)), QLineEdit.LeadingPosition)
+        self.search_action.setText("搜索")
+        self.search_action.triggered.connect(lambda: self.setFocus())
+        self.setClearButtonEnabled(True)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange and hasattr(self, "search_action"):
+            self.search_action.setIcon(QIcon(glyph("search", 18, TEXT_SECONDARY)))

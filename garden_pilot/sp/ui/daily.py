@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -22,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...ui_art import LogView
 from ...ui_common import append_log_line, option_row
 from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ...ui_theme import page_qss
@@ -597,14 +597,13 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setObjectName("daElapsed")
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
-        from .pending import open_pending
 
         self.pending_button = QPushButton("待核验记录")
         self.pending_button.setObjectName("paperLink")
-        self.pending_button.clicked.connect(lambda: open_pending(self))
+        self.pending_button.clicked.connect(self._open_pending)
         status_row.addWidget(self.pending_button)
         log_layout.addLayout(status_row)
-        self.log_view = QPlainTextEdit()
+        self.log_view = LogView()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
@@ -630,6 +629,20 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self._refresh_config_summary()
 
     # ------------------------------------------------------------ 配置面板
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_pending_count()
+
+    def _open_pending(self):
+        from .pending import open_pending
+        open_pending(self)
+        self._refresh_pending_count()
+
+    def _refresh_pending_count(self):
+        from .pending import pending_count
+        count = pending_count()
+        self.pending_button.setText("待核验记录" if count is None else f"待核验记录 {count}")
+
     def _on_config_changed(self) -> None:
         self._refresh_config_summary()
 
@@ -820,6 +833,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             return
         if self._running:
             self._running = False
+            self._refresh_pending_count()
             self._timer.stop()
             if self._started_at is not None:
                 self.elapsed_label.setText(

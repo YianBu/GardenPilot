@@ -1,8 +1,9 @@
-"""设置 · 通知面板（托盘通知与 Server酱）。"""
+"""设置 · 通知面板（托盘通知与 Server酱 Max）。"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,12 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..app_settings import AppSettings
-from ..notifications import ServerChanSettings
+from ..notifications import SERVERCHAN_DOC_URL, ServerChanSettings
 from ..ui_theme import FAILED, TEXT_MUTED, set_themed_style
 
 
 class NotificationPanel(QWidget):
-    """托盘通知开关与 Server酱配置、保存和测试。"""
+    """托盘通知开关与 Server酱 Max 配置、保存和测试。"""
 
     save_requested = Signal()
     test_requested = Signal(object)
@@ -34,7 +35,6 @@ class NotificationPanel(QWidget):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setMaximumWidth(820)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -52,23 +52,23 @@ class NotificationPanel(QWidget):
         tray_layout.addWidget(tray_hint)
         layout.addWidget(tray)
 
-        serverchan = QGroupBox("Server酱通知")
+        serverchan = QGroupBox("Server酱 Max 通知")
         serverchan_layout = QGridLayout(serverchan)
         serverchan_layout.setContentsMargins(16, 12, 16, 14)
         serverchan_layout.setColumnStretch(1, 1)
         serverchan_layout.setHorizontalSpacing(12)
-        serverchan_layout.setVerticalSpacing(8)
-        self.serverchan_check = QCheckBox("启用 Server酱通知")
+        serverchan_layout.setVerticalSpacing(14)
+        self.serverchan_check = QCheckBox("启用 Server酱 Max 通知")
         self.serverchan_check.setChecked(bool(serverchan_settings.enabled))
         serverchan_layout.addWidget(self.serverchan_check, 0, 0, 1, 3)
 
-        serverchan_layout.addWidget(QLabel("API URL"), 1, 0)
+        serverchan_layout.addWidget(QLabel("SendKey"), 1, 0)
         self.serverchan_url_edit = QLineEdit()
-        self.serverchan_url_edit.setAccessibleName("Server酱 API URL")
+        self.serverchan_url_edit.setAccessibleName("Server酱 Max SendKey")
         self.serverchan_url_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.serverchan_url_edit.setText(serverchan_settings.api_url)
         self.serverchan_url_edit.setPlaceholderText(
-            "https://…/send 或 https://sctapi.ftqq.com/….send"
+            "scx-<uid>-<24位字符>（Server酱 Max SendKey）"
         )
         url_row = QHBoxLayout()
         url_row.setSpacing(8)
@@ -79,8 +79,11 @@ class NotificationPanel(QWidget):
         serverchan_layout.addLayout(url_row, 1, 1, 1, 2)
 
         serverchan_hint = QLabel(
-            "在 Server酱3 控制台复制 API URL（不是 SendKey 本身）。"
-            "地址只保存在本机 config/notifications.json。"
+            "在 Server酱 Max（max.ft07.com）控制台「Key 管理」或 App 的「Key」页"
+            "复制 scx- 开头的 SendKey，直接粘贴即可，会自动使用你的专属推送地址。"
+            "通知栏直接显示结果摘要，不用点进 App；完整内容在 SCMax App 内查看。"
+            "旧版 Server酱³（sctp…）或 Server酱 Turbo（SCT…）的 SendKey / API URL 仍可使用。"
+            "SendKey 只保存在本机 config/notifications.json。"
         )
         serverchan_hint.setObjectName("hint")
         serverchan_hint.setWordWrap(True)
@@ -115,6 +118,13 @@ class NotificationPanel(QWidget):
             lambda: self.test_requested.emit(self.serverchan_values())
         )
         test_row.addWidget(self.serverchan_test_button)
+        self.serverchan_doc_button = QPushButton("Server酱使用文档")
+        self.serverchan_doc_button.setObjectName("ghost")
+        self.serverchan_doc_button.setToolTip(SERVERCHAN_DOC_URL)
+        self.serverchan_doc_button.clicked.connect(
+            lambda: self._open(SERVERCHAN_DOC_URL)
+        )
+        test_row.addWidget(self.serverchan_doc_button)
         self.status_label = QLabel("未发送")
         self.status_label.setObjectName("hint")
         self.status_label.setWordWrap(True)
@@ -122,6 +132,10 @@ class NotificationPanel(QWidget):
         serverchan_layout.addLayout(test_row, 5, 0, 1, 3)
         layout.addWidget(serverchan)
         layout.addStretch(1)
+
+    @staticmethod
+    def _open(url: str) -> None:
+        QDesktopServices.openUrl(QUrl(url))
 
     def _toggle_url(self, shown: bool) -> None:
         mode = QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password

@@ -91,7 +91,7 @@ class RunContext:
 class BaseGameModule:
     """游戏模块的可选能力默认实现。
 
-    各游戏模块继承本类并声明自己的元数据与钩子：计划末尾排序 ``schedule_last``、
+    各游戏模块继承本类并声明自己的元数据与钩子：
     每日入口 ``daily_entry()``、每日归并子任务 ``daily_group_keys()``、
     页面 ``build_page()`` 等。共享层（计划、报告、导航、HUD、运行器）只查询
     这些接口，不再判断具体游戏 key；未声明的能力使用这里的默认值。
@@ -101,8 +101,6 @@ class BaseGameModule:
     profile: GameProfile
     # 模块自己管理游戏会话（例如云游戏），通用运行器不去找游戏窗口。
     owns_game_session: bool = False
-    # 计划页中的固定行："client"（客户端行）或 "cloud"（云游戏行）。
-    schedule_last: bool = False
     plan_lane: str = "client"  # 兼容旧插件，不参与调度
     # 运行前需要把窗口调整到档案里的基准尺寸。
     keeps_window_size: bool = False
@@ -384,7 +382,6 @@ class ModuleInfo(Protocol):
 
 @runtime_checkable
 class TaskCatalog(ModuleInfo, Protocol):
-    schedule_last: bool
     daily_alias: str
     plan_lane: str
 

@@ -23,7 +23,6 @@ from PySide6.QtCore import (
     QProcess,
     QRect,
     QSignalBlocker,
-    QSize,
     Qt,
     QThread,
     QTime,
@@ -98,9 +97,9 @@ from garden_pilot.ui_common import (
     is_admin,
     repolish as _repolish,
 )
-from garden_pilot.ui_rail import RailGardenArt
+from garden_pilot.ui_rail import RailButton, RailGardenArt
 from garden_pilot.ui_art import set_symbol
-from garden_pilot.ui_theme import apply_theme, motion_enabled
+from garden_pilot.ui_theme import apply_theme, current_theme, motion_enabled
 from garden_pilot.ui_progress import ProgressPanel, next_plan
 from garden_pilot.config_backup import (
     export_config as export_config_backup,
@@ -241,6 +240,7 @@ from garden_pilot.ui_logs import LOG_SOURCES, LogsPage
 from garden_pilot.ui_reports import ReportsPage
 from garden_pilot import evidence as evidence_mod
 from garden_pilot import test_center
+from garden_pilot import updates as updates_mod
 from garden_pilot.ui_test import TestPage
 from garden_pilot.ui_schedule import (
     ModuleChip,
@@ -378,15 +378,15 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
-            default_width = min(1240, max(1180, available.width() - 120))
-            default_height = min(760, max(720, available.height() - 100))
+            width, height = available.width(), max(1, available.height() - 40)
+            self.setMinimumSize(min(940, width), min(520, height))
             self.resize(
-                min(default_width, available.width()),
-                min(default_height, available.height()),
+                min(width, 1240, max(1180, width - 120)),
+                min(height, 760, max(720, height - 60)),
             )
         else:
+            self.setMinimumSize(940, 520)
             self.resize(1240, 760)
-        self.setMinimumSize(QSize(1180, 720))
         icon_path = ICON_PATH.with_suffix(".ico")
         if not icon_path.exists():
             icon_path = ICON_PATH
@@ -401,6 +401,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self._serverchan_pending = 0
         self._quit_after_notifications = False
         self._force_quit = False
+        self._installing_update = False
         self._restart_pending = False
         self._restart_requested = False
         self.tray: QSystemTrayIcon | None = None
@@ -475,7 +476,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         QTimer.singleShot(2000, self._prune_logs_async)
         if not is_admin():
             self.append_log(
-                "提示：当前未以管理员身份运行。若游戏以管理员权限启动，截图会失效并一直等待大世界。"
+                "提示：当前未以管理员身份运行。若游戏以管理员权限启动，截图会失效并一直等待大世界。",
+                source="系统", level="warn",
             )
 
     @property
@@ -526,21 +528,28 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         rail_top = QWidget()
         rail_top.setObjectName("railTop")
         rail_layout = QVBoxLayout(rail_top)
-        rail_layout.setContentsMargins(16, 32, 16, 0)
-        rail_layout.setSpacing(6)
+        rail_layout.setContentsMargins(12, 24, 12, 0)
+        rail_layout.setSpacing(5)
 
         brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(6, 0, 0, 0)
         brand_row.setSpacing(9)
         emblem = QLabel()
         emblem.setObjectName("brandEmblem")
-        emblem.setFixedSize(34, 34)
-        set_symbol(emblem, "brand", 34)
+        emblem.setFixedSize(36, 36)
+        set_symbol(emblem, "brand", 36)
         brand_row.addWidget(emblem)
         brand = QLabel("GardenPilot")
         brand.setObjectName("brand")
-        brand_row.addWidget(brand, 1)
+        wordmark = QVBoxLayout()
+        wordmark.setSpacing(1)
+        wordmark.addWidget(brand)
+        theme_name = QLabel(current_theme().name)
+        theme_name.setObjectName("railTheme")
+        wordmark.addWidget(theme_name)
+        brand_row.addLayout(wordmark, 1)
         rail_layout.addLayout(brand_row)
-        rail_layout.addSpacing(34)
+        rail_layout.addSpacing(20)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -577,12 +586,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
                 rule.setObjectName("paperRule")
                 rail_layout.addWidget(rule)
                 rail_layout.addSpacing(10)
-            button = QPushButton(text)
-            set_symbol(button, symbols[key])
-            button.setFixedHeight(44)
-            button.setObjectName("nav")
-            button.setCheckable(True)
-            button.setCursor(Qt.PointingHandCursor)
+            button = RailButton(text, symbols[key])
             self.nav_group.addButton(button, index)
             rail_layout.addWidget(button)
             self.nav_buttons.append(button)
@@ -597,7 +601,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         shell.addWidget(rail)
 
         content = QWidget()
-        content_layout = QVBoxLayout(content)
+        self._content_layout = content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(32, 24, 32, 28)
         content_layout.setSpacing(18)
 
@@ -627,9 +631,17 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self.back_to_library.clicked.connect(lambda: self._show_nav("游戏库"))
         self.back_to_library.hide()
         header.addWidget(self.back_to_library)
-        self.child_session_label = QLabel("未检测到子会话")
+        session_icon = QLabel()
+        set_symbol(session_icon, "client", 16, "#62695E")
+        header.addSpacing(6)
+        session_icon.setFixedSize(16, 16)
+        session_status = QHBoxLayout()
+        session_status.setSpacing(6)
+        session_status.addWidget(session_icon)
+        self.child_session_label = QLabel("子会话未连接")
         self.child_session_label.setObjectName("paperHint")
-        header.addWidget(self.child_session_label)
+        session_status.addWidget(self.child_session_label)
+        header.addLayout(session_status)
         self.new_plan_button = QPushButton("新建计划")
         set_symbol(self.new_plan_button, "plus", color="#FFFFFF")
         self.new_plan_button.setObjectName("start")
@@ -667,8 +679,23 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self.pages.addWidget(page)
         start_index = self._page_index.get("schedule", 0)
         self.pages.setCurrentIndex(start_index)
-        content_layout.addWidget(self.pages, 1)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setFrameShape(QFrame.NoFrame)
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setWidget(self.pages)
+        content_layout.addWidget(self.page_scroll, 1)
         shell.addWidget(content, 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "page_scroll"):
+            return
+        compact = self.width() < 1160 or self.height() < 705
+        self.rail_art.setFixedHeight(min(236, max(0, self.height() - 464)))
+        margins = (14, 10, 14, 10) if compact else (32, 24, 32, 28)
+        self._content_layout.setContentsMargins(*margins)
+        self._content_layout.setSpacing(8 if compact else 18)
+        self._fit_schedule(self.width() < 1090, compact)
 
     def _build_library_page(self) -> QWidget:
         games = [
@@ -699,8 +726,13 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         page.game_selected.connect(self._show_game_page)
         page.section_requested.connect(self._show_game_section)
         page.session_mode_changed.connect(self._on_library_session_mode_changed)
+        page.session_settings_requested.connect(self._show_session_settings)
         self.library_page = page
         return page
+
+    def _show_session_settings(self) -> None:
+        self.show_page(self._page_index["settings"])
+        self.settings_page.show_tab(self.settings_page.panels.index(self.settings_page.child_session_panel))
 
     def _on_library_session_mode_changed(self, game_key: str, mode: str) -> None:
         """游戏库卡片右下角「运行位置」下拉框：立即保存到 config/child_session.json。"""
@@ -847,6 +879,8 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             return
         key = self.page_keys[index]
         self.pages.setCurrentIndex(index)
+        self.page_scroll.verticalScrollBar().setValue(0)
+        self.page_scroll.horizontalScrollBar().setValue(0)
         self._check_nav_for_page(key)
         self.new_plan_button.setVisible(key == "schedule")
         self.page_meta.setVisible(key in ("schedule", "library"))
@@ -886,6 +920,11 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self.page_subtitle.setText("集中查看任务、计划和后台调度日志，支持筛选、搜索和导出。")
         elif key == "settings":
             self.page_title.setText("设置")
+            panel = getattr(getattr(self, "settings_page", None), "hotkey_panel", None)
+            if panel is not None:
+                module = self.game_modules.get(self._last_game_key)
+                if module:
+                    panel.target_label.setText(f"当前启动目标为{module.profile.name}，首次默认鸣潮。")
             self.page_subtitle.setText(
                 "管理快捷键、后台与启动、子会话、通知、运行维护和界面主题。"
             )
@@ -929,8 +968,38 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
 
     def _build_about_page(self):
         page = AboutPage()
+        page.update_ready.connect(self._on_update_ready)
+        page.update_failed.connect(lambda text: self.append_log(text, source="更新", level="error"))
         self.about_page = page
         return page
+
+    def _update_block_reason(self) -> str:
+        if self._any_run_active():
+            return "当前有任务、测试或计划正在运行"
+        if getattr(self, "_schedule_queue", None):
+            return "计划队列中还有等待执行的任务"
+        return ""
+
+    def _on_update_ready(self, plan: dict) -> None:
+        """关于页下载并解压完更新后：空闲时启动更新助手并退出，否则提示稍后。"""
+        page = getattr(self, "about_page", None)
+        reason = self._update_block_reason()
+        if reason:
+            if page is not None:
+                page.on_update_blocked(reason)
+            return
+        try:
+            updates_mod.launch_update_helper(plan)
+        except Exception as exc:  # noqa: BLE001 - 在关于页显示失败原因
+            _append_runtime_log(f"failed to launch update helper: {exc}")
+            if page is not None:
+                page.on_update_launch_failed(str(exc))
+            return
+        self._installing_update = True
+        if page is not None:
+            page.on_update_applying()
+        self.append_log("正在安装更新：程序退出后将自动替换文件并重启。", source="更新", level="info")
+        QTimer.singleShot(150, self._request_quit)
 
     def _build_test_page(self):
         page = TestPage(test_center.specs_by_game())
@@ -1446,7 +1515,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
 
     def _check_schedule_times(self) -> None:
         """本轮扫描、派发与唤醒比较共享同一份配置和时钟。"""
-        if not self.app_settings.background_schedule:
+        if not self.app_settings.background_schedule or getattr(self, "_installing_update", False):
             return
         if getattr(self, "_schedule_dispatching", False):
             return
@@ -1801,7 +1870,10 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self.settings_page.set_diagnostics(text)
         errors = sum(1 for item in self._diagnostics_results if item.status == "error")
         warnings = sum(1 for item in self._diagnostics_results if item.status == "warn")
-        self.append_log(f"环境自检完成：{errors} 个错误，{warnings} 个警告。")
+        self.append_log(
+            f"环境自检完成：{errors} 个错误，{warnings} 个警告。",
+            source="系统", level="error" if errors else "warn" if warnings else "info",
+        )
 
     def copy_diagnostics(self) -> None:
         text = self.settings_page.diagnostics_text() if hasattr(self, "settings_page") else ""
@@ -1996,27 +2068,17 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self.append_log(message, self.run_board)
 
     def _hotkey_stop(self) -> None:
-        if not self.is_busy():
-            self._hotkey_log("快捷键：当前没有正在运行的脚本。")
-            return
-        self._hotkey_log("快捷键：正在停止脚本…")
-        self._run_hud_stop_requested = True
-        if (
-            self._parallel_run is not None
-            or self._auto_sequence_active
-            or self._background_run_active
-        ):
+        if self.is_busy() or self._schedule_queue:
             self.stop_all()
-            return
-        if getattr(self, "_test_thread", None) is not None:
-            self.stop_test()
-            return
-        if self._step is not None:
-            self.stop(self.run_board)
+        else:
+            self._hotkey_log("快捷键：当前没有正在运行的脚本。")
 
     def _hotkey_toggle(self) -> None:
-        if self.is_busy():
+        if self.is_busy() or self._schedule_queue:
             self._hotkey_stop()
+            return
+        if (getattr(self, "_installing_update", False) or getattr(self, "_force_quit", False)
+                or QApplication.activeModalWidget() is not None):
             return
         page = self.pages.currentIndex()
         key = self.page_keys[page] if 0 <= page < len(self.page_keys) else ""
@@ -2112,21 +2174,21 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         except Exception:
             pass
 
-    def append_log(self, message: str, board: TaskBoard | None = None) -> None:
-        target = board or self._current_board()
+    def append_log(self, message: str, board: TaskBoard | None = None, *, source="", level=None) -> None:
+        target = board if source else (board or getattr(self, "run_board", None))
         if target is not None:
             target.append_log(message)
         if hasattr(self, "logs_page"):
             game_key = getattr(target, "game_key", "") if target is not None else ""
             module = self.game_modules.get(game_key) if game_key else None
             profile = getattr(module, "profile", None)
-            source = str(getattr(profile, "name", "") or "任务")
+            source = source or str(getattr(profile, "name", "") or ("任务" if target else "系统"))
             if target is not None and target is getattr(self, "test_page", None):
                 source = "测试页"
             known = {value for _label, value in LOG_SOURCES}
             if source not in known:
                 source = "任务"
-            self.logs_page.append(source, message)
+            self.logs_page.append(source, message, level=level)
         self._write_auto_log(message)
         if message.startswith(("开始任务：", "任务结束：", "错误：", "已停止")) or (
             "登录" in message or "进入大世界" in message or "月卡" in message
@@ -2271,6 +2333,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         if button is not None and button.isEnabled() != can_stop:
             button.setEnabled(can_stop)
             button.setVisible(can_stop)
+            self.progress_stop.setVisible(can_stop and not self.expand_progress.isHidden())
         marker = self._background_marker if self._background_run_active else ""
         for card in getattr(self, "_schedule_cards", []):
             try:
@@ -2282,11 +2345,14 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self._update_progress_panel(active)
             running = self._running_daily_keys() if active else set()
             day = logical_day(getattr(self.app_settings, "daily_reset_hour", 5))
-            if running != getattr(self, "_harvest_running", set()) or day != getattr(self, "_progress_day", ""):
+            # 接管按自然日切换，每日完成记录则按用户设置的重置时刻切换。
+            if (running != getattr(self, "_harvest_running", set())
+                    or day != getattr(self, "_progress_day", "")
+                    or datetime.now().date() != getattr(self, "_selection_day", None)):
                 self._refresh_harvest()
 
     def _running_daily_keys(self) -> set[str]:
-        keys = set(getattr(self._step, "task_keys", ()))
+        keys = set(getattr(self._step, "report_keys", None) or getattr(self._step, "task_keys", ()))
         if self._parallel_run is not None:
             for lane in self._parallel_run.lanes.values():
                 if not lane.done:
@@ -2298,6 +2364,7 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         if self.pages.currentIndex() == self._page_index["schedule"]:
             day = "一二三四五六日"[now.weekday()]
             self.page_meta.setText(f"{now.month} 月 {now.day} 日　星期{day}")
+        self._sync_once_status(now)
         if active:
             title = self._background_plan_name if self._background_run_active else "任务"
             rows = (getattr(self, "_run_hud_last_snapshot", None) or {}).get("rows", ())
@@ -2322,8 +2389,15 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
             self.progress_panel.set_summary(kind, state, final["title"])
             return
         enabled = self.app_settings.background_schedule
-        upcoming = next_plan(self.plans, getattr(self, "one_off_plans", ()), now) if enabled else None
+        one_offs = tuple(getattr(self, "one_off_plans", ()))
+        reset = getattr(self.app_settings, "daily_reset_hour", 5)
+        skipped = []
+        upcoming = next_plan(
+            self.plans, one_offs, now, skipped=skipped,
+            skip_reason=lambda item, at: PlanMarkers(LOG_DIR, at, reset, one_offs).skip_reason(item),
+        ) if enabled else None
         self.progress_panel.set_idle(upcoming, now, enabled)
+        self.progress_panel.title.setToolTip("\n".join(skipped) or self.progress_panel.title.text())
 
     def stop_all(self) -> None:
         """Stop every running task, engine run and queued plan step."""

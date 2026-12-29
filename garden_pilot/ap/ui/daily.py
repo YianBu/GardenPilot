@@ -13,14 +13,14 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from ...ui_common import append_log_line, option_row
+from ...ui_art import LogView
+from ...ui_common import SummaryLabel, append_log_line, option_row
 from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ...ui_theme import page_qss
 from ..settings import (
@@ -324,7 +324,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
         flow_hint = QLabel(
-            "委托每日先执行，之后按勾选顺序执行附加任务：家园每日、每日收菜、一键家园订单。"
+            "优先执行委托每日，再按勾选顺序执行附加任务。"
         )
         flow_hint.setObjectName("daMuted")
         flow_hint.setWordWrap(True)
@@ -369,9 +369,8 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         tasks_caption = QLabel("模块")
         tasks_caption.setObjectName("daCaption")
         tasks_row.addWidget(tasks_caption)
-        self.summary_tasks = QLabel("")
+        self.summary_tasks = SummaryLabel()
         self.summary_tasks.setObjectName("daSummaryExtra")
-        self.summary_tasks.setWordWrap(True)
         tasks_row.addWidget(self.summary_tasks, 1)
         summary_layout.addLayout(tasks_row)
         config_layout.addWidget(self.summary)
@@ -404,7 +403,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
         log_layout.addLayout(status_row)
-        self.log_view = QPlainTextEdit()
+        self.log_view = LogView()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
@@ -434,9 +433,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
 
     def _refresh_config_summary(self) -> None:
         labels = self.options.summary_labels()
-        self.summary_tasks.setText(
-            "　".join("✓ " + name for name in labels) if labels else "请选择至少一项每日任务"
-        )
+        self.summary_tasks.set_items(labels, "请选择至少一项每日任务")
         if not self._running:
             self._reset_flow_to_config()
 

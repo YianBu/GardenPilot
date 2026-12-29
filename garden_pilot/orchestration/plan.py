@@ -126,7 +126,7 @@ def continues_same_game(keys, groups) -> bool:
 def has_following_client(keys, groups) -> bool:
     current = get_spec(keys[0]).game
     return any(
-        game != current and not REGISTRY.get(game).schedule_last
+        game != current and REGISTRY.plan_lane(game) == "client"
         for kind, group in groups if (game := plan_target_game(kind, group))
     )
 

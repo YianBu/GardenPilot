@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..ui_art import LogView
 from ..ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ..ui_theme import page_qss
 from .paths import ENGINE_DIR
@@ -140,7 +140,7 @@ class StatusLabel(QLabel):
         self.text_changed.emit(text)
 
 
-class RunLogView(QPlainTextEdit):
+class RunLogView(LogView):
     """日志框；每一行追加时发出 line_added，供流程步骤跟随引擎日志。"""
 
     line_added = Signal(str)
@@ -581,8 +581,8 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self.summary_target.setText(self._farm_summary())
         extras: list[str] = []
         # 本周乐园已完成时每日流程不再附带这项检查，摘要与执行步骤保持一致。
-        if self.garden_check.isChecked() and should_check_weekly_garden():
-            extras.append("检查每周乐园")
+        if self.garden_check.isChecked():
+            extras.append("每周乐园 · 本次检查" if should_check_weekly_garden() else "每周乐园 · 本周已完成")
         if self.merge_check.isChecked():
             extras.append("融合已弃置声骸")
         if self.fourc_check.isChecked():

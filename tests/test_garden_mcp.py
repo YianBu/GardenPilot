@@ -127,9 +127,9 @@ class Reports(unittest.TestCase):
         self.assertIn("|once|once|08:00", other["occurrence"])
         self.assertIn("接管", main["skip_reason"])
         self.assertEqual(main["skipped"], ["daily"])
-        self.assertEqual([step["game"] for step in main["steps"]], ["nte", "ap", "sp", "dna"])
+        self.assertEqual([step["game"] for step in main["steps"]], ["dna", "nte", "ap", "sp"])
         self.assertFalse({"cloud", "client"} & main.keys())
-        self.assertEqual(main["steps"][-1]["location"], "子会话")
+        self.assertEqual(main["steps"][0]["location"], "子会话")
         self.assertEqual(other["steps"][0]["game"], "wuthering")
         self.assertTrue(all(not p.is_file() for p in self.root.iterdir()))
 

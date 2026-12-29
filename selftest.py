@@ -785,6 +785,25 @@ def check_gui_pages() -> None:
     assert _version.bump_version("1.9.9") == "2.0.0"
     assert _updates.parse_release({"tag_name": "v1.2.3"})["version"] == "1.2.3"
     assert _updates.is_newer("1.0.1", "1.0.0") and not _updates.is_newer("1.0.0", "1.0.0")
+    _update_release = _updates.parse_release(
+        {
+            "tag_name": "v9.9.9",
+            "assets": [
+                {
+                    "name": "GardenPilot-v9.9.9-win64.zip",
+                    "browser_download_url": (
+                        "https://github.com/YianBu/GardenPilot/releases/download/"
+                        "v9.9.9/GardenPilot-v9.9.9-win64.zip"
+                    ),
+                    "size": 5,
+                    "digest": "sha256:" + "0" * 64,
+                }
+            ],
+        }
+    )
+    assert _updates.update_target(_update_release, frozen=True)["kind"] == "package"
+    assert _updates.update_target(_update_release, frozen=False)["kind"] == "source"
+    assert _updates.update_target({"version": "9.9.9", "tag": "v9.9.9"}, frozen=True) is None
 
     class _SummaryStub:
         _latest_summary_path = staticmethod(garden_app.GardenWindow._latest_summary_path)
@@ -1296,7 +1315,13 @@ def check_logs_and_backup() -> None:
 
 
 def check_notifications() -> None:
-    from garden_pilot.notifications import build_payload
+    from garden_pilot.notifications import (
+        build_payload,
+        build_request_params,
+        build_short,
+        normalize_api_url,
+        resolve_endpoint,
+    )
 
     # 简洁格式：只保留「各游戏完成情况」与「出错位置」，不再展开时间/用时/问题流水。
     title, desp = build_payload(
@@ -1340,6 +1365,47 @@ def check_notifications() -> None:
     assert "- 异环每日：运通全城未完成" in lines, lines
     for unwanted in ("**任务**", "**开始**", "**用时**", "**问题**", "示例一"):
         assert unwanted not in desp, desp
+
+    # Server酱³：SendKey 自动转 API URL；short 是通知卡片直接显示的纯文本摘要；tags 仅 ³ 发送。
+    success_summary = {
+        "label": "每日计划",
+        "outcome": "success",
+        "task_results": [
+            {"name": "鸣潮每日", "outcome": "success", "game": "wuthering"},
+            {"name": "异环每日", "outcome": "success", "game": "nte"},
+        ],
+    }
+    sc3_url = "https://1234.push.ft07.com/send/sctp1234tAbCd.send"
+    assert normalize_api_url("sctp1234tAbCd") == sc3_url
+    assert normalize_api_url("SCT123Tabc") == "https://sctapi.ftqq.com/SCT123Tabc.send"
+    max_key = "scx-1234-AbCdEfGhIjKlMnOpQrStUvWx"
+    assert normalize_api_url(max_key) == max_key
+    max_target = resolve_endpoint(max_key)
+    assert max_target.mode == "max"
+    assert max_target.url == "https://1234.max.ft07.com/v1/send"
+    assert max_target.sendkey == max_key
+    compat_target = resolve_endpoint(sc3_url)
+    assert compat_target.mode == "compat" and compat_target.url == sc3_url
+    assert build_short(success_summary) == "鸣潮：已完成；异环：已完成"
+    params = build_request_params(success_summary, sc3_url)
+    assert params["title"] == "GardenPilot 运行完成：每日计划"
+    assert params["desp"].startswith("**各游戏完成情况**")
+    assert params["short"] == "鸣潮：已完成；异环：已完成"
+    assert params["tags"] == "GardenPilot"
+    assert "tags" not in build_request_params(
+        success_summary, "https://sctapi.ftqq.com/SCT123Tabc.send"
+    )
+    failed_short = build_short(
+        {
+            "label": "每日计划",
+            "outcome": "failed",
+            "task_results": [
+                {"name": "二重螺旋每日", "outcome": "success", "game": "dna"},
+                {"name": "异环每日", "outcome": "failed", "game": "nte", "error": "运通全城未完成"},
+            ],
+        }
+    )
+    assert failed_short == "二重螺旋：已完成；异环：异环每日 失败\n异环每日：运通全城未完成", failed_short
 
     # 子步骤失败：出错位置精确到子步骤，游戏完成情况仍按顶层任务显示；成功子步骤不列出。
     title, desp = build_payload(

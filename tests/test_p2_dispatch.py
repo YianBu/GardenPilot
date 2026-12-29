@@ -126,9 +126,10 @@ class DispatchContract(unittest.TestCase):
         events = simulate(False)
         self.assertEqual(events, simulate(True))
         self.assertEqual([key for event, key in events if event == "check"],
-                         ["wuthering", "nte", "ap", "sp", "dna"])
+                         ["dna", "wuthering", "nte", "ap", "sp"])
         self.assertEqual([event for event, key in events],
-                         ["check", "engine", "closed"] + ["check", "worker", "closed"] * 4)
+                         ["check", "worker", "closed", "check", "engine", "closed"]
+                         + ["check", "worker", "closed"] * 3)
 
     def test_engine_factory_uses_bound_location_and_restores_outer_context(self):
         module = REGISTRY.get("wuthering")

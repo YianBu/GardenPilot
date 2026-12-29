@@ -752,7 +752,7 @@ class RunReportRecorder:
         elif _WARN_RE.search(text):
             self.add_issue("警告", text)
 
-    def frame(self, frame) -> None:
+    def frame(self, frame, *, captured_at=None) -> None:
         if frame is None:
             return
         # 预览回调给出的帧已是任务侧新建的小图（emit_preview 负责拷贝/缩放），
@@ -769,7 +769,9 @@ class RunReportRecorder:
         with self._lock:
             self._received_frames += 1
             self._latest_frame = image
-            self._latest_frame_at = time.time()
+            now = time.time()
+            self._latest_frame_at = (captured_at if isinstance(captured_at, (int, float))
+                                     and now - 86400 < captured_at <= now else now)
         if self.kind == "test" and self.location and self.location.remote and self.evidence:
             self.evidence.ring.push(image, time.time())
 

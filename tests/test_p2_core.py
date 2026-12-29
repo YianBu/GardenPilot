@@ -123,10 +123,10 @@ assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modul
         self.assertEqual(compile_plan(request.selection), preview)
         self.assertEqual(preview.selection.skipped, ("nte_routine",))
         self.assertEqual(preview.selection.disabled, ("sp_daily",))
-        self.assertEqual([s.game for s in preview.steps], ["wuthering", "dna"])
+        self.assertEqual([s.game for s in preview.steps], ["dna", "wuthering"])
         groups = preview.groups()
         groups[0][1].clear()
-        self.assertEqual(preview.steps[0].keys, ("daily",))
+        self.assertEqual(preview.steps[0].keys, ("dna_daily",))
         self.assertEqual(queue.next_request([once], today, lambda _: False).selection.keys,
                          ("nte_routine",))
 
@@ -167,7 +167,7 @@ class SerialTests(unittest.TestCase):
         tail = Mock(return_value=[("worker", ["garden"])])
         self.assertEqual(run.advance(11, busy=True, queued=False, pending_group=tail), Advance.WAIT)
         self.assertEqual(run.advance(12, busy=True, queued=False, pending_group=tail), Advance.LOG_WAIT)
-        for tick, key in enumerate(["garden", "dna_daily"], 13):
+        for tick, key in enumerate(["dna_daily", "garden"], 13):
             self.assertEqual(run.advance(tick, busy=False, queued=False, pending_group=tail), Advance.NEXT)
             self.assertEqual(run.take()[1], [key])
             self.assertTrue(run.launch())

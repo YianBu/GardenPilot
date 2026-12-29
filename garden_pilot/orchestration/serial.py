@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Callable
 
-from ..plans import runs_last
 from ..tasks import get_spec
 from .plan import Step
 
@@ -44,7 +43,7 @@ class SerialRun:
 
     def __post_init__(self):
         self.pending = [(kind, list(keys)) for kind, keys in self.pending]
-        self._tail_checked = bool(self.pending and runs_last(self.pending[0][1][0]))
+        self._tail_checked = False
 
     def _enter(self, phase):
         self.phase = phase
@@ -110,7 +109,7 @@ class SerialRun:
         self.attempt = 0
         self.current = None
         self._enter(Phase.READY)
-        if not self._tail_checked and (not self.pending or runs_last(self.pending[0][1][0])):
+        if not self.pending and not self._tail_checked:
             self._tail_checked = True
             if not queued:
                 self.pending[:0] = pending_group(list(self.keys))

@@ -1,8 +1,22 @@
-"""Server酱 push notifications for GardenPilot run results."""
+"""Server酱 Max / Server酱³ push notifications for GardenPilot run results.
+
+Server酱³ (sc3.ft07.com) stops in Q1 2027 and directs users to Server酱 Max.
+The primary API follows https://doc.max.ft07.com/api/send.md:
+
+* Max SendKey ``scx-<uid>-<token>`` -> ``POST https://<uid>.max.ft07.com/v1/send``
+  with ``Authorization: Bearer <SendKey>`` and JSON fields
+  ``title`` / ``desp`` / ``short`` / ``tags``.
+* ``short`` is the notification-bar preview, so results are readable without
+  opening the app.
+* Legacy Server酱³ (``sctp…`` / ``*.push.ft07.com/send/<key>.send``) and
+  Server酱 Turbo (``SCT…`` / ``sctapi.ftqq.com``) SendKeys and URLs are still
+  accepted for compatibility.
+"""
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -19,15 +33,34 @@ from .results import LABELS
 
 OUTCOME_LABELS = {**LABELS, "success": "成功"}
 MAX_NOTIFY_ISSUES = 8
+MAX_URL_TEMPLATE = "https://{uid}.max.ft07.com/v1/send"
+SC3_URL_TEMPLATE = "https://{uid}.push.ft07.com/send/{sendkey}.send"
+TURBO_URL_TEMPLATE = "https://sctapi.ftqq.com/{sendkey}.send"
+SC3_TAG = "GardenPilot"
+SERVERCHAN_DOC_URL = "https://doc.max.ft07.com/"
+_MAX_SENDKEY_RE = re.compile(r"^scx-(\d+)-[0-9A-Za-z]{24}$")
+_SC3_SENDKEY_RE = re.compile(r"^sctp(\d+)t\S+$")
+_TURBO_SENDKEY_RE = re.compile(r"^SCT\d+T[0-9A-Za-z]+$")
+MAX_SHORT_CHARS = 200
+
+
+@dataclass(frozen=True)
+class ServerChanTarget:
+    """Resolved push endpoint: ``max`` (/v1/send with Bearer) or ``compat`` URL."""
+
+    mode: str
+    url: str
+    sendkey: str = ""
 
 
 @dataclass
 class ServerChanSettings:
-    """Settings for the Server酱3 channel.
+    """Settings for the Server酱 Max / Server酱³ channel.
 
-    ``api_url`` is the full URL copied from the Server酱3 console, not the
-    SendKey by itself.  Keeping the URL configurable also supports Server酱
-    Turbo and self-hosted compatible endpoints.
+    ``api_url`` stores the Server酱 Max SendKey (``scx-<uid>-<token>``) as-is;
+    the push URL ``https://<uid>.max.ft07.com/v1/send`` is derived from it.
+    For compatibility it also accepts a legacy Server酱³ or Server酱 Turbo
+    SendKey (converted to its API URL) or a full legacy API URL.
     """
 
     enabled: bool = False
@@ -37,7 +70,7 @@ class ServerChanSettings:
     timeout_seconds: int = 10
 
     def __post_init__(self) -> None:
-        self.api_url = str(self.api_url or "").strip()
+        self.api_url = normalize_api_url(self.api_url)
         if self.notify_on not in NOTIFY_MODES:
             self.notify_on = "auto"
         try:
@@ -96,17 +129,73 @@ def save_settings(settings: ServerChanSettings, path: Path | None = None) -> Pat
     return target
 
 
-def validate_api_url(url: str) -> str:
-    """Return a normalized URL or raise a user-facing ValueError."""
-    text = str(url or "").strip()
+def is_max_sendkey(value: str) -> bool:
+    """True for a Server酱 Max SendKey (``scx-<uid>-<token>``, case-sensitive)."""
+    return bool(_MAX_SENDKEY_RE.match(str(value or "").strip()))
+
+
+def is_sc3_url(url: str) -> bool:
+    """True for legacy Server酱³ endpoints (``*.push.ft07.com``)."""
+    host = (urlparse(str(url or "").strip()).hostname or "").lower()
+    return host == "push.ft07.com" or host.endswith(".push.ft07.com")
+
+
+def is_max_url(url: str) -> bool:
+    """True for Server酱 Max hosts (``*.max.ft07.com``)."""
+    host = (urlparse(str(url or "").strip()).hostname or "").lower()
+    return host == "max.ft07.com" or host.endswith(".max.ft07.com")
+
+
+def normalize_api_url(value: str) -> str:
+    """Normalize a SendKey/API URL; a Max SendKey is kept verbatim."""
+    text = str(value or "").strip()
     if not text:
-        raise ValueError("请填写 Server酱 API URL。")
+        return text
+    if is_max_sendkey(text):
+        return text
+    match = _SC3_SENDKEY_RE.match(text)
+    if match:
+        return SC3_URL_TEMPLATE.format(uid=match.group(1), sendkey=text)
+    if _TURBO_SENDKEY_RE.match(text):
+        return TURBO_URL_TEMPLATE.format(sendkey=text)
+    return text
+
+
+def validate_api_url(url: str) -> str:
+    """Return a normalized SendKey/URL or raise a user-facing ValueError."""
+    text = normalize_api_url(url)
+    if not text:
+        raise ValueError("请填写 Server酱 Max 的 SendKey（scx- 开头）。")
+    if is_max_sendkey(text):
+        return text
+    if text.lower().startswith("scx-"):
+        raise ValueError(
+            "Server酱 Max SendKey 格式不正确，应为 scx-<uid>-<24位字符>（区分大小写）。"
+        )
     parsed = urlparse(text)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError("Server酱 API URL 格式不正确，请粘贴完整的 https 地址。")
+        raise ValueError(
+            "请粘贴 Server酱 Max 的 SendKey（scx- 开头）；"
+            "旧版 Server酱³（sctp…）或 Server酱 Turbo（SCT…）的 SendKey 也可以。"
+        )
+    if is_max_url(text):
+        raise ValueError(
+            "这是 Server酱 Max 的推送域名，请改填 scx- 开头的 SendKey，"
+            "GardenPilot 会自动生成 https://<uid>.max.ft07.com/v1/send。"
+        )
     if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
-        raise ValueError("Server酱 API URL 应使用 https://，避免 API URL 明文传输。")
+        raise ValueError("API URL 应使用 https://，避免密钥明文传输。")
     return text
+
+
+def resolve_endpoint(value: str) -> ServerChanTarget:
+    """Resolve a saved SendKey/URL into the request target."""
+    text = validate_api_url(value)
+    if is_max_sendkey(text):
+        match = _MAX_SENDKEY_RE.match(text)
+        uid = match.group(1) if match else ""
+        return ServerChanTarget("max", MAX_URL_TEMPLATE.format(uid=uid), text)
+    return ServerChanTarget("compat", text)
 
 
 def _format_duration(seconds: int) -> str:
@@ -401,10 +490,11 @@ def _error_lines(summary: dict, rows: list[dict]) -> list[str]:
     return lines[:6]
 
 
-def build_payload(summary: dict) -> tuple[str, str]:
-    """Build the concise Server酱 ``title`` and Markdown ``desp`` fields.
+def _build_message(summary: dict) -> tuple[str, str, str]:
+    """Build ``title``, Markdown ``desp`` and plain-text card ``short``.
 
-    只保留两部分：哪里出错了、每个游戏的完成情况（不再列出开始时间、用时与逐条问题流水）。
+    ``short`` 是 Server酱³ 消息卡片（通知栏）直接显示的内容，所以用纯文本、
+    不带 Markdown 标记，确保不点进 App 也能看到完成情况和出错位置。
     """
     label = str(summary.get("label") or "任务").strip() or "任务"
     outcome = str(summary.get("outcome") or "stopped")
@@ -453,7 +543,48 @@ def build_payload(summary: dict) -> tuple[str, str]:
         lines += ["", "**退出未确认**", *[f"- {message}" for message in cleanup]]
     if error_lines:
         lines += ["", "**出错位置**", *error_lines]
-    return title, "\n".join(lines)
+
+    def _plain(line: str) -> str:
+        return line[2:].strip() if line.startswith("- ") else line.strip()
+
+    short_lines = ["；".join(_plain(line) for line in status_lines)]
+    plain_errors = [_plain(line) for line in error_lines if _plain(line)]
+    if plain_errors:
+        short_lines.append("；".join(plain_errors[:3]))
+    if cleanup:
+        short_lines.append("退出未确认：" + "；".join(str(item) for item in cleanup[:2]))
+    short = "\n".join(part for part in short_lines if part).strip()
+    if len(short) > MAX_SHORT_CHARS:
+        short = short[: MAX_SHORT_CHARS - 1] + "…"
+    return title, "\n".join(lines), short
+
+
+def build_payload(summary: dict) -> tuple[str, str]:
+    """Build the concise Server酱 ``title`` and Markdown ``desp`` fields.
+
+    只保留两部分：哪里出错了、每个游戏的完成情况（不再列出开始时间、用时与逐条问题流水）。
+    """
+    title, desp, _short = _build_message(summary)
+    return title, desp
+
+
+def build_short(summary: dict) -> str:
+    """Plain-text summary for the Server酱³ message card / notification."""
+    return _build_message(summary)[2]
+
+
+def build_request_params(summary: dict, api_url: str = "") -> dict[str, str]:
+    """Build the documented Server酱³ API parameters.
+
+    ``title`` + ``desp`` (Markdown, shown in the app detail page) + ``short``
+    (plain text shown directly on the message card).  ``tags`` is Server酱³
+    only and groups GardenPilot messages in the app sidebar.
+    """
+    title, desp, short = _build_message(summary)
+    params = {"title": title, "desp": desp, "short": short}
+    if is_sc3_url(api_url):
+        params["tags"] = SC3_TAG
+    return params
 
 
 def should_notify(settings: ServerChanSettings, summary: dict, is_auto: bool) -> bool:
@@ -472,25 +603,77 @@ def should_notify(settings: ServerChanSettings, summary: dict, is_auto: bool) ->
     return True
 
 
+def describe_http_error(response, payload) -> str:
+    """User-facing error for a non-2xx response; never includes keys or URLs."""
+    try:
+        status = int(getattr(response, "status_code", 0) or 0)
+    except (TypeError, ValueError):
+        status = 0
+    detail = ""
+    if isinstance(payload, dict):
+        message = str(payload.get("message") or "").strip()
+        code = str(payload.get("code") or "").strip()
+        error = str(payload.get("error") or "").strip()
+        scope = str(payload.get("scope") or "").strip()
+        detail = message or error or code
+        notes = []
+        if code and code != detail:
+            notes.append(code)
+        if scope:
+            notes.append(f"scope={scope}")
+        if notes:
+            suffix = ", ".join(notes)
+            detail = f"{detail}（{suffix}）" if detail else suffix
+    headers = getattr(response, "headers", None) or {}
+    try:
+        retry_after = str(headers.get("Retry-After") or "").strip()
+    except Exception:  # noqa: BLE001 - fake/odd response objects
+        retry_after = ""
+    if status == 429:
+        text = "发送过于频繁（HTTP 429）"
+        if retry_after:
+            text += f"，请 {retry_after} 秒后再试"
+        if detail:
+            text += f"：{detail}"
+        return text
+    text = f"HTTP {status}" if status else "请求失败"
+    if detail:
+        text += f"：{detail}"
+    return text
+
+
 def send_serverchan(settings: ServerChanSettings, summary: dict) -> tuple[bool, str]:
     """Send one message and return ``(ok, message)``.
 
     ``message`` is safe to show in the UI and in the central log; it never
-    contains the full API URL or its key.
+    contains the full API URL, SendKey or Authorization header.
     """
     try:
-        url = validate_api_url(settings.api_url)
+        target = resolve_endpoint(settings.api_url)
     except ValueError as exc:
         return False, str(exc)
 
-    title, desp = build_payload(summary)
     session = requests.Session()
     session.trust_env = not bool(settings.bypass_proxy)
     session.headers.update({"User-Agent": "GardenPilot/1.0"})
+    headers = {"Content-Type": "application/json;charset=utf-8"}
+    if target.mode == "max":
+        # https://doc.max.ft07.com/api/send.md
+        title, desp, short = _build_message(summary)
+        headers["Authorization"] = f"Bearer {target.sendkey}"
+        body = {
+            "title": title,
+            "desp": desp,
+            "short": short,
+            "tags": [SC3_TAG],
+        }
+    else:
+        body = build_request_params(summary, target.url)
     try:
         response = session.post(
-            url,
-            data={"title": title, "desp": desp},
+            target.url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
             timeout=max(3, int(settings.timeout_seconds)),
         )
     except requests.exceptions.ProxyError:
@@ -507,15 +690,27 @@ def send_serverchan(settings: ServerChanSettings, summary: dict) -> tuple[bool, 
     finally:
         session.close()
 
-    if response.status_code >= 400:
-        return False, f"HTTP {response.status_code}"
     try:
         payload = response.json()
     except ValueError:
-        return False, "Server酱返回了非 JSON 内容，请检查 API URL 或网络代理。"
+        # Server酱 Max 超过防火墙上限 2 倍时会返回空 body 的 429。
+        payload = None
+    if response.status_code >= 400:
+        return False, describe_http_error(response, payload)
+    if payload is None:
+        return False, "Server酱返回了非 JSON 内容，请检查 SendKey、API URL 或网络代理。"
+    if target.mode == "max":
+        if isinstance(payload, dict):
+            if payload.get("code") or payload.get("error"):
+                return False, describe_http_error(response, payload)
+            ident = payload.get("message_id") or payload.get("pushid")
+            if ident:
+                return True, f"通知已发送（message_id {ident}）"
+            return True, "通知已发送"
+        return False, "Server酱 Max 返回了无法识别的内容，请检查 SendKey 或网络代理。"
     if isinstance(payload, dict):
         code = payload.get("code")
-        if code not in (None, 0):
+        if code not in (None, 0, "0"):
             reason = payload.get("message") or payload.get("msg") or f"code={code}"
             return False, str(reason)
         data = payload.get("data")

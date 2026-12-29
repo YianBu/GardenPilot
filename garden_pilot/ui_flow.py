@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from . import daily_progress
-from .ui_art import glyph
+from .ui_art import glyph, set_symbol
 from .themes import STAMP_COLORS
 from .ui_common import log_heading
 from .ui_theme import current_theme, ink, motion_enabled
@@ -189,7 +189,14 @@ class DailyFlowMixin:
         shortcut.setObjectName("daShortcut")
         shortcut.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         shortcut.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        action_bar.layout().addWidget(shortcut, 1)
+        actions = action_bar.layout()
+        set_symbol(actions.itemAt(0).widget(), "play", color="#FFFFFF")
+        if actions.count() > 2:
+            # The third action needs the full row at minimum window width.
+            actions.addStretch(1)
+            layout.itemAt(0).layout().addWidget(shortcut, 1)
+        else:
+            actions.addWidget(shortcut, 1)
         layout.insertLayout(layout.indexOf(self.log_view), log_heading("流程日志", self.log_view))
         layout.insertWidget(0, action_bar)
         self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)

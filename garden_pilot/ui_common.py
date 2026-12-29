@@ -34,7 +34,7 @@ from .modules.registry import REGISTRY
 from .run_reports import latest_task_result, open_report
 from .tasks import TASK_SPECS
 from .themes import STAMP_COLORS
-from .ui_art import glyph, illustration, set_symbol, symbol_pixmap
+from .ui_art import LogView, glyph, illustration, set_symbol, symbol_pixmap
 from .ui_theme import (
     current_theme,
     motion_enabled,
@@ -101,6 +101,38 @@ def log_heading(title: str, view: QPlainTextEdit) -> QHBoxLayout:
     return bar
 
 
+class SummaryLabel(QLabel):
+    """优先在配置项之间折行，单项太宽时再交给 QLabel 折行。"""
+
+    def __init__(self):
+        super().__init__()
+        self._items = []
+        self._empty = ""
+        self.setTextFormat(Qt.PlainText)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def set_items(self, names, empty):
+        self._items = ["✓ " + name for name in names]
+        self._empty = empty
+        self._wrap()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._wrap()
+
+    def _wrap(self):
+        width = self.contentsRect().width() - 2 * self.margin()
+        metrics = self.fontMetrics()
+        lines = []
+        for name in self._items:
+            if lines and metrics.horizontalAdvance(lines[-1] + "　" + name) <= width:
+                lines[-1] += "　" + name
+            else:
+                lines.append(name)
+        self.setText("\n".join(lines) or self._empty)
+
+
 class TaskLogPanel(QFrame):
     """Separate scrolling output from the settings and keep status visible."""
 
@@ -110,7 +142,7 @@ class TaskLogPanel(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 8, 16, 10)
         layout.setSpacing(4)
-        self.view = QPlainTextEdit()
+        self.view = LogView()
         self.view.setObjectName("log")
         self.view.setReadOnly(True)
         self.view.setMaximumBlockCount(limit)
@@ -536,7 +568,7 @@ class TaskBoard(QWidget):
 
         log_group = QGroupBox("运行日志")
         log_layout = QVBoxLayout(log_group)
-        self.log_view = QPlainTextEdit()
+        self.log_view = LogView()
         self.log_view.setObjectName("log")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(3000)

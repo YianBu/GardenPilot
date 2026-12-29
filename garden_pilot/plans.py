@@ -41,16 +41,9 @@ def split_plan_lanes(task_keys) -> tuple[list[str], list[str]]:
     return group_task_keys(cloud), group_task_keys(client)
 
 
-def runs_last(task_key: str) -> bool:
-    try:
-        return REGISTRY.get(get_spec(task_key).game).schedule_last
-    except KeyError:
-        return False
-
-
 def normalize_plan_keys(task_keys) -> list[str]:
-    """Stable ordering keeps game groups intact and pinned groups at the end."""
-    return sorted(group_task_keys(task_keys), key=runs_last)
+    """按游戏首次出现的顺序归组，保留同一游戏内的任务顺序。"""
+    return group_task_keys(task_keys)
 
 
 def _parse_time(text: str) -> tuple[int, int]:
@@ -455,6 +448,11 @@ def one_off_games_on(date_text: str, one_offs: list[OneOffPlan] | None = None) -
 
 def strip_one_off_games(task_keys, games: set[str]) -> tuple[list[str], list[str]]:
     """Split keys into (kept, skipped) for games replaced by a one-off plan."""
+    return exclude_plan_games(task_keys, games)
+
+
+def exclude_plan_games(task_keys, games: set[str]) -> tuple[list[str], list[str]]:
+    """按游戏拆出本次跳过的任务，保留两组各自的计划顺序。"""
     keys = list(task_keys or [])
     if not games:
         return normalize_plan_keys(keys), []

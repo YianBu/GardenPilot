@@ -304,7 +304,6 @@ REGISTRY = ModuleRegistry((WwModule(), NteModule(), DnaModule(), ExampleModule()
 
 | 声明 | 默认 | 说明 |
 | --- | --- | --- |
-| `schedule_last` | `False` | 默认按计划排序。二重螺旋声明为 `True`，固定排在最后。 |
 | `owns_game_session` | `False` | 模块自己管理游戏会话，运行器不找游戏窗口 |
 | `daily_entry()` | `schedule_modules()` 第一项 | 每日计划模块 key；进入一次性计划和每日报告 |
 | `daily_label()` | 每日入口的显示名 | 计划/通知/报告/收获印章/HUD 折叠使用的名字 |

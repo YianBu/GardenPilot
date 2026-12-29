@@ -9,6 +9,20 @@ from ...engine_scope import engine_scope
 from .. import engine_config
 
 
+def pending_count():
+    """只读取记录快照，引擎忙时延后统计。"""
+    try:
+        with engine_scope(lambda: False) as acquired:
+            if acquired:
+                engine_config.prepare_paths()
+                from sp_engine.daily_flow import journal
+
+                return len(journal.list_pending_records())
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def open_pending(parent):
     try:
         with engine_scope(lambda: False) as acquired:
@@ -78,6 +92,9 @@ class PendingDialog(QDialog):
     def show_record(self, index):
         row = self.records[index] if 0 <= index < len(self.records) else None
         self.archive.setEnabled(bool(row and row.archivable and row.digest))
+        if row is None and len(self.records) == 1:
+            # 直接展示唯一记录，归档仍需用户显式选中。
+            row = self.records[0]
         if row is None:
             self.detail.setText("请选择一笔记录查看核对方法。" if self.records else "当前没有待核验记录。")
         else:

@@ -124,6 +124,9 @@ class ChildLaunchWorker(QObject):
         self.game_key = str(game_key)
         self.task_keys = list(task_keys or ())
         self.stop_event = threading.Event()
+        self.last_frame = None
+        self.last_frame_at = None
+        self.last_stage = ""
         self.ok = False
         self.cancelled = False
         self.error = ""
@@ -139,13 +142,21 @@ class ChildLaunchWorker(QObject):
             manager = get_manager()
             if manager is None:
                 raise RuntimeError("子会话管理器不可用")
+
+            def notice(message):
+                if message and "超时" not in message and "失败" not in message:
+                    self.last_stage = str(message)[:150]
+                self.log.emit(message)
+
             payload = manager.run_step(
                 "launch",
                 {"game_key": self.game_key},
-                on_log=self.log.emit,
+                on_log=notice,
+                on_frame=lambda image: setattr(self, "last_frame", image),
                 location=getattr(self, "location", None),
                 stop_requested=self.stop_event.is_set,
             )
+            self.last_frame_at = payload.get("frame_at")
             self.cancelled = bool(payload.get("cancelled") or payload.get("stopped"))
             self.error = str(payload.get("error") or "")
             self.ok = bool(payload.get("ok"))
@@ -176,6 +187,15 @@ class ChildLaunchExecutor(LauncherStepExecutor):
 
     def is_chatter(self, message: str) -> bool:
         return str(message or "").startswith("子会话：")
+
+    @Slot(bool)
+    def _on_worker_finished(self, ok: bool) -> None:
+        # closed 发出前会释放 worker，先把故障证据交给执行器。
+        if not ok and self.worker is not None:
+            self.last_frame = self.worker.last_frame
+            self.last_frame_at = self.worker.last_frame_at
+            self.last_stage = self.worker.last_stage
+        super()._on_worker_finished(ok)
 
     def _create_worker(self) -> ChildLaunchWorker:
         worker = ChildLaunchWorker(self.game_key, self.task_keys)

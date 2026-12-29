@@ -3,9 +3,12 @@
 import io
 import json
 import os
+import shutil
+import tempfile
 import time
 import unittest
 import urllib.error
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -114,6 +117,22 @@ class UpdateCheckTests(unittest.TestCase):
 
 
 class AboutPageTests(unittest.TestCase):
+    def test_timeout_then_retry_with_actual_button(self):
+        page = AboutPage()
+        self.addCleanup(page.deleteLater)
+        with patch.object(updates, "check_for_update", side_effect=[TimeoutError("模拟超时"), {"status": "latest"}]) as check:
+            for expected in ("模拟超时", "已是最新"):
+                page.check_button.click()
+                deadline = time.monotonic() + 3
+                while page._check_task is not None and time.monotonic() < deadline:
+                    QApplication.processEvents()
+                    time.sleep(.01)
+                self.assertIsNone(page._check_task)
+                self.assertTrue(page.check_button.isEnabled())
+                self.assertIn(expected, page.update_status.text())
+            self.assertEqual(check.call_count, 2)
+
+
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])
@@ -192,6 +211,215 @@ class AboutPageTests(unittest.TestCase):
                 time.sleep(0.01)
         self.assertIn("v9.9.9", page.update_status.text())
         self.assertTrue(page.check_button.isEnabled())
+
+    @staticmethod
+    def _available_result(**extra):
+        result = {
+            "status": "available",
+            "current": version.version_tag(),
+            "version": "9.9.9",
+            "tag": "v9.9.9",
+            "url": updates.RELEASES_URL + "/tag/v9.9.9",
+            "name": "",
+            "notes": "",
+        }
+        result.update(extra)
+        return result
+
+    def test_frozen_update_requires_package_asset(self):
+        page = self.make_page()
+        asset_url = (
+            "https://github.com/YianBu/GardenPilot/releases/download/"
+            "v9.9.9/GardenPilot-v9.9.9-win64.zip"
+        )
+        with patch.object(updates, "is_frozen", return_value=True):
+            page.apply_update_result(self._available_result())
+            self.assertTrue(page.update_button.isHidden())
+            self.assertIn("未提供 Windows 更新包", page.update_status.text())
+            self.assertFalse(page.release_button.isHidden())
+            page.apply_update_result(
+                self._available_result(
+                    assets=[
+                        {
+                            "name": "GardenPilot-v9.9.9-win64.zip",
+                            "url": asset_url,
+                            "size": 123456,
+                            "sha256": "ab" * 32,
+                        }
+                    ]
+                )
+            )
+            self.assertFalse(page.update_button.isHidden())
+            self.assertEqual(page.update_button.text(), "立即更新")
+            self.assertIn("立即更新", page.update_status.text())
+
+    def test_direct_update_downloads_and_requests_install(self):
+        page = self.make_page()
+        page.apply_update_result(self._available_result())
+        self.assertFalse(page.update_button.isHidden())
+        plan_dir = Path(tempfile.mkdtemp(prefix="GardenPilot-update-test-"))
+        self.addCleanup(shutil.rmtree, plan_dir, True)
+        plan = {"version": "9.9.9", "mode": "source", "work_dir": str(plan_dir)}
+        received = []
+        page.update_ready.connect(received.append)
+        with patch.object(
+            updates, "download_and_prepare", return_value=plan
+        ) as prepare, patch.object(updates, "save_proxy"):
+            page.update_button.click()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not received:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(received, [plan])
+            self.assertEqual(prepare.call_count, 1)
+        self.assertIn("已下载并准备就绪", page.update_status.text())
+        self.assertEqual(page.update_button.text(), "安装更新")
+        page.on_update_blocked("当前有任务正在运行")
+        self.assertTrue(page.update_button.isEnabled())
+        self.assertIn("当前有任务正在运行", page.update_status.text())
+        page.update_button.click()
+        self.assertEqual(received, [plan, plan])
+        self.assertEqual(prepare.call_count, 1)
+        page.on_update_launch_failed("无法启动更新程序")
+        self.assertIn("启动更新程序失败", page.update_status.text())
+        self.assertTrue(page.update_button.isEnabled())
+        page.on_update_applying()
+        self.assertIn("正在退出并安装更新", page.update_status.text())
+        self.assertFalse(page.update_button.isEnabled())
+        self.assertTrue(plan_dir.exists())
+
+    def test_update_download_failure_shows_error_and_allows_retry(self):
+        page = self.make_page()
+        page.apply_update_result(self._available_result())
+        received = []
+        page.update_ready.connect(received.append)
+        with patch.object(
+            updates, "download_and_prepare", side_effect=updates.UpdateError("网络断开")
+        ), patch.object(updates, "save_proxy"):
+            page.update_button.click()
+            deadline = time.monotonic() + 5
+            while (
+                time.monotonic() < deadline
+                and "更新失败" not in page.update_status.text()
+            ):
+                QApplication.processEvents()
+                time.sleep(0.01)
+        self.assertIn("更新失败：网络断开", page.update_status.text())
+        self.assertEqual(page.update_button.text(), "立即更新")
+        self.assertTrue(page.update_button.isEnabled())
+        self.assertEqual(received, [])
+
+    def test_update_proxy_is_saved_and_passed_to_download(self):
+        page = self.make_page()
+        page.apply_update_result(self._available_result())
+        received = []
+        page.update_ready.connect(received.append)
+        plan_dir = Path(tempfile.mkdtemp(prefix="GardenPilot-update-test-"))
+        self.addCleanup(shutil.rmtree, plan_dir, True)
+        plan = {"version": "9.9.9", "mode": "source", "work_dir": str(plan_dir)}
+        page.update_proxy_edit.setText("127.0.0.1:8888")
+        with patch.object(
+            updates, "download_and_prepare", return_value=plan
+        ) as prepare, patch.object(updates, "save_proxy") as save:
+            page.update_button.click()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not received:
+                QApplication.processEvents()
+                time.sleep(0.01)
+        self.assertEqual(received, [plan])
+        save.assert_called_once_with("http://127.0.0.1:8888")
+        self.assertEqual(prepare.call_args.kwargs["proxy"], "http://127.0.0.1:8888")
+        self.assertEqual(page.update_proxy_edit.text(), "http://127.0.0.1:8888")
+
+    def test_invalid_update_proxy_blocks_download(self):
+        page = self.make_page()
+        page.apply_update_result(self._available_result())
+        page.update_proxy_edit.setText("ftp://bad")
+        with patch.object(updates, "download_and_prepare") as prepare, patch.object(
+            updates, "save_proxy"
+        ):
+            page.update_button.click()
+        prepare.assert_not_called()
+        self.assertIn("更新失败", page.update_status.text())
+        self.assertIn("代理", page.update_status.text())
+        self.assertTrue(page.update_button.isEnabled())
+
+    def test_update_progress_text_and_bar(self):
+        page = self.make_page()
+        page.apply_update_result(self._available_result())
+        page._update_task = object()
+        try:
+            page._on_download_progress(50 * 1024 * 1024, 100 * 1024 * 1024)
+            self.assertIn("50.0 / 100.0 MB", page.update_status.text())
+            self.assertIn("50%", page.update_status.text())
+            self.assertEqual(page.update_progress.value(), 50)
+            page._on_download_progress(3 * 1024 * 1024, 0)
+            self.assertIn("3.0 MB", page.update_status.text())
+            self.assertEqual(page.update_progress.maximum(), 0)
+        finally:
+            page._update_task = None
+
+
+class UpdateWindowHandlerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QApplication.instance() or QApplication([])
+
+    def _stub(self, page, calls, *, busy=False, queue=None):
+        stub = SimpleNamespace(
+            about_page=page,
+            _any_run_active=lambda: busy,
+            _schedule_queue=[] if queue is None else queue,
+            append_log=lambda *args, **kwargs: None,
+            _request_quit=lambda: calls.append(("quit", None)),
+        )
+        stub._update_block_reason = lambda: garden_app.GardenWindow._update_block_reason(stub)
+        return stub
+
+    def test_busy_window_blocks_update_and_does_not_launch(self):
+        calls = []
+        page = SimpleNamespace(
+            on_update_blocked=lambda reason: calls.append(("blocked", reason)),
+            on_update_launch_failed=lambda message: calls.append(("failed", message)),
+            on_update_applying=lambda: calls.append(("applying", None)),
+        )
+        stub = self._stub(page, calls, busy=True)
+        with patch.object(updates, "launch_update_helper") as launch:
+            garden_app.GardenWindow._on_update_ready(stub, {"work_dir": "x"})
+        launch.assert_not_called()
+        self.assertEqual(calls[0][0], "blocked")
+        self.assertIn("正在运行", calls[0][1])
+
+    def test_idle_window_launches_helper_and_quits(self):
+        calls = []
+        page = SimpleNamespace(
+            on_update_blocked=lambda reason: calls.append(("blocked", reason)),
+            on_update_launch_failed=lambda message: calls.append(("failed", message)),
+            on_update_applying=lambda: calls.append(("applying", None)),
+        )
+        stub = self._stub(page, calls)
+        with patch.object(updates, "launch_update_helper") as launch, patch.object(
+            garden_app.QTimer, "singleShot", side_effect=lambda _ms, fn: fn()
+        ):
+            garden_app.GardenWindow._on_update_ready(stub, {"work_dir": "x"})
+        launch.assert_called_once_with({"work_dir": "x"})
+        self.assertIn(("applying", None), calls)
+        self.assertIn(("quit", None), calls)
+
+    def test_launch_failure_is_reported_to_about_page(self):
+        calls = []
+        page = SimpleNamespace(
+            on_update_blocked=lambda reason: calls.append(("blocked", reason)),
+            on_update_launch_failed=lambda message: calls.append(("failed", message)),
+            on_update_applying=lambda: calls.append(("applying", None)),
+        )
+        stub = self._stub(page, calls)
+        with patch.object(updates, "launch_update_helper", side_effect=updates.UpdateError("无法启动")), patch.object(
+            garden_app, "_append_runtime_log"
+        ):
+            garden_app.GardenWindow._on_update_ready(stub, {"work_dir": "x"})
+        self.assertEqual(calls, [("failed", "无法启动")])
+        self.assertNotIn(("quit", None), calls)
 
 
 class SidebarAboutEntryTests(unittest.TestCase):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
 
 from PySide6.QtCore import Qt, QTimer
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from garden_pilot.modules import REGISTRY
 from garden_pilot.orchestration.plan import select_plan
+from garden_pilot.orchestration.markers import PlanMarkers
 from garden_pilot.orchestration.schedule import StartResult
 from garden_pilot.paths import LOG_DIR
 from garden_pilot.plans import (
@@ -28,6 +29,7 @@ from garden_pilot.plans import (
     OneOffPlan,
     delete_one_off_plan,
     delete_plan,
+    exclude_plan_games,
     load_one_off_plans,
     load_plans,
     new_one_off_id,
@@ -35,7 +37,6 @@ from garden_pilot.plans import (
     normalize_plan_keys,
     plan_from_windows_task,
     save_plans,
-    runs_last,
     unique_plan_name,
     upsert_one_off_plan,
     upsert_plan,
@@ -57,7 +58,7 @@ from garden_pilot.tasks import SCHEDULE_MODULES, get_spec, schedule_plan_name
 from garden_pilot.ui_art import set_symbol
 from garden_pilot.ui_common import HarvestCard
 from garden_pilot.ui_progress import ProgressPanel
-from garden_pilot.ui_schedule import OneOffDialog, ScheduleCard, ScheduleDialog
+from garden_pilot.ui_schedule import EmptySchedule, OneOffDialog, ScheduleCard, ScheduleDialog
 from garden_pilot.ui_theme import game_signal
 
 
@@ -68,7 +69,7 @@ def _plan_edit(action):
         try:
             return action(self, *args, **kwargs)
         except (OSError, ValueError) as exc:
-            self.append_log(f"修改计划失败：{exc}")
+            self._log_plan_change(f"修改计划失败：{exc}")
             self.refresh_schedules()
             QMessageBox.warning(self, "修改计划失败", str(exc))
     return apply
@@ -93,10 +94,13 @@ class ScheduleWindowMixin:
         columns = QHBoxLayout()
         columns.setSpacing(22)
         layout.addLayout(columns, 1)
-        left, right = QVBoxLayout(), QVBoxLayout()
-        for column, stretch in ((left, 2), (right, 1)):
+        self.plan_column, self.progress_column = QWidget(), QWidget()
+        left, right = QVBoxLayout(self.plan_column), QVBoxLayout(self.progress_column)
+        for host, column, stretch in ((self.plan_column, left, 2), (self.progress_column, right, 1)):
+            column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(12)
-            columns.addLayout(column, stretch)
+            columns.addWidget(host, stretch)
+        self._schedule_columns = columns
 
         def heading(column, text):
             row = QHBoxLayout()
@@ -112,6 +116,18 @@ class ScheduleWindowMixin:
         self.plan_count.setObjectName("paperHint")
         bar.addWidget(self.plan_count)
         bar.addStretch()
+        self._chip_undo = None
+        self.undo_chip = QPushButton("撤销")
+        self.undo_chip.setObjectName("paperLink")
+        self.undo_chip.setToolTip("撤销上一次启停或排序")
+        self.undo_chip.hide()
+        self.undo_chip.clicked.connect(self._undo_chip_change)
+        bar.addWidget(self.undo_chip)
+        self.expand_progress = QPushButton("查看进度")
+        self.expand_progress.setObjectName("paperLink")
+        self.expand_progress.hide()
+        self.expand_progress.clicked.connect(lambda: self._switch_schedule_column(True))
+        bar.addWidget(self.expand_progress)
         self.stop_all_button = QPushButton("全部停止")
         self.stop_all_button.setObjectName("planStop")
         self.stop_all_button.setToolTip("停止所有正在运行的任务和计划队列")
@@ -192,6 +208,16 @@ class ScheduleWindowMixin:
         left.addWidget(once)
 
         bar = heading(right, "运行进度")
+        self.back_to_plan = QPushButton("返回计划")
+        self.back_to_plan.setObjectName("paperLink")
+        self.back_to_plan.hide()
+        self.back_to_plan.clicked.connect(lambda: self._switch_schedule_column(False))
+        bar.addWidget(self.back_to_plan)
+        self.progress_stop = QPushButton("全部停止")
+        self.progress_stop.setObjectName("planStop")
+        self.progress_stop.hide()
+        self.progress_stop.clicked.connect(self.stop_all)
+        bar.addWidget(self.progress_stop)
         bar.addStretch()
         self.progress_panel = ProgressPanel()
         self.progress_panel.reports.clicked.connect(lambda: self.show_page(self._page_index["reports"]))
@@ -221,6 +247,25 @@ class ScheduleWindowMixin:
         return page
 
     # ------------------------------------------------------------- schedules
+    def _log_plan_change(self, message):
+        self.append_log(message, source="计划任务", level="error" if message.startswith("修改计划失败") else "info")
+
+    def _fit_schedule(self, narrow, compact):
+        if not hasattr(self, "plan_column"):
+            return
+        self.harvest_card.setFixedHeight(100 if compact else 136)
+        self.schedule_scroll.setMinimumHeight(208 if compact else 0)
+        self._schedule_columns.setSpacing(10 if compact else 22)
+        self.expand_progress.setVisible(narrow)
+        self.back_to_plan.setVisible(narrow)
+        self._switch_schedule_column(narrow and self.plan_column.isHidden())
+
+    def _switch_schedule_column(self, progress):
+        narrow = not self.expand_progress.isHidden()
+        self.plan_column.setVisible(not narrow or not progress)
+        self.progress_column.setVisible(not narrow or progress)
+        self.progress_stop.setVisible(narrow and self.stop_all_button.isEnabled())
+
     @staticmethod
     def _clear_layout(layout) -> None:
         while layout.count():
@@ -323,19 +368,9 @@ class ScheduleWindowMixin:
         single = len(plans) == 1
         if not plans:
             self.schedule_cards_layout.addStretch(1)
-            title = QLabel("还没有每日计划")
-            title.setObjectName("sectionTitle")
-            hint = QLabel("新建计划后，所选游戏会在指定时间按顺序运行。")
-            hint.setObjectName("hint")
-            hint.setWordWrap(True)
-            for label in (title, hint):
-                label.setAlignment(Qt.AlignCenter)
-                self.schedule_cards_layout.addWidget(label)
-                self.schedule_cards_layout.addSpacing(10)
-            create = QPushButton("新建每日计划")
-            create.setObjectName("ghost")
-            create.clicked.connect(self.create_schedule)
-            self.schedule_cards_layout.addWidget(create, 0, Qt.AlignHCenter)
+            empty = EmptySchedule()
+            empty.create.clicked.connect(self.create_schedule)
+            self.schedule_cards_layout.addWidget(empty, 4)
         else:
             ordered = self._sorted_plans(plans)
             for index, plan in enumerate(ordered):
@@ -374,6 +409,7 @@ class ScheduleWindowMixin:
                     self._toggle_schedule_module
                 )
                 card.selected.connect(self._select_schedule_card)
+                card.details_requested.connect(lambda key: self._show_game_section(get_spec(key).game, "日常任务"))
                 card.set_selected(plan.id == selected)
                 self.schedule_cards_layout.addWidget(card, 1)
                 self._schedule_cards.append(card)
@@ -432,10 +468,10 @@ class ScheduleWindowMixin:
                 wait.setObjectName("hint")
                 wait.setToolTip("到点时有任务在运行会等它完成后执行")
                 line.addWidget(wait)
-            if item.date_text < today_text:
-                expired = QLabel("已过期")
-                expired.setObjectName("hint")
-                line.addWidget(expired)
+            row.date_label = date_label
+            row.state_label = QLabel()
+            row.state_label.setObjectName("hint")
+            line.addWidget(row.state_label)
             line.addStretch(1)
             edit = QPushButton("编辑")
             edit.setObjectName("ghost")
@@ -456,6 +492,34 @@ class ScheduleWindowMixin:
             self.one_off_rows_layout.addWidget(row)
             self._one_off_rows.append(row)
         self.one_off_rows_layout.addStretch(1)
+        self._sync_once_status(datetime.now())
+
+    def _sync_once_status(self, now):
+        today = now.date().isoformat()
+        reset = getattr(self.app_settings, "daily_reset_hour", 5)
+        catch_up = getattr(self.app_settings, "catch_up_minutes", 10)
+        queued = {p.id for p in getattr(self, "_schedule_queue", ()) if isinstance(p, OneOffPlan)}
+        for row, item in zip(getattr(self, "_one_off_rows", ()), getattr(self, "one_off_plans", ())):
+            when = item.scheduled_at()
+            if not when:
+                continue
+            row.date_label.setText("今天" if item.date_text == today else f"{item.date_text[5:]} {item.weekday_text}")
+            reason = PlanMarkers(LOG_DIR, when, reset).skip_reason(item)
+            if self._background_run_active and self._background_marker == item.id:
+                state = "执行中"
+            elif item.id in queued:
+                state = "排队中"
+            elif reason:
+                state = "已停止" if "停止" in reason else "已执行"
+            elif item.date_text < today:
+                state = "已过期"
+            elif when <= now and not item.due(now, catch_up):
+                state = "错过，今日仍接管"
+            else:
+                state = ""
+            row.state_label.setText(state)
+            row.state_label.setToolTip(reason or ("可编辑改期或删除以取消接管。" if state else ""))
+            row.state_label.setVisible(bool(state))
 
     @_plan_edit
     def create_one_off(self) -> None:
@@ -476,7 +540,7 @@ class ScheduleWindowMixin:
             QMessageBox.warning(self, "一次性计划", str(exc))
             return
         upsert_one_off_plan(item)
-        self.append_log(f"已创建一次性计划「{item.name}」")
+        self._log_plan_change(f"已创建一次性计划「{item.name}」")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -501,7 +565,7 @@ class ScheduleWindowMixin:
             QMessageBox.warning(self, "一次性计划", str(exc))
             return
         upsert_one_off_plan(updated)
-        self.append_log(f"已更新一次性计划「{updated.name}」")
+        self._log_plan_change(f"已更新一次性计划「{updated.name}」")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -517,7 +581,7 @@ class ScheduleWindowMixin:
         if confirm != QMessageBox.Yes:
             return
         delete_one_off_plan(item.id)
-        self.append_log(f"已删除一次性计划「{item.name}」")
+        self._log_plan_change(f"已删除一次性计划「{item.name}」")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -534,14 +598,14 @@ class ScheduleWindowMixin:
                     order.append(game)
         return order
 
-    def _refresh_harvest(self) -> None:
-        """按逻辑日汇总今日每日任务的完成状态与其他已完成任务。"""
+    def _refresh_harvest(self) -> set[str]:
+        """按逻辑日刷新今日收获，返回本次判定已盖章的游戏。"""
         card = getattr(self, "harvest_card", None)
         library = getattr(self, "library_page", None)
-        if card is None and library is None:
-            return
         reset_hour = int(getattr(self.app_settings, "daily_reset_hour", 5))
         today = logical_day(reset_hour)
+        end = date.fromisoformat(today)
+        week = {(end - timedelta(days=i)).isoformat(): set() for i in range(6, -1, -1)}
         today_entries: list[dict] = []
         history = load_history()
         for entry in history:
@@ -549,8 +613,11 @@ class ScheduleWindowMixin:
                 started = datetime.fromisoformat(str(entry.get("started_at") or ""))
             except (TypeError, ValueError):
                 continue
-            if logical_day(reset_hour, started) == today:
+            day = logical_day(reset_hour, started)
+            if day == today:
                 today_entries.append(entry)
+            elif day in week and entry.get("outcome") == "success":
+                week[day].update(DAILY_TASK_KEYS.intersection(entry.get("task_keys") or []))
 
         def stamp_time(entry: dict, suffix: str) -> str:
             ended = str(entry.get("ended_at") or entry.get("started_at") or "")
@@ -558,7 +625,8 @@ class ScheduleWindowMixin:
             return f"{clock} {suffix}".strip()
 
         states: dict[str, tuple[str, str]] = {}
-        daily_keys = [entry for _game, entry in REGISTRY.daily_entries()]
+        daily_entries = REGISTRY.daily_entries()
+        daily_keys = [entry for _game, entry in daily_entries]
         for task_key in daily_keys:
             matches = [
                 entry
@@ -591,7 +659,7 @@ class ScheduleWindowMixin:
         # 历史记录整轮失败或停止，但当日执行流程的全部步骤都已完成时
         # （例如失败项后来单独重跑成功），同样记为已领。
         pages = getattr(self, "game_pages", None) or {}
-        for game_key, task_key in REGISTRY.daily_entries():
+        for game_key, task_key in daily_entries:
             if states.get(task_key, ("pending", ""))[0] == "done":
                 continue
             page = pages.get(game_key)
@@ -610,7 +678,8 @@ class ScheduleWindowMixin:
         for task_key in self._harvest_running:
             if states[task_key][0] != "done":
                 states[task_key] = ("running", "每日任务正在执行。")
-        done_count = sum(1 for state, _detail in states.values() if state == "done")
+        done_keys = {key for key, (state, _) in states.items() if state == "done"}
+        done_count = len(done_keys)
         summary = (
             f"今日已领 {done_count} / {len(daily_keys)} 项每日任务。"
             if done_count
@@ -618,19 +687,44 @@ class ScheduleWindowMixin:
         )
         if hasattr(self, "progress_panel"):
             self._progress_day = today
+            # 今天沿用收获印章的结果，包含单独重跑后补齐的步骤。
+            week[today] = done_keys
+            self.progress_panel.week.set_counts(
+                [(day, len(keys)) for day, keys in week.items()], len(daily_keys)
+            )
             self._update_daily_history(history, today_entries, states, done_count)
         if card is not None:
             card.set_order(self._harvest_game_order())
             card.set_harvest(states, summary)
+        self._selection_day = date.today()
+        today_text = self._selection_day.isoformat()
         for schedule_card in getattr(self, "_schedule_cards", ()):
+            selection = select_plan(schedule_card.row, today_text, self.one_off_plans)
+            remaining, _ = exclude_plan_games(selection.keys, {g for g, k in daily_entries if k in done_keys})
+            covered = {get_spec(k).game for k in selection.skipped}
+            slots = [p for p in self.one_off_plans if p.game in covered and p.date_text == today_text]
+            hint = f"本次运行 {len({get_spec(k).game for k in remaining})} 款"
+            if slots:
+                hint += " · 接管 " + "、".join(f"{p.game_label} {p.time_text}" for p in slots)
+            elif len(remaining) < len(selection.keys):
+                hint += " · 跳过今日已完成"
+            schedule_card.run_button.setToolTip(hint + "\n手动运行不受自动执行开关影响。")
+            schedule_card.run_button.setAccessibleDescription(hint)
+            label = getattr(schedule_card, "selection_hint", None)
+            if label is not None:
+                label.setText(label.fontMetrics().elidedText(hint, Qt.ElideRight, 264))
+                label.setToolTip(hint)
             if getattr(schedule_card, "large", False):
-                schedule_card.set_module_states(
-                    states, getattr(self, "_harvest_running", ())
-                )
+                plan_states = states.copy()
+                for key in selection.skipped:
+                    if states.get(key, ("pending", ""))[0] == "pending":
+                        plan_states[key] = ("pending", "一次性计划")
+                schedule_card.set_module_states(plan_states, self._harvest_running)
         if library is not None:
             library.set_states(states)
             if self.pages.currentWidget() is library:
                 self.page_meta.setText(f"{len(library.cards)} 款游戏 · 今日已领 {done_count} 款")
+        return {game for game, key in daily_entries if key in done_keys}
 
     def _update_daily_history(self, history, today_entries, states, done_count):
         daily = [entry for entry in today_entries if DAILY_TASK_KEYS.intersection(entry.get("task_keys") or [])]
@@ -639,7 +733,7 @@ class ScheduleWindowMixin:
         duration = f"累计任务用时   {format_seconds(seconds)}" if daily else "今天还没有运行记录"
         enabled = {key for plan in getattr(self, "plans", ()) for key in plan.active_task_keys}
         failed = {key for key, (state, _) in states.items() if state == "failed"}
-        retry_key = game = ""
+        retry_key = game = review_key = ""
         entry = next((item for item in reversed(daily)
                       if item.get("outcome") == "failed" and failed.intersection(item.get("task_keys") or [])), None)
         if entry:
@@ -649,6 +743,23 @@ class ScheduleWindowMixin:
                 game = next(REGISTRY.get(g).profile.name for g, key in REGISTRY.daily_entries() if key == retry_key)
             last = f"{game or entry_display_label(entry)}运行失败"
             note = issue_summary(entry)
+            failure = entry.get("failure") or {}
+            uncertain = (
+                isinstance(failure, dict) and failure.get("category") == "uncertain"
+                or any(isinstance(r, dict) and (r.get("outcome") == "uncertain"
+                       or r.get("failure_class") == "uncertain") for r in entry.get("task_results") or ())
+                or any(word in note for word in ("待核验", "结果不明", "未核验"))
+            )
+            if uncertain:
+                review_key = next(iter(keys)) if len(keys) == 1 else ""
+                retry_key = ""
+                note = "提交结果待核验。请先核对游戏内回执，暂勿重试。"
+            elif retry_key:
+                game_key = get_spec(retry_key).game
+                if any(p.game == game_key and p.date_text == date.today().isoformat()
+                       for p in getattr(self, "one_off_plans", ())):
+                    retry_key = ""
+                    note = "今日由一次性计划接管，请查看安排或改期。"
         else:
             previous = next((item for item in reversed(history)
                              if DAILY_TASK_KEYS.intersection(item.get("task_keys") or [])), None)
@@ -659,11 +770,31 @@ class ScheduleWindowMixin:
                 outcome = {"success": "成功", "failed": "失败", "stopped": "已停止"}.get(previous.get("outcome"), "已运行")
                 last = f"{entry_display_label(previous)} · {outcome}"
                 note = f"{stamp}   ·   用时 {format_seconds(entry_seconds(previous))}"
-        self.progress_panel.set_history(count, duration, last, note, bool(entry), retry_key, game)
+        panel = self.progress_panel
+        panel.set_history(count, duration, last, note, bool(entry), retry_key, game)
+        panel.review_key = review_key
+        if review_key:
+            module = REGISTRY.get(get_spec(review_key).game)
+            panel.retry.setText("前往核验" if hasattr(module, "open_pending_review") else "查看详情")
+            panel.retry.show()
+        if entry:
+            panel.note.setToolTip(issue_summary(entry) or note)
 
     def _retry_failed_daily(self):
         """Recheck the current day before starting just the displayed failed game."""
-        key = self.progress_panel.retry_key
+        panel = self.progress_panel
+        review = getattr(panel, "review_key", "")
+        if review and not self._any_run_active():
+            self._refresh_harvest()
+            if panel.review_key == review:
+                handler = getattr(REGISTRY.get(get_spec(review).game), "open_pending_review", None)
+                if handler:
+                    handler(self)
+                    self._refresh_harvest()
+                else:
+                    self._show_nav("运行报告")
+            return
+        key = panel.retry_key
         if not key or self._any_run_active():
             return
         self._refresh_harvest()
@@ -709,7 +840,7 @@ class ScheduleWindowMixin:
                 self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
-        self.append_log(
+        self._log_plan_change(
             f"计划「{plan.name}」添加任务：{schedule_plan_name([key]) or key}"
         )
         self.refresh_schedules()
@@ -730,16 +861,46 @@ class ScheduleWindowMixin:
                 self._auto_plan_title(plan.task_keys, plan.time_text),
             )
         upsert_plan(plan)
-        self.append_log(
+        self._log_plan_change(
             f"计划「{plan.name}」移除任务：{schedule_plan_name([key]) or key}"
         )
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
+    def _focus_chip(self, plan_id, key):
+        card = next((c for c in self._schedule_cards if c.row.id == plan_id), None)
+        chip = card.module_chips.get(key) if card else None
+        if chip:
+            chip.setFocus(Qt.OtherFocusReason)
+            self.schedule_scroll.ensureWidgetVisible(chip)
+
+    def _remember_chip_change(self, plan, key, before):
+        self._chip_undo = (plan.id, key, before, plan.to_dict())
+        self.undo_chip.show()
+        self._focus_chip(plan.id, key)
+
+    @_plan_edit
+    def _undo_chip_change(self):
+        if not self._chip_undo:
+            return
+        plan_id, key, before, after = self._chip_undo
+        self._chip_undo = None
+        self.undo_chip.hide()
+        current = next((p for p in load_plans(strict=True) if p.id == plan_id), None)
+        if not current or current.to_dict() != after:
+            self.refresh_schedules()
+            QMessageBox.information(self, "撤销", "计划已发生其他更改，已保留最新配置。")
+            return
+        upsert_plan(Plan.from_dict(before))
+        self.refresh_schedules()
+        self._sync_schedule_bootstrap()
+        self._focus_chip(plan_id, key)
+
     @_plan_edit
     def _toggle_schedule_module(self, plan: Plan, key: str) -> None:
         if key not in plan.task_keys:
             return
+        previous = plan.to_dict()
         disabled = set(plan.disabled_task_keys or [])
         if key in disabled:
             disabled.discard(key)
@@ -752,14 +913,15 @@ class ScheduleWindowMixin:
         ]
         upsert_plan(plan)
         self._selected_schedule_id = plan.id
-        self.append_log(
+        self._log_plan_change(
             f"已{state}计划「{plan.name}」任务："
             f"{schedule_plan_name([key]) or key}"
         )
         if not plan.active_task_keys:
-            self.append_log(f"计划「{plan.name}」没有启用的任务，调度时会跳过。")
+            self._log_plan_change(f"计划「{plan.name}」没有启用的任务，调度时会跳过。")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
+        self._remember_chip_change(plan, key, previous)
 
     @_plan_edit
     def _reorder_schedule_modules(
@@ -769,23 +931,19 @@ class ScheduleWindowMixin:
             return
         if dragged_key not in plan.task_keys or target_key not in plan.task_keys:
             return
-        if runs_last(dragged_key) and not runs_last(target_key):
-            self.append_log("该游戏固定在计划末尾。")
-            return
         old_auto = self._auto_plan_title(plan.task_keys, plan.time_text)
         keys = list(plan.task_keys)
+        previous = plan.to_dict()
         keys.remove(dragged_key)
         index = keys.index(target_key)
         if not before:
             index += 1
-        if not before and runs_last(target_key) and not runs_last(dragged_key):
-            index -= 1
         keys.insert(index, dragged_key)
         requested = list(keys)
         keys = normalize_plan_keys(keys)
         if keys == plan.task_keys:
             if requested != keys:
-                self.append_log("同一游戏的卡片必须连在一起，已保持原有分组。")
+                self._log_plan_change("同一游戏的卡片必须连在一起，已保持原有分组。")
             return
         plan.task_keys = keys
         if plan.name == old_auto:
@@ -795,11 +953,12 @@ class ScheduleWindowMixin:
             )
         upsert_plan(plan)
         self._selected_schedule_id = plan.id
-        self.append_log(
+        self._log_plan_change(
             f"计划「{plan.name}」调整任务顺序：{schedule_plan_name(keys)}"
         )
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
+        self._remember_chip_change(plan, dragged_key, previous)
 
     def _open_schedule_report(self, plan: Plan) -> None:
         report_keys = list(select_plan(plan, datetime.now().date().isoformat(), self.one_off_plans).keys)
@@ -860,7 +1019,7 @@ class ScheduleWindowMixin:
             wait_previous=bool(values["wait_previous"]),
         )
         upsert_plan(plan)
-        self.append_log(
+        self._log_plan_change(
             f"已创建计划「{plan.name}」{plan.time_text}"
         )
         self.refresh_schedules()
@@ -904,7 +1063,7 @@ class ScheduleWindowMixin:
         plan.windows_time = ""
         plan.windows_task_name = ""
         upsert_plan(plan)
-        self.append_log(f"已更新计划「{plan.name}」{plan.time_text}")
+        self._log_plan_change(f"已更新计划「{plan.name}」{plan.time_text}")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -928,7 +1087,7 @@ class ScheduleWindowMixin:
                 "Windows 计划任务删除失败",
             )
         delete_plan(plan.id)
-        self.append_log(f"已删除计划「{plan.name}」")
+        self._log_plan_change(f"已删除计划「{plan.name}」")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -946,7 +1105,7 @@ class ScheduleWindowMixin:
                 lambda: self.scheduler.set_enabled(task_name, enabled),
                 "Windows 触发器状态更新失败",
             )
-        self.append_log(f"已{'启用' if plan.enabled else '停用'}计划「{plan.name}」")
+        self._log_plan_change(f"已{'启用' if plan.enabled else '停用'}计划「{plan.name}」")
         self.refresh_schedules()
         self._sync_schedule_bootstrap()
 
@@ -970,6 +1129,15 @@ class ScheduleWindowMixin:
             )
             self.refresh_schedules()
             return
+        # 仅手动运行每日计划时过滤。点击时重新核对，避免漏掉补跑或沿用刷新前的印章。
+        active_keys, completed = exclude_plan_games(active_keys, self._refresh_harvest())
+        if completed:
+            self._append_schedule_log(
+                f"计划「{plan.name}」跳过今日已盖章的任务：{schedule_plan_name(completed)}。"
+            )
+        if not active_keys:
+            QMessageBox.information(self, "计划", "本次计划中的游戏今日均已盖章，无需重复运行。")
+            return
         started = self._start_background_plan(
             active_keys,
             plan.name,
@@ -980,7 +1148,7 @@ class ScheduleWindowMixin:
             message = "当前计划无可执行项，请检查任务设置。" if started is StartResult.EMPTY else "计划启动失败，请查看运行日志。"
             QMessageBox.warning(self, "计划", message)
         elif started:
-            self.append_log(
+            self._log_plan_change(
                 f"立即运行计划「{plan.name}」（{schedule_plan_name(active_keys)}）"
             )
             self._refresh_run_indicators()

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QFrame,
+    QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...ui_art import ScenicStrip, set_symbol
 from ...ui_common import append_log_line
 
 
@@ -22,6 +23,8 @@ class ApWeeklyPage(QWidget):
     run_requested = Signal(object)
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
+    daily_requested = Signal()
+    home_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -37,31 +40,44 @@ class ApWeeklyPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        card = QFrame()
-        card.setObjectName("daCard")
+        layout.addStretch(1)
+        card = ScenicStrip()
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 18, 20, 18)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(36, 44, 36, 44)
+        card_layout.setSpacing(12)
         title = QLabel("暂未接入周常任务")
-        title.setObjectName("sectionTitle")
+        title.setObjectName("editorTitle")
         card_layout.addWidget(title)
-        hint = QLabel("委托、收菜与家园订单可在「日常任务」中配置。更多家园操作请打开「家园」。")
-        hint.setObjectName("hint")
+        hint = QLabel("委托、收菜和订单可在「日常任务」中配置。\n要管理种植或单独提交订单，请前往「家园」。")
         hint.setWordWrap(True)
+        hint.setMaximumWidth(450)
         card_layout.addWidget(hint)
+        card_layout.addSpacing(6)
+        actions = QHBoxLayout()
+        daily = QPushButton("日常任务")
+        daily.setObjectName("start")
+        set_symbol(daily, "calendar", color="#FFFFFF")
+        daily.clicked.connect(self.daily_requested)
+        actions.addWidget(daily)
+        home = QPushButton("前往家园")
+        home.setObjectName("ghost")
+        home.clicked.connect(self.home_requested)
+        actions.addWidget(home)
+        actions.addStretch()
+        card_layout.addLayout(actions)
+        layout.addWidget(card)
         self.status_label = QLabel("空闲")
         self.status_label.setObjectName("status")
         self.status_label.hide()
-        card_layout.addWidget(self.status_label)
+        layout.addWidget(self.status_label)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("log")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(1000)
         self.log_view.setMaximumHeight(110)
         self.log_view.hide()
-        card_layout.addWidget(self.log_view)
-        layout.addWidget(card)
-        layout.addStretch(1)
+        layout.addWidget(self.log_view)
+        layout.addStretch(2)
         self.start_button = QPushButton("运行任务")
         self.start_button.setEnabled(False)
         self.start_button.setVisible(False)

@@ -8849,20 +8849,20 @@
         [
           "worker",
           [
-            "sp_coffee"
+            "dna_daily"
           ]
         ],
         [
           "worker",
           [
-            "dna_daily"
+            "sp_coffee"
           ]
         ]
       ],
       "targets": [
         "wuthering",
-        "sp",
-        "dna"
+        "dna",
+        "sp"
       ],
       "worker_order": [
         "daily",

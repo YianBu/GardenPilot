@@ -82,7 +82,7 @@ class HudWindowMixin:
             getattr(getattr(self, "_run_location", None), "remote", False)
         ) and self._any_run_active()
         if session_id is not None:
-            text = "子会话运行中"
+            text = "本次使用子会话" if remote_run else "子会话已连接"
             detail = f"Windows 子会话 #{session_id}"
             state = snap.get("state")
             if state:
@@ -97,9 +97,15 @@ class HudWindowMixin:
             detail = "自动任务正在登录 Windows 子会话。"
             style = f"color: {TEXT_MUTED};"
         else:
-            text = "未检测到子会话"
+            text = ("子会话未启用" if snap.get("enabled") is False else "子会话未连接")
             detail = "运行子会话游戏时自动连接；可在「设置 → 子会话」连接并打开画面。"
             style = f"color: {TEXT_MUTED};"
+        location = getattr(self, "_run_location", None)
+        if location and self._any_run_active():
+            bound = "子会话" if location.remote else "主桌面"
+            detail = f"本次绑定{bound}，修改运行位置后下次生效。\n" + detail
+            if not location.remote:
+                text = "本次使用主桌面"
         if label.text() != text:
             label.setText(text)
         if label.toolTip() != detail:

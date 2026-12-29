@@ -2,6 +2,10 @@
 
 import os
 import unittest
+import zipfile
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -17,7 +21,7 @@ from garden_pilot.test_spec import TestSpec as CatalogItem
 from garden_pilot.ui_common import TaskLogPanel, WeeklyTaskRow
 from garden_pilot.ui_flow import FlowProgress
 from garden_pilot.ui_library import GameLibraryPage
-from garden_pilot.ui_logs import LogsPage
+from garden_pilot.ui_logs import LogsPage, _write_export
 from garden_pilot.ui_reports import ReportsPage
 from garden_pilot.ui_rail import RailGardenArt
 from garden_pilot.ui_settings.theme_panel import ThemePanel
@@ -54,6 +58,57 @@ class DesktopViews(unittest.TestCase):
         _, description = card._section_rows[1]
         QTest.mouseClick(card, Qt.LeftButton, pos=description.geometry().center())
         self.assertEqual(events[-1], ("sp", "周常任务"))
+
+    def test_library_location_summary_tracks_selection_and_settings_sync(self):
+        page = self.display(GameLibraryPage([("sp", "白银之城", "")]))
+        changes = []
+        page.session_mode_changed.connect(lambda game, mode: changes.append((game, mode)))
+        page.session_settings_requested.connect(lambda: changes.append("settings"))
+        self.assertIn("主桌面 1 款", page.location_summary.text())
+        combo = page.cards["sp"].session_combo
+        combo.setCurrentIndex(combo.findData("child_session"))
+        self.assertIn("子会话 1 款", page.location_summary.text())
+        page.set_child_session("sp", False)
+        self.assertIn("子会话 0 款", page.location_summary.text())
+        page.set_session_mode("sp", "child_session")
+        self.assertIn("主桌面 0 款", page.location_summary.text())
+        button = next(b for b in page.findChildren(QPushButton) if b.text() == "子会话设置")
+        QTest.mouseClick(button, Qt.LeftButton)
+        self.assertEqual(changes, [("sp", "child_session"), "settings"])
+
+    def test_export_scope_and_explicit_level(self):
+        page = self.display(LogsPage())
+        page.append("系统", "失败 0 次", level="info")
+        self.assertEqual(page.entries[-1]["level"], "info")
+        with TemporaryDirectory() as root:
+            folder = Path(root)
+            report = folder / "reports" / "example"
+            report.mkdir(parents=True)
+            for path in (folder / "system.log", report / "report.html", report / "run.log", report / "secret.png"):
+                path.write_bytes(b"disk")
+            path, count, skipped = _write_export(folder, "筛选结果", False)
+            self.assertEqual((count, skipped), (1, 0))
+            self.assertEqual(path.read_text(encoding="utf-8-sig"), "筛选结果")
+            path, count, skipped = _write_export(folder, "筛选结果", True)
+            self.assertEqual((count, skipped), (4, 0))
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(set(archive.namelist()), {
+                    "system.log", "reports/example/report.html", "reports/example/run.log",
+                    "gardenpilot-live-log.txt",
+                })
+
+    @patch("garden_pilot.ui_reports.load_history")
+    def test_recent_metrics_use_seven_calendar_days_but_keep_history(self, history):
+        history.return_value = [
+            {"report_path": __file__, "started_at": (date.today() - timedelta(days=age)).isoformat() + "T08:00:00",
+             "outcome": "failed" if age == 0 else "success"}
+            for age in (0, 6, 7, 12, -1)
+        ]
+        page = self.display(ReportsPage())
+        page.refresh()
+        self.assertEqual(page.metrics[0].text(), "50%")
+        self.assertEqual(page.metrics[1].text(), "2 次")
+        self.assertEqual(page.tree.topLevelItemCount(), 5)
 
     @patch("garden_pilot.ui_logs.MAX_ENTRIES", 3)
     def test_filtered_log_eviction_keeps_multiline_records_intact(self):
@@ -113,7 +168,14 @@ class DesktopViews(unittest.TestCase):
         self.assertFalse(page.game_combo.isVisible())
         row = page.rows["sp_training_preview"]
         self.assertTrue(row.isVisible())
+        page.clips_check.setChecked(False)
+        self.assertIn("关闭", page.capture_hint.text())
         page.set_running(row.key)
+        self.assertIn("尚未收到", page.preview_title.text())
+        page._frame_time = 2
+        with patch("garden_pilot.ui_test.time.monotonic", return_value=11):
+            page._sync_preview_age()
+        self.assertIn("过期", page.preview_title.text())
         page.apply_result(row.key, {"ok": False, "error": "<error>超时"})
         page.set_running(None)
         self.assertIn("失败", page.status_label.text())
@@ -145,6 +207,21 @@ class DesktopViews(unittest.TestCase):
         row.play_requested.connect(lambda key: events.append("run"))
         QTest.keyClick(row, Qt.Key_Space)
         self.assertEqual(events, ["task"])
+
+    def test_weekly_empty_page_links_only_switch_tabs(self):
+        from garden_pilot.ap.ui.page import ApPage
+
+        with isolated_daily_progress():
+            page = self.display(ApPage())
+            runs = []
+            page.weekly.run_requested.connect(runs.append)
+            for label, target in (("日常任务", page.daily), ("前往家园", page.home)):
+                page.show_tab(page.stack.indexOf(page.weekly))
+                button = next(b for b in page.weekly.findChildren(QPushButton) if b.text() == label)
+                QTest.mouseClick(button, Qt.LeftButton)
+                self.assertIs(page.stack.currentWidget(), target)
+                self.assertTrue(page.tab_buttons[page.current_index()].isChecked())
+            self.assertEqual(runs, [])
 
     def test_tall_daily_editor_opens_at_top_and_weekly_fits(self):
         from garden_pilot.sp.ui.page import SpPage
@@ -188,9 +265,9 @@ class DesktopViews(unittest.TestCase):
     @patch("garden_pilot.ui_reports.load_history")
     def test_report_filters_leave_totals_and_do_not_reread_history(self, history):
         history.return_value = [
-            {"report_path": __file__, "started_at": "2026-11-21T09:00:00", "label": "家园",
+            {"report_path": __file__, "started_at": date.today().isoformat() + "T09:00:00", "label": "家园",
              "outcome": "failed", "issues": [{"message": "等待超时"}, {"message": "已退出"}]},
-            {"report_path": test_center.__file__, "started_at": "2026-11-21T08:00:00",
+            {"report_path": test_center.__file__, "started_at": date.today().isoformat() + "T08:00:00",
              "label": "历练", "outcome": "success"},
         ]
         page = self.display(ReportsPage())
@@ -203,7 +280,11 @@ class DesktopViews(unittest.TestCase):
         page.search.setText("历练")
         self.assertFalse(page.open_action.isEnabled())
         self.assertEqual(page.metrics[0].text(), "50%")
+        self.assertEqual(page.ring.fraction, .5)
+        self.assertEqual(page.tree.topLevelItemCount(), 0)
+        self.assertIn("重置筛选", page.tree.accessibleDescription())
         page.reset_filter.click()
+        self.assertEqual(page.tree.accessibleDescription(), "")
         self.assertEqual(page.tree.topLevelItem(0).childCount(), 2)
         history.assert_called_once()
 

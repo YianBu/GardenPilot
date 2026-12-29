@@ -19,13 +19,13 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from ...ui_art import LogView
 from ...ui_common import append_log_line
 from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ...ui_theme import page_qss
@@ -230,7 +230,11 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
         log_layout.addLayout(status_row)
-        self.log_view = QPlainTextEdit()
+        self.cloud_state = QLabel()
+        self.cloud_state.setObjectName("paperHint")
+        log_layout.addWidget(self.cloud_state)
+        self._cloud_status("启动时检查云游戏")
+        self.log_view = LogView()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
@@ -269,6 +273,19 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
         self._refresh_config_summary()
 
     # ------------------------------------------------------------ 配置面板
+    def _cloud_status(self, state):
+        from ... import child_session
+
+        location = getattr(self.window(), "_run_location", None)
+        remote = (location.remote if self._running and location and location.game_key == "dna"
+                  else child_session.enabled_for("dna"))
+        self.cloud_state.setText(("子会话" if remote else "主桌面") + " · " + state)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._running:
+            self._cloud_status("启动时检查云游戏")
+
     def _on_config_changed(self, *_args) -> None:
         self._refresh_config_summary()
 
@@ -403,6 +420,10 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
         self._apply_tone(tone)
         if self._running:
             self._apply_running_status(text)
+            if "已进入大世界" in text or self._current_step in self._WORK_STEPS:
+                self._cloud_status("云游戏已就绪")
+            elif "登录" in text or "等待进入大世界" in text:
+                self._cloud_status("等待登录并进入大世界")
         elif tone == "done":
             self._finish_steps("done")
         elif tone == "failed":
@@ -427,6 +448,7 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
             if self._editing:
                 self._toggle_editor()
             self._running = True
+            self._cloud_status("正在检查云游戏")
             self._started_at = time.monotonic()
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
@@ -447,6 +469,7 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
             return
         if self._running:
             self._running = False
+            self._cloud_status("启动时检查云游戏")
             self._timer.stop()
             if self._started_at is not None:
                 self.elapsed_label.setText(format_elapsed(time.monotonic() - self._started_at))

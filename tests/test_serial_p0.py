@@ -94,7 +94,7 @@ class SerialTests(unittest.TestCase):
 
     def test_order_from_plan_and_both_launch_paths(self):
         keys = ["dna_daily", "sp_daily", "daily", "nte_routine", "ap_daily"]
-        expected = ["sp", "wuthering", "nte", "ap", "dna"]
+        expected = ["dna", "sp", "wuthering", "nte", "ap"]
         plan = Plan("p", "test", "06:00", keys, disabled_task_keys=["dna_daily"])
         self.assertEqual(plan.active_task_keys, keys[1:])
         self.assertEqual(normalize_plan_keys(keys[1:]), keys[1:])
@@ -124,15 +124,17 @@ class SerialTests(unittest.TestCase):
         self.assertFalse(self.seq.start_background_plan(["daily"], "test"))
         self.win._prune_reports_async.assert_not_called()
 
-    def test_tail_once_before_final_game(self):
+    def test_tail_once_after_all_games(self):
         self.win._schedule_queue.clear()
         self.seq.start_background_plan(["nte_routine", "dna_daily"], "p")
         self.win._auto_plans.pop(0)
         with patch("garden_pilot.orchestration.sequence.pending_group",
                    return_value=[("worker", ["nte_routine"])]) as pending:
             self.seq.advance_when_idle()
-            self.assertEqual(self.win._auto_plans[0][1], ["nte_routine"])
-            self.assertEqual(self.win._auto_plans[-1][1], ["dna_daily"])
+            pending.assert_not_called()
+            self.assertEqual(self.win._auto_plans.pop(0)[1], ["dna_daily"])
+            self.seq.advance_when_idle()
+            self.assertEqual(self.win._auto_plans, [("worker", ["nte_routine"])])
             self.win._auto_plans.clear()
             self.seq.advance_when_idle()
             pending.assert_called_once()

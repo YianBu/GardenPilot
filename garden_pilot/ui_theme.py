@@ -105,7 +105,7 @@ QWidget#__ROOT__ QScrollArea { background: transparent; border: none; }
 QWidget#__ROOT__ QScrollArea > QWidget > QWidget { background: transparent; }
 QWidget#__ROOT__ QLabel { color: #57534E; font-size: 12.5px; }
 QWidget#__ROOT__ QFrame#daCard, QWidget#__ROOT__ QFrame#daActionBar {
-    background: #FFFDF8; border: 1px solid #CFC5AE; border-radius: 14px;
+    background: #FFFDF8; border: 1px solid #E2E0D4; border-radius: 15px;
 }
 QWidget#__ROOT__ QLabel#daCardTitle {
     color: #1B4332; font-size: 14px; font-weight: 700; font-family: "Noto Serif SC";
@@ -124,13 +124,13 @@ QWidget#__ROOT__ QFrame#daStep { background: transparent; border: none; }
 QWidget#__ROOT__ QFrame#daStep[state="running"] { background: #FBF1DC; border-radius: 9px; }
 QWidget#__ROOT__ QFrame#daStep[state="failed"] { background: #FBEAE8; border-radius: 9px; }
 QWidget#__ROOT__ QFrame#daStep[state="stopped"] { background: #F1EEE5; border-radius: 9px; }
-QWidget#__ROOT__ QLabel#daStepTitle { color: #1F2A24; font-size: 13px; font-weight: 500; }
+QWidget#__ROOT__ QLabel#daStepTitle { color: #1F2A24; font-size: 14px; font-weight: 500; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="pending"] { color: #9B9585; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="done"] { color: #57534E; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="running"] { color: #1F2A24; font-weight: 700; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="failed"] { color: #9F1C1C; font-weight: 700; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="stopped"] { color: #78716C; }
-QWidget#__ROOT__ QLabel#daStepDetail { color: #57534E; font-size: 11.5px; }
+QWidget#__ROOT__ QLabel#daStepDetail { color: #57534E; font-size: 12px; }
 QWidget#__ROOT__ QLabel#daStepDetail[state="pending"] { color: #A8A293; }
 QWidget#__ROOT__ QLabel#daStepDetail[state="running"] { color: #B45309; }
 QWidget#__ROOT__ QLabel#daStepDetail[state="failed"] { color: #9F1C1C; }
@@ -157,7 +157,7 @@ QWidget#__ROOT__ QFrame#previewFrame {
     background: #12211B; border: 1px solid #1F352C; border-radius: 12px;
 }
 QWidget#__ROOT__ QFrame#panel, QWidget#__ROOT__ QGroupBox {
-    background: #FFFDF8; border: 1px solid #CFC5AE; border-radius: 14px;
+    background: #FFFDF8; border: 1px solid #E2E0D4; border-radius: 15px;
 }
 QWidget#__ROOT__ QGroupBox { margin-top: 0; padding-top: 38px; font-weight: 700; }
 QWidget#__ROOT__ QGroupBox::title {
@@ -178,11 +178,11 @@ QWidget#__ROOT__ QLabel#testEvidence { color: #1F5C40; font-size: 12px; }
 QWidget#__ROOT__ QLabel#testEvidence[tone="failed"] { color: #9F1C1C; }
 QWidget#__ROOT__ QLabel#status[tone="running"] { color: #B45309; }
 QWidget#__ROOT__ QFrame#taskCard {
-    background: #FFFDF8; border: 1px solid #CFC5AE; border-radius: 14px;
+    background: transparent; border: 1px solid #E2E0D4; border-radius: 10px;
 }
 QWidget#__ROOT__ QFrame#taskCard:hover { background: #FAF7EF; border-color: #AFA48A; }
 QWidget#__ROOT__ QFrame#taskCard[selected="true"] {
-    background: #EEF4EA; border: 2px solid #2F7D5B;
+    background: #EEF4EA; border: 1px solid #B7CFAF;
 }
 QWidget#__ROOT__ QPushButton {
     background: #FFFDF8; border: 1px solid #C4B99F; border-radius: 8px;
@@ -259,14 +259,15 @@ QWidget#__ROOT__ QPushButton#play[running="true"] {
     font-size: 11px; font-weight: 700;
 }
 QWidget#__ROOT__ QPushButton#segment {
-    background: #F3EFE4; border: 1px solid #CDC3AB; border-radius: 8px;
-    padding: 7px 16px; font-size: 12.5px; color: #57534E; font-weight: 500;
+    background: transparent; border: none; border-bottom: 3px solid transparent;
+    border-radius: 0; padding: 5px 12px 8px; font-size: 14px; color: #62695E;
 }
 QWidget#__ROOT__ QPushButton#segment:hover {
-    background: #EBE6D8; color: #1B4332; border-color: #AFA48A;
+    color: #1B4332; border-bottom-color: #B7CFAF;
 }
+QWidget#__ROOT__ QPushButton#segment:focus { background: #F3EFE4; }
 QWidget#__ROOT__ QPushButton#segment:checked {
-    background: #1B4332; border: 1px solid #1B4332; color: #FFFFFF; font-weight: 700;
+    color: #1B4332; border-bottom-color: #2F7D5B; font-weight: 700;
 }
 QWidget#__ROOT__ QPushButton#daLink {
     background: #E7EFE3; border: 1px solid transparent; padding: 5px 10px;
@@ -365,7 +366,7 @@ QWidget#__ROOT__ QTimeEdit::down-arrow {
 QWidget#__ROOT__ QComboBox { padding-right: 28px; }
 QWidget#__ROOT__ QComboBox::drop-down {
     subcontrol-origin: padding; subcontrol-position: top right; width: 24px;
-    background: #F3EFE4; border-left: 1px solid #E1D9C7;
+    background: transparent; border: none;
     border-top-right-radius: 7px; border-bottom-right-radius: 7px;
 }
 QWidget#__ROOT__ QComboBox::down-arrow {
@@ -469,14 +470,15 @@ QFrame#daEditor QGroupBox {
     border-radius: 0; padding-top: 26px;
 }
 QFrame#daEditor QGroupBox::title { left: 0; top: 9px; }
-QWidget#settingsPage QGroupBox { padding-top: 32px; border-color: #E2E0D4; }
-QWidget#settingsPage QGroupBox::title { font-size: 15px; }
+QWidget#settingsPage QGroupBox { padding-top: 36px; border-color: #E2E0D4; }
+QWidget#settingsPage QGroupBox::title { font-size: 16px; top: 14px; }
+QWidget#settingsPage QLabel#hint { font-size: 13px; }
 QWidget#settingsPage QSpinBox { max-width: 160px; }
 QWidget#settingsPage QComboBox { max-width: 340px; }
 QWidget#settingsPage QLineEdit { min-height: 20px; }
 QLabel#daProgressCaption { color: #1B4332; font-size: 14px; font-weight: 600; }
 QLabel#daSummaryExtra { color: #57534E; font-size: 13px; padding-top: 2px; }
-QLabel#daCardTitle { font-size: 16px; }
+QLabel#daCardTitle, QLabel#sectionTitle { font-size: 16px; }
 QLabel#daShortcut, QLabel#daMuted, QLabel#daCaption { color: #62695E; font-size: 12px; }
 QLabel#daStepTitle[state="pending"] { color: #21372C; }
 QLabel#daStepDetail[state="pending"] { color: #62695E; }
@@ -488,25 +490,24 @@ QLabel#flowCount {
     border-radius: 7px; font-size: 12px; font-weight: 600;
 }
 QFrame#rail { background: #FBF9F3; border-right: 1px solid #E4E2D7; }
-QLabel#brand { font-family: "Georgia"; font-size: 18px; font-weight: 700; color: #1B4332; }
-QPushButton#nav {
-    text-align: left; padding: 6px 16px; border-radius: 9px;
-    border: 1px solid transparent; background: transparent;
-    color: #505B51; font-size: 15px; qproperty-iconSize: 20px 20px;
-}
-QPushButton#nav:hover { background: #F1EDE1; color: #1F2A24; }
-QPushButton#nav:checked { background: #E1ECDF; color: #1B4332; font-weight: 700; }
+QLabel#brand { font-family: "Georgia"; font-size: 19px; font-weight: 700; color: #1B4332; }
+QLabel#railTheme { font-size: 12px; color: #62695E; letter-spacing: 2px; }
+QPushButton#nav { border: none; background: transparent; padding: 0; font-size: 15px; }
 QLabel#pageTitle {
     font-family: "Noto Serif SC"; font-size: 29px; font-weight: 700; color: #1B4332;
 }
 QLabel#pageMeta { color: #62695E; border: none; border-left: 1px solid #CFCEC2; padding-left: 16px; font-size: 13px; }
-QLabel#pageSub { color: #6B6455; }
+QLabel#pageSub { color: #62695E; font-size: 13px; }
 QFrame#paperPanel, QFrame#libraryCard {
     background: #FFFDF8; border: 1px solid #E2E0D4; border-radius: 15px;
 }
-QLabel#reportValue { color: #1B4332; font-size: 21px; font-weight: 700; }
+QLabel#reportValue { color: #1B4332; font-size: 22px; font-weight: 700; }
 QTreeWidget#reportHistory { border-radius: 12px; border: 1px solid #E2E0D4; }
-QTreeWidget#reportHistory::item { padding: 9px 5px; }
+QTreeWidget#reportHistory::item { padding: 11px 6px; }
+QTreeWidget#reportHistory QHeaderView::section { color: #62695E; padding: 10px 7px; }
+QWidget#logsPage QPlainTextEdit#log { padding: 12px; border: 1px solid #E2E0D4; border-radius: 14px; }
+QWidget#testPage QPlainTextEdit#log { background: #FAF9F3; border: none; padding: 10px; }
+QWidget#testPage QLabel#preview { background: #FAF9F3; color: #62695E; }
 QTreeWidget#reportHistory::item:hover { background: #FAF9F3; }
 QTreeWidget#reportHistory::item:selected { background: #E7EFE3; color: #1B4332; }
 QFrame#paperRule { background: #E4E2D7; border: none; }
@@ -635,7 +636,7 @@ QPushButton#planRunLarge:focus { border-color: #276A4D; }
 QPushButton#paperLink:hover, QPushButton#planRun:hover, QPushButton#planMore:hover {
     background: #E7EFE3; color: #1B4332;
 }
-QPushButton#nav:focus, QPushButton#paperLink:focus, QPushButton#planRun:focus,
+QPushButton#paperLink:focus, QPushButton#planRun:focus,
 QPushButton#planMore:focus, QPushButton#planRunLarge:focus,
 QFrame#moduleCard:focus { border-color: #2F7D5B; }
 QPushButton#planStop { background: #FFFDF8; color: #9F1C1C; border-color: #D7B7AE; padding: 6px 11px; }
@@ -743,6 +744,8 @@ def apply_theme(key: str) -> None:
     app.setPalette(palette)
     app.setStyleSheet(stylesheet(app_qss(), theme))
     for widget in app.allWidgets():
+        if widget.objectName() == "railTheme":
+            widget.setText(theme.name)
         if hasattr(widget, "_gp_style"):
             widget.setStyleSheet(stylesheet(widget._gp_style, theme))
         if hasattr(widget, "_gp_symbol"):

@@ -778,8 +778,22 @@ class RunnerServer:
             self._send_to(conn, {"event": "launch_update", "job_id": req["job_id"]})
 
         options = {"on_update": launch_update} if game_key in ("nte", "ap") else {}
-        ok = bool(launcher_fn(launch_log, stop_event, **options))
+        last_frame, frame_at = None, 0.0
+
+        def remember_frame(frame):
+            nonlocal last_frame, frame_at
+            last_frame, frame_at = frame, time.time()
+
+        if game_key == "ap":
+            options["on_frame"] = remember_frame
+        ok = False
+        try:
+            ok = bool(launcher_fn(launch_log, stop_event, **options))
+        finally:
+            if not ok and last_frame is not None and not stop_event.is_set():
+                self._send_preview(conn, req["job_id"], last_frame)
         return {
+            "frame_at": frame_at,
             "ok": ok,
             "stopped": bool(stop_event.is_set()),
             "cancelled": bool(stop_event.is_set()),

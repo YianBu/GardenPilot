@@ -285,6 +285,7 @@ def launch_ap(
     stop_event: threading.Event,
     timeout: float = 240.0,
     *, on_update: Callable[[], None] | None = None,
+    on_frame: Callable[[np.ndarray], None] | None = None,
 ) -> bool:
     """把蓝色星原带到主界面：启动游戏、确认资源更新、点击「开始旅程」。"""
     window = find_game_window("ap")
@@ -348,6 +349,8 @@ def launch_ap(
         if frame is None:
             frame = _grab_frame(window, prefer_wgc=False)
         now = time.monotonic()
+        if frame is not None and on_frame is not None:
+            on_frame(frame)
         main_score = _main_score(frame)
         if frame is not None and main_score >= MAIN_THRESHOLD:
             on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
@@ -360,6 +363,8 @@ def launch_ap(
             and (frame is None or main_score < MAIN_THRESHOLD)
         ):
             fb_frame = _grab_frame(window, prefer_wgc=False)
+            if fb_frame is not None and on_frame is not None:
+                on_frame(fb_frame)
             if _main_score(fb_frame) >= MAIN_THRESHOLD:
                 on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
                 return True

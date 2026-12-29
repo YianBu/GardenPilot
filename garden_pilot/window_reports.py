@@ -138,12 +138,20 @@ class ReportsWindowMixin:
                 REGISTRY.get(get_spec(key).game).defer_blocked(key, week_key(), launch_failed=True)
         return recorder
 
-    def _report_start_failure(self, keys, message):
+    def _report_start_failure(self, keys, message, *, launcher=None):
         auto = self._auto_sequence_active
         self.report_recorder = self._unstarted_report(
             keys, message, scheduled=auto, timing=getattr(self, "_step_timing", None),
         )
-        self.report_recorder.location = getattr(self, "_run_location", None)
+        location = getattr(launcher, "location", None) or getattr(self, "_run_location", None)
+        self.report_recorder.location = location
+        if launcher is not None and location and location.remote:
+            frame = getattr(launcher, "last_frame", None)
+            if frame is not None:
+                self.report_recorder.frame(frame, captured_at=getattr(launcher, "last_frame_at", None))
+            else:
+                stage = getattr(launcher, "last_stage", "") or "等待子会话启动器返回状态"
+                self.report_recorder.log("子会话未返回画面，最后阶段：" + stage)
         self._finish_report("failed", message, blocking=True)
 
     def _finish_report_recorder(

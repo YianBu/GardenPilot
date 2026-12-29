@@ -2,6 +2,8 @@
 
 import os
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,10 +12,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton, QWidget
 
 import garden_app as app
-from garden_pilot import window_schedule
+from garden_pilot import plans, window_schedule
 from garden_pilot.plans import OneOffPlan, Plan, normalize_plan_keys
 from garden_pilot.tasks import SCHEDULE_MODULES
 from garden_pilot.ui_progress import next_plan_hint
@@ -60,6 +62,61 @@ class ScheduleUiTests(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])
+
+    @patch.object(window_schedule, "load_history", return_value=[])
+    @patch.object(window_schedule, "latest_plan_result", return_value=None)
+    @patch.object(window_schedule, "load_one_off_plans", return_value=[])
+    @patch.object(app, "LogsPage", QWidget)
+    def test_narrow_plan_toggle_focus_and_undo(self, *_):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(plans, "PLANS_PATH", root / "plans.json"))
+        plans.save_plans([Plan("p", "早间", "07:30", ["daily", "dna_daily"])])
+        window._load_plans_or_migrate = plans.load_plans
+        window._sync_schedule_bootstrap = window.append_log = lambda *a, **kw: None
+        window.resize(960, 540)
+        window.show_page(0)
+        window.show()
+        self.qt.processEvents()
+        self.assertTrue(window.expand_progress.isVisible())
+        window.expand_progress.click()
+        self.assertTrue(window.progress_column.isVisible())
+        window.back_to_plan.click()
+        self.assertTrue(window.plan_column.isVisible())
+
+        def current_chip():
+            return window._schedule_cards[0].module_chips["daily"]
+
+        QTest.keyClick(current_chip(), Qt.Key_Space)
+        self.qt.processEvents()
+        self.assertEqual(plans.load_plans()[0].disabled_task_keys, ["daily"])
+        self.assertIs(window.focusWidget(), current_chip())
+        window.undo_chip.click()
+        self.qt.processEvents()
+        self.assertEqual(plans.load_plans()[0].disabled_task_keys, [])
+        self.assertIs(window.focusWidget(), current_chip())
+
+    def test_missed_takeover_boundary_and_completion(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(window_schedule, "LOG_DIR", root))
+        item = OneOffPlan("one", "sp", "2026-12-29", "23:45")
+        window.one_off_plans = [item]
+        window._rebuild_one_off_list([item])
+        label = window._one_off_rows[0].state_label
+        window._sync_once_status(datetime(2026, 12, 29, 23, 55))
+        self.assertEqual(label.text(), "")
+        window._sync_once_status(datetime(2026, 12, 29, 23, 55, 1))
+        self.assertIn("今日仍接管", label.text())
+        window._sync_once_status(datetime(2026, 12, 30))
+        self.assertEqual(label.text(), "已过期")
+        window_schedule.PlanMarkers(root, item.scheduled_at(), 5).mark(
+            [item.module_key], item.id, stopped=False, on_error=self.fail,
+        )
+        window._sync_once_status(datetime(2026, 12, 30))
+        self.assertEqual(label.text(), "已执行")
 
     def test_actions_route_to_correct_plan_and_key(self):
         plan = Plan("a", "晨间", "07:30", ["daily", "dna_daily"])
@@ -161,15 +218,18 @@ class ScheduleUiTests(TestCase):
         chip = card.module_chips[first_key]
         card.set_module_states({first_key: ("running", "06:00 运行中")}, {first_key})
         self.assertEqual(chip.property("taskState"), "running")
+        self.assertEqual(chip.detail_label.text(), "执行中")
         self.assertIs(card.module_chips[first_key], chip)
         card.set_module_states({first_key: ("done", "06:00 完成")})
         self.assertEqual(chip.property("taskState"), "done")
+        self.assertEqual(chip.detail_label.text(), "06:00 完成")
         self.assertEqual(chip.state_label._gp_symbol[:2], ("harvest", 14))
         self.assertFalse(chip.state_label.isHidden())
         card.set_module_states({first_key: ("failed", "06:00 运行失败")})
         self.assertEqual(chip.property("taskState"), "failed")
+        self.assertEqual(chip.detail_label.text(), "06:00 失败")
         self.assertEqual(chip.state_label._gp_symbol[:2], ("failed", 13))
-        self.assertEqual(chip.toolTip(), "")
+        self.assertIn("点击名称查看任务", chip.toolTip())
         self.assertEqual(chip.state_label.toolTip(), "")
         self.assertEqual(card.toolTip(), "")
 
@@ -180,7 +240,7 @@ class ScheduleUiTests(TestCase):
     def test_single_plan_large_card_layout(self, *_):
         keys = normalize_plan_keys([key for key, _label, _ in SCHEDULE_MODULES])
         self.assertEqual(len(keys), 5)
-        self.assertEqual(keys[-1], "dna_daily")
+        self.assertEqual(keys, [key for key, _label, _ in SCHEDULE_MODULES])
         window = Preview()
         self.addCleanup(window.deleteLater)
         plan = Plan(
@@ -222,7 +282,9 @@ class ScheduleUiTests(TestCase):
         self.assertEqual(window.one_off_hint.text(), "暂无安排")
 
         chips = [card.module_chips[key] for key in keys]
-        self.assertEqual([chip.height() for chip in chips], [66] * 5)
+        self.assertEqual(len({chip.height() for chip in chips}), 1)
+        self.assertTrue(all(c.detail_label.isVisible() for c in chips))
+        self.assertTrue(all(c.detail_label.width() >= c.detail_label.sizeHint().width() for c in chips))
         self.assertTrue(all(c.task_switch.isVisible() for c in chips))
         self.assertTrue(all(c.name_label.width() >= c.name_label.sizeHint().width() for c in chips))
         rows = {chip.mapTo(card, QPoint(0, 0)).y() for chip in chips}
@@ -233,6 +295,53 @@ class ScheduleUiTests(TestCase):
         self.assertEqual(sorted(positions), positions)
         self.assertEqual(len(card.findChildren(ModuleLink)), 4)
         self.assertEqual(window.schedule_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(window.schedule_scroll.verticalScrollBar().maximum(), 0)
+
+        full_height = chips[0].height()
+        today = datetime.now().date().isoformat()
+        window.one_off_plans = [
+            OneOffPlan("early", "wuthering", today, "07:30"),
+            OneOffPlan("late", "nte", today, "08:30"),
+        ]
+        window._rebuild_one_off_list(window.one_off_plans)
+        window._refresh_harvest()
+        self.qt.processEvents()
+        self.assertEqual(card.module_chips["daily"].detail_label.text(), "一次性计划")
+        self.assertLess(chips[0].height(), full_height)
+        for chip in chips:
+            self.assertLess(chip.name_label.geometry().bottom(), chip.detail_label.y())
+            self.assertLess(chip.detail_label.geometry().bottom(), chip.task_switch.y())
+        self.assertEqual(window.schedule_scroll.verticalScrollBar().maximum(), 0)
+
+    def test_plan_rules_and_disabled_task_caption(self):
+        plan = Plan("p", "晨间", "07:00", ["daily", "nte_routine"],
+                    disabled_task_keys=["daily"], timeout_hours=2, wait_previous=True,
+                    logoff_child_session=True, exit_after=True)
+        card = ScheduleCard(plan, large=True)
+        self.addCleanup(card.deleteLater)
+        card.set_module_states({"daily": ("done", "06:00 完成")})
+        self.assertEqual(card.module_chips["daily"].detail_label.text(), "已停用")
+        labels = {label.text() for label in card.findChildren(QLabel)}
+        self.assertTrue({"2 小时", "排队等待", "注销子会话并退出", "已启用 1 / 2"} <= labels)
+
+    def test_reorder_cloud_game_persists_first_and_middle(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        plan = Plan("p", "晨间", "07:00", ["daily", "nte_routine", "dna_daily"])
+        with TemporaryDirectory() as tmp, \
+                patch.object(plans, "PLANS_PATH", Path(tmp) / "plans.json"), \
+                patch.object(window, "refresh_schedules"), \
+                patch.object(window, "_sync_schedule_bootstrap"), \
+                patch.object(window, "append_log"):
+            window._reorder_schedule_modules(plan, "dna_daily", "daily", True)
+            saved, = plans.load_plans(strict=True)
+            self.assertEqual(saved.active_task_keys, ["dna_daily", "daily", "nte_routine"])
+            window._reorder_schedule_modules(saved, "nte_routine", "dna_daily", True)
+            saved, = plans.load_plans(strict=True)
+            self.assertEqual(saved.active_task_keys, ["nte_routine", "dna_daily", "daily"])
+            window._reorder_schedule_modules(saved, "nte_routine", "dna_daily", False)
+            saved, = plans.load_plans(strict=True)
+            self.assertEqual(saved.active_task_keys, ["dna_daily", "nte_routine", "daily"])
 
     @patch.object(window_schedule, "load_history", return_value=[])
     @patch.object(window_schedule, "latest_plan_result", return_value=None)
@@ -366,6 +475,12 @@ class ScheduleUiTests(TestCase):
 
         received = []
         chip.toggle_requested.connect(received.append)
+        details = []
+        chip.details_requested.connect(details.append)
+        QTest.mouseClick(chip, Qt.LeftButton, pos=chip.name_label.geometry().center())
+        QTest.keyClick(chip, Qt.Key_Return)
+        self.assertEqual(details, ["daily", "daily"])
+        self.assertEqual(received, [])
         QTest.mouseClick(chip, Qt.LeftButton, pos=geometry.center())
         self.assertEqual(received, ["daily"])
         QTest.keyClick(chip, Qt.Key_Space)

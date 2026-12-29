@@ -103,6 +103,40 @@ class ScheduleTests(unittest.TestCase):
         self.assertFalse(self.win._child_session_logoff_pending)
         self.win._start_background_plan.assert_called_once()
 
+    def test_start_hotkey_ignored_during_modal_or_install(self):
+        win = self.win
+        win.pages = Mock()
+        win._installing_update = True
+        win._hotkey_toggle()
+        win._installing_update = False
+        with patch.object(garden_app.QApplication, "activeModalWidget", return_value=object()):
+            win._hotkey_toggle()
+        win.pages.currentIndex.assert_not_called()
+
+    def test_stop_hotkeys_cancel_wait_and_queue(self):
+        from garden_pilot.orchestration.sequence import AutoSequence
+        from garden_pilot.orchestration import sequence
+        for action in (garden_app.ACTION_STOP, garden_app.ACTION_TOGGLE):
+            win = self.win
+            win._auto_waiting = False
+            win._auto_wait_logged = 0
+            win.auto_wait_previous = True
+            win._auto_lock = Mock()
+            win._cancel_pending = Mock()
+            win._refresh_run_indicators = Mock()
+            win.start_auto = Mock()
+            win.sequence = AutoSequence(win)
+            with patch.object(win.sequence.lease, "acquire", return_value=False), \
+                    patch.object(sequence.QTimer, "singleShot") as timer:
+                win.sequence.try_auto_lock()
+                win._perform_hotkey(action)
+                timer.call_args.args[1]()
+            self.assertFalse(win._auto_waiting)
+            win.start_auto.assert_not_called()
+            win._schedule_queue.append(Plan("p", "A", "12:00", ["daily"]))
+            win._perform_hotkey(action)
+            self.assertFalse(win._schedule_queue)
+
     def test_reentrant_dispatch_cannot_take_second_item(self):
         for name in ("A", "B"):
             self.plans.append(Plan(name, name, "12:00", ["daily"], wait_previous=True))

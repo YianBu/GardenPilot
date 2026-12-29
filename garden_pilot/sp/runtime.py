@@ -389,6 +389,8 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
             details.append(f"{key_text[len('结果 · '):]}：{value_text}")
         tail = headline or summary or "引擎未核验本项任务"
         result["ok"] = False
+        if details and "已锁定" in tail and target and f"已锁定{target}" not in tail:
+            tail = "另有待核验记录，请单独核对：" + tail
         result["error"] = "；".join([*details, tail])
         return result
     if not completed:

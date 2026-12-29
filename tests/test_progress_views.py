@@ -1,6 +1,7 @@
 """Offline regressions for the schedule, daily timeline and report list."""
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from tests.test_schedule_ui import Preview, app, window_schedule
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from garden_pilot.plans import Plan
+from garden_pilot.plans import OneOffPlan, Plan
 from garden_pilot.ui_progress import ProgressPanel, next_plan
 from garden_pilot.ui_reports import ReportsPage
 from garden_pilot.ui_theme import apply_theme, current_theme
@@ -32,6 +33,50 @@ class ProgressViews(TestCase):
             "report_path": __file__,
             "issues": [{"message": "等待游戏窗口超时"}] if outcome == "failed" else [],
         }
+
+    def test_countdown_skips_duplicate_combination_until_next_day(self):
+        import tempfile
+        from pathlib import Path
+        from garden_pilot.orchestration.markers import PlanMarkers
+        now = datetime(2026, 12, 29, 18, 31)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        PlanMarkers(root, now, 5).mark(self.keys, "early", stopped=False, on_error=self.fail)
+        plans = [Plan("early", "早", "18:30", self.keys), Plan("late", "晚", "20:30", self.keys)]
+        reasons = []
+        result = next_plan(plans, [], now, skipped=reasons,
+                           skip_reason=lambda p, t: PlanMarkers(root, t, 5).skip_reason(p))
+        self.assertEqual(result, (datetime(2026, 12, 30, 18, 30), "早"))
+        self.assertIn("相同任务组合", reasons[0])
+
+    def test_uncertain_action_offers_review_instead_of_retry(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        window.samples = [Plan("p", "每日任务", "06:00", self.keys)]
+        entry = self.entry(self.keys.index("sp_daily"), "failed")
+        entry["task_results"] = [{"outcome": "uncertain"}]
+        with (patch.object(window_schedule, "load_one_off_plans", return_value=[]),
+              patch.object(window_schedule, "load_history", return_value=[entry]),
+              patch.object(window_schedule, "latest_plan_result", return_value=None),
+              patch.object(window, "_start_background_plan") as start,
+              patch.object(type(app.REGISTRY.get("sp")), "open_pending_review") as review):
+            window.show_page(0)
+            panel = window.progress_panel
+            self.assertFalse(panel.retry_key)
+            self.assertEqual(panel.retry.text(), "前往核验")
+            panel.retry.click()
+            review.assert_called_once()
+            start.assert_not_called()
+
+    def test_daily_running_uses_recorded_keys_without_inventing_weekly_entry(self):
+        from garden_pilot.orchestration.plan import report_keys
+        for actions, original, expected in [
+            (["sp_estate"], ["sp_daily"], {"sp_daily"}),
+            (["sp_mail"], ["sp_daily"], {"sp_daily"}),
+            (["sp_coffee"], ["sp_coffee"], set()),
+        ]:
+            step = SimpleNamespace(task_keys=actions, report_keys=report_keys(actions, original))
+            host = SimpleNamespace(_step=step, _parallel_run=None)
+            self.assertEqual(app.GardenWindow._running_daily_keys(host), expected)
 
     def test_countdown_and_switching_log(self):
         panel = ProgressPanel()
@@ -108,8 +153,6 @@ class ProgressViews(TestCase):
             page.hide()
 
     def test_harvest_stamp_follows_daily_flow_completion(self):
-        from types import SimpleNamespace
-
         window = Preview()
         self.addCleanup(window.deleteLater)
         now = datetime.now()
@@ -132,6 +175,87 @@ class ProgressViews(TestCase):
             window._refresh_harvest()
         self.assertEqual(stamp._state, "done")
         self.assertIn("09:46 完成", stamp.toolTip())
+        self.assertEqual(window.progress_panel.week.counts[-1][1], 1)
+
+    def test_manual_plan_click_skips_stamped_games_and_preserves_order(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        keys = ["sp_daily", "dna_daily", "daily", "nte_routine", "ap_daily"]
+        plan = Plan("p", "清晨", "06:00", keys, timeout_hours=2)
+        window.samples = [plan]
+        records = []
+        with (patch.object(window_schedule, "load_history", return_value=records),
+              patch.object(window_schedule, "latest_plan_result", return_value={"outcome": "failed"}),
+              patch.object(window_schedule, "load_one_off_plans", return_value=[]),
+              patch.object(app, "load_one_off_plans", return_value=[]),
+              patch.object(window, "_start_background_plan", return_value=True) as start,
+              patch.object(window, "_append_schedule_log") as log,
+              patch.object(window, "append_log"),
+              patch.object(window_schedule.QTimer, "singleShot")):
+            window.refresh_schedules()
+            button = window._schedule_cards[0].run_button
+            self.assertEqual(button.text(), "重新运行")
+            # 页面打开后补齐的印章，点击时也必须生效。
+            records.extend(self.entry(self.keys.index(key), outcome) for key, outcome in (
+                ("sp_daily", "success"), ("dna_daily", "failed"), ("daily", "stopped"),
+                ("nte_routine", "failed"),
+            ))
+            window.game_pages = {"nte": SimpleNamespace(daily_flow_progress=lambda: (3, 3, "07:02"))}
+            button.click()
+            start.assert_called_once_with(["dna_daily", "daily", "ap_daily"], plan.name,
+                                          marker=plan.id, plan=plan)
+            self.assertEqual(plan.active_task_keys, keys)
+            self.assertIn("白银之城", log.call_args.args[0])
+            self.assertIn("异环", log.call_args.args[0])
+
+    def test_manual_plan_all_stamped_then_reset_with_disabled_and_one_off(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        plan = Plan("p", "晨间", "06:00", ["daily", "dna_daily", "nte_routine"],
+                    disabled_task_keys=["dna_daily"], enabled=False)
+        once = OneOffPlan("o", "nte", datetime.now().date().isoformat(), "12:30")
+        record = self.entry(self.keys.index("daily"), "success")
+        with (patch.object(window_schedule, "load_history", return_value=[record]),
+              patch.object(app, "load_one_off_plans", return_value=[once]),
+              patch.object(window, "_start_background_plan", return_value=True) as start,
+              patch.object(window, "_append_schedule_log"),
+              patch.object(window, "append_log"),
+              patch.object(window, "_refresh_run_indicators"),
+              patch.object(window_schedule.QTimer, "singleShot"),
+              patch.object(window_schedule.QMessageBox, "information") as info):
+            window.run_schedule(plan)
+            start.assert_not_called()
+            self.assertIn("均已盖章", info.call_args.args[-1])
+            record["started_at"] = (datetime.now() - timedelta(days=1)).isoformat()
+            window.run_schedule(plan)
+            start.assert_called_once_with(["daily"], plan.name, marker=plan.id, plan=plan)
+
+    def test_week_counts_distinct_games_across_reset_and_month_boundary(self):
+        window = Preview()
+        self.addCleanup(window.deleteLater)
+        history = [
+            {"started_at": stamp, "task_keys": [key], "outcome": result}
+            for stamp, key, result in (
+                ("2026-12-26T04:59", "daily", "success"),
+                ("2026-12-26T05:00", "daily", "success"),
+                ("2026-12-31T08:00", "daily", "success"),
+                ("2027-01-01T04:59", "daily", "success"),
+                ("2027-01-01T04:59", "nte_routine", "success"),
+                ("2027-01-01T05:00", "nte_routine", "failed"),
+                ("2027-01-01T05:01", "nte_volleyball", "success"),
+                ("2027-01-01T05:02", "daily", "success"),
+            )
+        ]
+        day = window_schedule.logical_day
+        now = datetime(2027, 1, 1, 6)
+        with patch.object(window_schedule, "load_history", return_value=history), \
+                patch.object(window_schedule, "logical_day",
+                             side_effect=lambda hour, stamp=None: day(hour, stamp or now)):
+            window._refresh_harvest()
+        counts = window.progress_panel.week.counts
+        self.assertEqual(counts[0], ("2026-12-26", 1))
+        self.assertEqual(counts[-1], ("2027-01-01", 1))
+        self.assertEqual([n for _, n in counts], [1, 0, 0, 0, 0, 2, 1])
 
     def test_all_five_daily_timelines(self):
         from garden_pilot.ap.ui.daily import ApDailyRunPage

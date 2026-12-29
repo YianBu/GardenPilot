@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -31,7 +30,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...ui_art import LogView
 from ...ui_common import (
+    SummaryLabel,
     append_log_line,
     repolish,
     setting_row,
@@ -391,7 +392,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         flow_title = QLabel("执行流程")
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
-        flow_hint = QLabel("巡礼可单独开启并在指定日期优先执行；其余任务按下方配置作为附加任务执行。")
+        flow_hint = QLabel("巡礼可单独开启，在指定日期优先执行。下方流程只列出本次要执行的任务。")
         flow_hint.setObjectName("daMuted")
         flow_hint.setWordWrap(True)
         flow_titles.addWidget(flow_hint)
@@ -443,12 +444,11 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         summary_layout.addLayout(target_row)
         extra_row = QHBoxLayout()
         extra_row.setSpacing(8)
-        extra_caption = QLabel("附加")
+        extra_caption = QLabel("已配置")
         extra_caption.setObjectName("daCaption")
         extra_row.addWidget(extra_caption)
-        self.summary_extras = QLabel("")
+        self.summary_extras = SummaryLabel()
         self.summary_extras.setObjectName("daSummaryExtra")
-        self.summary_extras.setWordWrap(True)
         extra_row.addWidget(self.summary_extras, 1)
         summary_layout.addLayout(extra_row)
         config_layout.addWidget(self.summary)
@@ -550,7 +550,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
         log_layout.addLayout(status_row)
-        self.log_view = QPlainTextEdit()
+        self.log_view = LogView()
         self.log_view.setObjectName("log")
         self.log_view.setPlaceholderText("任务启动后，这里会显示每一步的运行记录。")
         self.log_view.setReadOnly(True)
@@ -669,9 +669,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
             for key, check in self.extra_checks.items()
             if check.isChecked()
         ]
-        self.summary_extras.setText(
-            "　".join("✓ " + name for name in extras) if extras else "无附加任务"
-        )
+        self.summary_extras.set_items(extras, "无附加任务")
         if not self._running:
             self._reset_flow_to_config()
 

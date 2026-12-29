@@ -259,7 +259,7 @@ def collect_diagnostics() -> list[CheckResult]:
         except ValueError as exc:
             checks.append(CheckResult("Server酱通知", "error", str(exc)))
         else:
-            checks.append(CheckResult("Server酱通知", "ok", "已启用，API URL 已填写"))
+            checks.append(CheckResult("Server酱通知", "ok", "已启用，SendKey 已填写"))
 
     try:
         usage = shutil.disk_usage(APP_DIR)

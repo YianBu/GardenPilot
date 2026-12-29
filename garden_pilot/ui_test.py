@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+import time
+
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -11,13 +13,13 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from .ui_art import LogView, paint_placeholder, set_symbol
 from .ui_common import append_log_line, frame_to_pixmap, log_heading, repolish, scaled_to_label
 
 
@@ -99,12 +101,21 @@ class TestRow(QFrame):
         repolish(self.result_label)
 
 
+class _Preview(QLabel):
+    def paintEvent(self, event):
+        if self.text() and self.height() >= 110:
+            paint_placeholder(self, self.text(), "client")
+        else:
+            super().paintEvent(event)
+
+
 class TestPage(QWidget):
     test_requested = Signal(str)
     stop_requested = Signal()
 
     def __init__(self, groups, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("testPage")
         groups = [(key, name, tuple(specs)) for key, name, specs in groups]
         groups = [(key, name, specs) for key, name, specs in groups if specs]
         count = sum(len(specs) for _, _, specs in groups)
@@ -134,6 +145,12 @@ class TestPage(QWidget):
         self.clips_check.setChecked(True)
         self.clips_check.setToolTip("按约 4 fps 在内存保留最近 8 秒游戏画面；出现错误、警告或停止时写入报告目录。")
         bar.addWidget(self.clips_check)
+        self.capture_hint = QLabel()
+        self.capture_hint.setObjectName("paperHint")
+        self.capture_hint.setToolTip("事件短片与关键帧保存在 logs/reports 下对应报告的 evidence 目录。")
+        self.clips_check.toggled.connect(self._capture_label)
+        self._capture_label()
+        bar.addWidget(self.capture_hint)
         self.stop_button = QPushButton("停止测试")
         self.stop_button.setObjectName("stop")
         self.stop_button.setEnabled(False)
@@ -166,6 +183,7 @@ class TestPage(QWidget):
                 if self.single:
                     row.setProperty("single", True)
                     row.run_button.setObjectName("start")
+                    set_symbol(row.run_button, "play", color="#FFFFFF")
                     layout.addWidget(row)
                 else:
                     groups_layout.addWidget(row)
@@ -198,10 +216,14 @@ class TestPage(QWidget):
         side = QVBoxLayout(monitor)
         side.setContentsMargins(14, 12, 14, 14)
         side.setSpacing(8)
-        preview_title = QLabel("最新画面")
+        self.preview_title = preview_title = QLabel("最新画面")
+        self._frame_time = None
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setInterval(1000)
+        self._frame_timer.timeout.connect(self._sync_preview_age)
         preview_title.setObjectName("sectionTitle")
         side.addWidget(preview_title)
-        self.preview = QLabel("运行测试时在此显示最新画面")
+        self.preview = _Preview("运行测试时在此显示最新画面")
         self.preview.setObjectName("preview")
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -215,7 +237,7 @@ class TestPage(QWidget):
         self._last_result = ""
         self.status_label.setWordWrap(True)
         side.addWidget(self.status_label)
-        self.log_view = QPlainTextEdit()
+        self.log_view = LogView()
         self.log_view.setObjectName("log")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(4000)
@@ -259,8 +281,25 @@ class TestPage(QWidget):
     def record_clips_checked(self) -> bool:
         return bool(self.clips_check.isChecked())
 
+    def _capture_label(self):
+        self.capture_hint.setText("保存到报告目录" if self.clips_check.isChecked() else "录制已关闭")
+
+    def _sync_preview_age(self):
+        if self._frame_time is None:
+            self.preview_title.setText("尚未收到画面")
+        else:
+            age = int(time.monotonic() - self._frame_time)
+            self.preview_title.setText(f"画面已过期 · {age} 秒前" if age >= 8 else "最新画面")
+
     def set_running(self, key: str | None) -> None:
         running = key is not None
+        if running:
+            self._frame_time = None
+            self._sync_preview_age()
+            self._frame_timer.start()
+        else:
+            self._frame_timer.stop()
+            self.preview_title.setText("最后画面" if self._frame_time is not None else "未收到画面")
         for row_key, row in self.rows.items():
             row.run_button.setEnabled(not running)
             if running and row_key == key:
@@ -314,6 +353,10 @@ class TestPage(QWidget):
     def show_frame(self, frame) -> None:
         try:
             pixmap = frame_to_pixmap(frame)
+            if pixmap.isNull():
+                return
             self.preview.setPixmap(scaled_to_label(pixmap, self.preview))
+            self._frame_time = time.monotonic()
+            self._sync_preview_age()
         except Exception:
             return

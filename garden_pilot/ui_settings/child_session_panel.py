@@ -32,7 +32,6 @@ class ChildSessionPanel(QWidget):
     def __init__(self, manager=None, parent=None) -> None:
         super().__init__(parent)
         self.manager = manager
-        self.setMaximumWidth(820)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
@@ -40,7 +39,7 @@ class ChildSessionPanel(QWidget):
         status_group = QGroupBox("Windows 子会话")
         status_layout = QVBoxLayout(status_group)
         status_layout.setContentsMargins(16, 12, 16, 14)
-        status_layout.setSpacing(8)
+        status_layout.setSpacing(6)
         hint = QLabel(
             "游戏和启动器在独立的 Windows 子会话中运行，主桌面仍可正常使用。"
             "需要 Windows 10/11 专业版或更高版本，首次启用需管理员权限，可能需要重启。"
@@ -51,7 +50,7 @@ class ChildSessionPanel(QWidget):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(6)
         grid.addWidget(QLabel("Windows 支持"), 0, 0)
         self.enabled_label = QLabel("检查中…")
         self.enabled_label.setWordWrap(True)
@@ -97,7 +96,7 @@ class ChildSessionPanel(QWidget):
 
         games_group = QGroupBox("子会话选项")
         games_layout = QVBoxLayout(games_group)
-        games_layout.setContentsMargins(16, 12, 16, 14)
+        games_layout.setContentsMargins(16, 10, 16, 12)
         games_layout.setSpacing(6)
         settings = child_session.load_settings()
         games_hint = QLabel(
@@ -129,7 +128,7 @@ class ChildSessionPanel(QWidget):
 
         password_group = QGroupBox("子会话登录密码")
         password_layout = QVBoxLayout(password_group)
-        password_layout.setContentsMargins(16, 12, 16, 14)
+        password_layout.setContentsMargins(16, 10, 16, 12)
         password_layout.setSpacing(8)
         password_hint = QLabel(
             "自动登录失败时，可保存当前 Windows 账户密码（请勿填写 PIN），"

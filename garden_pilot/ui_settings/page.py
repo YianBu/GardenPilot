@@ -150,6 +150,7 @@ class SettingsPage(QWidget):
         self.serverchan_mode_combo = notification.serverchan_mode_combo
         self.serverchan_save_button = notification.serverchan_save_button
         self.serverchan_test_button = notification.serverchan_test_button
+        self.serverchan_doc_button = notification.serverchan_doc_button
         self.serverchan_status_label = notification.status_label
 
         self.diagnose_button = maintenance.diagnose_button

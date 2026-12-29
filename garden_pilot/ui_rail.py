@@ -4,10 +4,46 @@ from math import cos, pi, sin, tau
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
-from .ui_art import illustration
+from .ui_art import glyph, illustration
 from .ui_theme import current_theme
+
+
+class RailButton(QPushButton):
+    """Native checkable navigation, with a fixed icon and text column."""
+
+    def __init__(self, text, symbol):
+        super().__init__(text)
+        self.symbol = symbol
+        self.setObjectName("nav")
+        self.setFixedHeight(44)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def paintEvent(self, event):
+        theme = current_theme()
+        active = self.isChecked()
+        color = theme.heading if active else theme.text
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            bounds = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+            radius = min(12, theme.radius)
+            focused = self.hasFocus() and self.window().testAttribute(Qt.WA_KeyboardFocusChange)
+            p.setPen(QPen(QColor(theme.accent), 1) if focused else Qt.NoPen)
+            fill = theme.soft if active or self.isDown() else theme.layer if self.underMouse() else Qt.transparent
+            p.setBrush(QColor(fill))
+            p.drawRoundedRect(bounds, radius, radius)
+            if active:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.accent))
+                p.drawRoundedRect(QRectF(5, 12, 3, 20), 1.5, 1.5)
+            p.drawPixmap(18, 12, glyph(self.symbol, 20, theme.accent if active else theme.muted))
+            font = self.font()
+            font.setBold(active)
+            p.setFont(font)
+            p.setPen(QColor(color))
+            p.drawText(self.rect().adjusted(51, 0, -12, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
 
 
 def _garden(p, t):

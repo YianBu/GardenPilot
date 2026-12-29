@@ -79,7 +79,9 @@ class StartWindowMixin:
                 if self.report_recorder is not None:
                     self._finish_report("failed", message, blocking=True)
                 else:
-                    self._report_start_failure(executor.task_keys, message)
+                    self._report_start_failure(
+                        getattr(executor, "report_keys", None) or executor.task_keys, message,
+                    )
             except Exception as report_error:
                 self.append_log(f"启动失败报告写入失败：{report_error}")
             if self._auto_sequence_active:
@@ -173,7 +175,7 @@ class StartWindowMixin:
             return
         if route == Route.MISSING:
             message = f"没有找到{module.profile.name}窗口，请先启动游戏并进入大世界"
-            self._report_start_failure(keys, message)
+            self._report_start_failure(request.recorded_keys(keys), message)
             if self._auto_sequence_active:
                 self._auto_error = message
                 self._auto_run_failed = True
@@ -194,6 +196,7 @@ class StartWindowMixin:
         run_label = report_task_label(recorded_keys) or task_names(keys)
         self._begin_report(run_label, recorded_keys, [game_key])
         executor = WorkerStepExecutor(self, keys, request.use_ocr, request.foreground)
+        executor.report_keys = list(recorded_keys)
         executor.scheduled = request.scheduled
         executor.following_client = request.following_client
         self.report_recorder.results = getattr(executor, "results", [])
@@ -229,7 +232,8 @@ class StartWindowMixin:
             if self._run_location.remote and isinstance(exc, ImportError):
                 message += "。请重启 GardenPilot 和子会话运行器以加载同一版本。"
             self.append_log(message, target)
-            self._report_start_failure(keys, message)
+            recorded_keys = request.recorded_keys(keys) if request is not None else keys
+            self._report_start_failure(recorded_keys, message)
             if self._auto_sequence_active:
                 self._auto_error = message
                 self._auto_run_failed = True
@@ -239,6 +243,8 @@ class StartWindowMixin:
                 self._auto_plan_step_finished()
             return True
         executor.request = request
+        if request is not None:
+            executor.report_keys = request.recorded_keys(keys)
         self._step = executor
         self._active_step_target = target
         self._nte_launch_keys = list(keys)
@@ -275,7 +281,8 @@ class StartWindowMixin:
             reason = getattr(executor, "launch_error", "")
             self._auto_error = f"{game_name}启动失败：" + reason if reason else f"{game_name}启动失败。"
             self._auto_run_failed = True
-            self._report_start_failure(keys, self._auto_error)
+            self._report_start_failure(getattr(executor, "report_keys", None) or keys,
+                                       self._auto_error, launcher=executor)
         _append_runtime_log(
             f"launch finished game={game_key} ok={ok} cancelled={cancelled} keys={keys}"
         )

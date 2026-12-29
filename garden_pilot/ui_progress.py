@@ -9,25 +9,37 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .plans import one_off_games_on, strip_one_off_games
-from .ui_theme import ink, set_themed_style
+from .ui_theme import current_theme, ink, set_themed_style
 from .ui_art import STATE_INK, glyph, illustration, set_symbol
 
 
-def next_plan(plans, one_offs, now: datetime) -> tuple[datetime, str] | None:
+def next_plan(plans, one_offs, now: datetime, *, skip_reason=None, skipped=None) -> tuple[datetime, str] | None:
+    """与后台共用计划筛选和防重判断。未来标记按候选时间的逻辑日读取。"""
+    from .orchestration.plan import select_plan
+
+    def marked(item, moment):
+        reason = skip_reason(item, moment) if skip_reason else ""
+        if reason and skipped is not None and moment.date() == now.date():
+            skipped.append(f"{item.name}：{reason}")
+        return bool(reason)
+
     candidates = []
     for plan in plans:
-        moment = plan.next_run(now)
-        if not plan.enabled or not moment:
+        if not plan.enabled or not plan.active_task_keys:
             continue
-        games = one_off_games_on(moment.date().isoformat(), one_offs)
-        kept, _ = strip_one_off_games(plan.active_task_keys, games)
-        if kept:
-            candidates.append((moment, plan.name))
-    candidates.extend(
-        (moment, f"{item.game_label}一次性计划") for item in one_offs
-        if (moment := item.scheduled_at()) and moment > now
-    )
+        moment = plan.next_run(now)
+        # 每份接管最多排除一天，另预留当日与下一个逻辑日。
+        for _ in range(len(one_offs) + 2):
+            if moment is None:
+                break
+            if select_plan(plan, moment.date().isoformat(), one_offs).keys and not marked(plan, moment):
+                candidates.append((moment, plan.name))
+                break
+            moment = plan.next_run(moment)
+    for item in one_offs:
+        moment = item.scheduled_at()
+        if moment and moment > now and not marked(item, moment):
+            candidates.append((moment, f"{item.game_label}一次性计划"))
     return min(candidates, default=None)
 
 
@@ -147,6 +159,50 @@ class NextRun(QWidget):
             illustration("right").render(painter, QRectF(self.width() - 78, 0, 78, 72))
 
 
+class CompletionWeek(QWidget):
+    """One segment per game completed on each of the last seven reset days."""
+
+    def __init__(self):
+        super().__init__()
+        self.counts = []
+        self.total = 0
+        self.setMinimumHeight(52)
+        self.setMaximumHeight(108)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+
+    def set_counts(self, counts, total):
+        self.counts = counts
+        self.total = total
+        summary = "\n".join(f"{day}  完成 {n} / {total} 款" for day, n in counts)
+        self.setToolTip(summary)
+        self.setAccessibleName("近 7 天每日任务完成数\n" + summary)
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.counts or not self.total:
+            return
+        theme = current_theme()
+        column = self.width() / len(self.counts)
+        width = min(25, column * .54)
+        step = (self.height() - 21) / self.total
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            font = self.font()
+            font.setPixelSize(12)
+            painter.setFont(font)
+            for i, (day, count) in enumerate(self.counts):
+                today = i == len(self.counts) - 1
+                x = column * i
+                painter.setPen(Qt.NoPen)
+                for j in range(self.total):
+                    painter.setBrush(QColor(theme.accent if j < count else theme.line))
+                    rect = QRectF(x + (column - width) / 2, (self.total - j - 1) * step, width, step - 2)
+                    painter.drawRoundedRect(rect, 3, 3)
+                painter.setPen(QColor(theme.accent if today else theme.muted))
+                painter.drawText(QRectF(x, self.height() - 18, column, 18),
+                                 Qt.AlignCenter, "今天" if today else day[-2:])
+
+
 class ProgressPanel(QFrame):
     def __init__(self):
         super().__init__()
@@ -194,7 +250,7 @@ class ProgressPanel(QFrame):
         self.overview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         body = QVBoxLayout(self.overview)
         body.setContentsMargins(0, 6, 0, 0)
-        body.setSpacing(8)
+        body.setSpacing(6)
         self.count = QLabel()
         self.count.setObjectName("scheduleGroupTitle")
         self.duration = QLabel()
@@ -208,9 +264,23 @@ class ProgressPanel(QFrame):
         for label in (self.count, self.duration, self.last, self.note):
             label.setTextFormat(Qt.PlainText)
             label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            body.addWidget(label)
-            if label is self.duration:
-                body.addSpacing(10)
+        body.addWidget(self.count)
+        body.addWidget(self.duration)
+        body.addStretch(1)
+        week_header = QHBoxLayout()
+        week_title = QLabel("近 7 天完成数")
+        week_title.setObjectName("scheduleGroupTitle")
+        week_header.addWidget(week_title)
+        week_header.addStretch()
+        legend = QLabel("每格 1 款")
+        legend.setObjectName("scheduleMeta")
+        week_header.addWidget(legend)
+        body.addLayout(week_header)
+        self.week = CompletionWeek()
+        body.addWidget(self.week, 8)
+        body.addStretch(1)
+        body.addWidget(self.last)
+        body.addWidget(self.note)
         body.addStretch(1)
         links = QHBoxLayout()
         self.reports = QPushButton("运行报告  →")

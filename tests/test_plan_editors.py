@@ -31,6 +31,9 @@ class EditorTests(TestCase):
         self.assertFalse(dialog.save_button.isEnabled())
         for key in ("daily", "dna_daily", "nte_routine"):
             dialog.game_buttons[key].click()
+        self.assertEqual(dialog.values()["tasks"], ["daily", "dna_daily", "nte_routine"])
+        dialog.move_buttons[0].click()
+        self.assertEqual(dialog.values()["tasks"], ["daily", "nte_routine", "dna_daily"])
         dialog.move_buttons[0].click()
         self.assertEqual(dialog.values()["tasks"], ["nte_routine", "daily", "dna_daily"])
         dialog.remove_button.click()
@@ -49,11 +52,29 @@ class EditorTests(TestCase):
         edit = ScheduleDialog(plan=plan)
         self.addCleanup(edit.deleteLater)
         self.assertEqual(edit.values()["tasks"], plan.task_keys)
+        edit.move_buttons[0].click()
+        self.assertEqual(edit.values()["tasks"], ["dna_daily", "daily"])
+        edit.move_buttons[1].click()
+        self.assertEqual(edit.values()["tasks"], plan.task_keys)
         self.assertEqual(edit.values()["timeout_hours"], 2)
         self.assertEqual(edit.values()["time"], "07:30")
         self.assertTrue(edit.values()["wait_previous"])
         self.assertFalse(edit.values()["exit_after"])
         self.assertTrue(edit.values()["logoff_child_session"])
+
+    def test_reschedule_cannot_move_into_past(self):
+        old = OneOffPlan("id", "sp", QDate.currentDate().addDays(1).toString("yyyy-MM-dd"), "13:00")
+        dialog = OneOffDialog(one_off=old, existing=[old])
+        self.addCleanup(dialog.deleteLater)
+        dialog.date_buttons[0].click()
+        dialog.time_edit.setTime(QTime(0, 0))
+        self.assertFalse(dialog.save_button.isEnabled())
+        with patch.object(QMessageBox, "warning") as warn:
+            dialog.accept()
+            warn.assert_called_once()
+        self.assertFalse(dialog.result())
+        dialog.date_buttons[1].click()
+        self.assertTrue(dialog.save_button.isEnabled())
 
     def test_one_off_dates_wait_and_conflict(self):
         tomorrow = QDate.currentDate().addDays(1).toString("yyyy-MM-dd")

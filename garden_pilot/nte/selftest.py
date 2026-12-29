@@ -304,14 +304,14 @@ def check_nte() -> None:
             "parallel_cloud": True,
         }
     )
-    assert dual_plan.task_keys == ["daily", "nte_routine", "dna_daily"]
+    assert dual_plan.task_keys == ["dna_daily", "daily", "nte_routine"]
     assert dual_plan.client_task_keys == ["daily", "nte_routine"]
     assert dual_plan.cloud_task_keys == ["dna_daily"]
     assert "parallel_cloud" not in dual_plan.to_dict()
     assert normalize_plan_keys(["dna_mijin", "garden", "dna_daily"]) == [
-        "garden",
         "dna_mijin",
         "dna_daily",
+        "garden",
     ]
     assert task_lane("dna_daily") == "cloud"
     assert task_lane("dna_mijin") == "cloud"

@@ -160,7 +160,8 @@ def running_snapshot(state) -> dict:
     elif state.nte_launch_worker is not None:
         keys = worker_keys(state._nte_launch_keys)
         title = _game_title(keys)
-        run_label = schedule_plan_name(keys) or task_names(keys)
+        report_keys = getattr(getattr(state, "_step", None), "report_keys", None) or keys
+        run_label = schedule_plan_name(report_keys) or task_names(keys)
         rows.extend(
             hud_group_rows(
                 "worker", keys, state="running", detail="正在启动游戏…"
@@ -172,8 +173,9 @@ def running_snapshot(state) -> dict:
         title = _game_title(keys, current)
         if title:
             keys = [key for key in keys if _game_title([key]) == title]
+        report_keys = getattr(getattr(state, "_step", None), "report_keys", None) or keys
         run_label = str(getattr(state, "_active_run_label", "") or "") or (
-            schedule_plan_name(keys) or task_names(keys)
+            schedule_plan_name(report_keys) or task_names(keys)
         )
         rows.extend(
             hud_group_rows(

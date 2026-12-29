@@ -23,6 +23,53 @@ from garden_pilot.window_reports import ReportsWindowMixin
 from garden_pilot.ww.bridge import _watch_task_progress
 
 
+class LaunchEvidenceTests(unittest.TestCase):
+    def test_failed_child_launch_keeps_last_remote_frame_or_stage(self):
+        from garden_pilot.child_session.runner import RunnerServer
+        from garden_pilot.child_session.executors import ChildLaunchExecutor
+
+        frame = np.full((20, 32, 3), 100, dtype=np.uint8)
+        for has_frame in (True, False):
+            def launch(log, stop, **options):
+                log("等待进入主界面")
+                if has_frame:
+                    options["on_frame"](frame)
+                log("启动超时")
+                return False
+
+            def run_step(action, req, *, on_log, on_frame, **kwargs):
+                runner = SimpleNamespace(
+                    _event_sender=lambda *_: (on_log, None),
+                    _send_preview=lambda conn, job, image: on_frame(image),
+                )
+                return RunnerServer._run_launch(runner, dict(req, job_id=1), threading.Event(), None)
+
+            launcher = ChildLaunchExecutor(None, "ap", ["ap_daily"])
+            launcher.location = child_session.RunLocation("ap", True)
+            qt = QApplication.instance() or QApplication([])
+            with patch.object(child_session, "get_manager", return_value=SimpleNamespace(run_step=run_step)), \
+                    patch("garden_pilot.ap.launcher.launch_ap", launch):
+                launcher.start()
+                deadline = time.monotonic() + 5
+                while launcher.thread is not None and time.monotonic() < deadline:
+                    qt.processEvents()
+                    time.sleep(0.005)
+                if launcher.thread is not None:
+                    launcher.shutdown()
+                    self.fail("启动线程未退出")
+            self.assertIsNone(launcher.worker)
+            self.assertFalse(launcher.ok)
+            self.assertIn("超时", launcher.launch_error)
+            host = SimpleNamespace(_unstarted_report=Mock(), _auto_sequence_active=False, _finish_report=Mock())
+            ReportsWindowMixin._report_start_failure(host, ["ap_daily"], launcher.launch_error, launcher=launcher)
+            if has_frame:
+                self.assertGreater(launcher.last_frame_at, 0)
+                host.report_recorder.frame.assert_called_once_with(frame, captured_at=launcher.last_frame_at)
+            else:
+                host.report_recorder.frame.assert_not_called()
+                self.assertIn("等待进入主界面", host.report_recorder.log.call_args.args[0])
+
+
 class PendingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

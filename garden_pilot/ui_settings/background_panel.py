@@ -27,7 +27,6 @@ class BackgroundPanel(QWidget):
 
     def __init__(self, app_settings: AppSettings, parent=None) -> None:
         super().__init__(parent)
-        self.setMaximumWidth(820)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -36,7 +35,7 @@ class BackgroundPanel(QWidget):
         background_layout = QGridLayout(background)
         background_layout.setContentsMargins(16, 12, 16, 14)
         background_layout.setHorizontalSpacing(12)
-        background_layout.setVerticalSpacing(8)
+        background_layout.setVerticalSpacing(14)
         background_layout.addWidget(QLabel("关闭窗口时"), 0, 0)
         self.close_action_combo = QComboBox()
         self.close_action_combo.setAccessibleName("关闭窗口时")
@@ -52,9 +51,16 @@ class BackgroundPanel(QWidget):
         self.autostart_check = QCheckBox("开机自动启动 GardenPilot 并显示主窗口")
         self.autostart_check.setChecked(bool(app_settings.autostart_enabled))
         background_layout.addWidget(self.autostart_check, 1, 0, 1, 3)
+        background_layout.setColumnStretch(2, 1)
+        layout.addWidget(background)
+        schedule = QGroupBox("计划执行")
+        schedule_layout = QGridLayout(schedule)
+        schedule_layout.setContentsMargins(16, 12, 16, 14)
+        schedule_layout.setHorizontalSpacing(12)
+        schedule_layout.setVerticalSpacing(12)
         self.background_schedule_check = QCheckBox("按计划任务时间自动执行（含托盘后台）")
         self.background_schedule_check.setChecked(bool(app_settings.background_schedule))
-        background_layout.addWidget(self.background_schedule_check, 2, 0, 1, 3)
+        schedule_layout.addWidget(self.background_schedule_check, 0, 0, 1, 3)
         self.wake_for_plans_check = QCheckBox("计划到点自动唤醒电脑（睡眠/休眠）")
         self.wake_for_plans_check.setChecked(bool(app_settings.wake_for_plans))
         self.wake_for_plans_check.setToolTip(
@@ -63,22 +69,22 @@ class BackgroundPanel(QWidget):
             "唤醒后需保持桌面未锁屏（控制面板 → 电源选项 → 系统设置 → 唤醒时需要密码：否），"
             "否则自动任务无法操作。"
         )
-        background_layout.addWidget(self.wake_for_plans_check, 3, 0, 1, 3)
-        background_layout.addWidget(QLabel("错过计划后补跑"), 4, 0)
+        schedule_layout.addWidget(self.wake_for_plans_check, 1, 0, 1, 3)
+        schedule_layout.addWidget(QLabel("错过计划后补跑"), 2, 0)
         self.catch_up_spin = QSpinBox()
         self.catch_up_spin.setAccessibleName("错过计划后补跑")
         self.catch_up_spin.setRange(0, 60)
         self.catch_up_spin.setValue(max(0, int(app_settings.catch_up_minutes)))
         self.catch_up_spin.setSuffix(" 分钟")
-        background_layout.addWidget(self.catch_up_spin, 4, 1)
-        background_layout.addWidget(QLabel("每日刷新时间"), 5, 0)
+        schedule_layout.addWidget(self.catch_up_spin, 2, 1)
+        schedule_layout.addWidget(QLabel("每日刷新时间"), 3, 0)
         self.reset_hour_spin = QSpinBox()
         self.reset_hour_spin.setAccessibleName("每日刷新时间")
         self.reset_hour_spin.setRange(0, 23)
         self.reset_hour_spin.setValue(max(0, min(23, int(app_settings.daily_reset_hour))))
         self.reset_hour_spin.setSuffix(":00")
-        background_layout.addWidget(self.reset_hour_spin, 5, 1)
-        background_layout.setColumnStretch(2, 1)
+        schedule_layout.addWidget(self.reset_hour_spin, 3, 1)
+        schedule_layout.setColumnStretch(2, 1)
         background_hint = QLabel(
             "开机自启会写入 Windows 任务计划程序的 GardenPilot 文件夹；"
             "启动计划由 GardenPilot 按启动时间执行；程序未运行时会先自动拉起到托盘。"
@@ -87,7 +93,8 @@ class BackgroundPanel(QWidget):
         )
         background_hint.setObjectName("hint")
         background_hint.setWordWrap(True)
-        background_layout.addWidget(background_hint, 6, 0, 1, 3)
+        schedule_layout.addWidget(background_hint, 4, 0, 1, 3)
+        layout.addWidget(schedule)
 
         actions = QHBoxLayout()
         actions.setSpacing(10)
@@ -99,8 +106,7 @@ class BackgroundPanel(QWidget):
         self.status_label.setObjectName("hint")
         self.status_label.setWordWrap(True)
         actions.addWidget(self.status_label, 1)
-        background_layout.addLayout(actions, 7, 0, 1, 3)
-        layout.addWidget(background)
+        layout.addLayout(actions)
         layout.addStretch(1)
 
     def values(self) -> dict:

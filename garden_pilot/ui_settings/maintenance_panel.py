@@ -7,11 +7,13 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+
+
+from ..ui_art import LogView
 
 
 class MaintenancePanel(QWidget):
@@ -25,7 +27,6 @@ class MaintenancePanel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMaximumWidth(820)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -60,7 +61,7 @@ class MaintenancePanel(QWidget):
         diagnostics_buttons.addWidget(export_diagnostics)
         diagnostics_buttons.addStretch(1)
         diagnostics_layout.addLayout(diagnostics_buttons)
-        self.diagnostics_view = QPlainTextEdit()
+        self.diagnostics_view = LogView()
         self.diagnostics_view.setObjectName("log")
         self.diagnostics_view.setReadOnly(True)
         self.diagnostics_view.setMinimumHeight(180)

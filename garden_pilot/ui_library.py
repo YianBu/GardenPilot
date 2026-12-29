@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .ui_art import illustration, set_symbol
+from .ui_art import ScenicStrip, glyph, set_symbol
 from .ui_common import repolish
 from .ui_theme import current_theme, game_signal, motion_enabled
 
@@ -65,7 +65,6 @@ class GameLibraryCard(QFrame):
         parent=None,
         *,
         summary: tuple[str, str] = ("", ""),
-        flower: str = "left",
         child_session: bool = False,
         child_session_supported: bool = True,
     ) -> None:
@@ -81,7 +80,6 @@ class GameLibraryCard(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(184)
-        self._flower = flower
         self._hover = QVariantAnimation(self)
         self._hover.setDuration(200)
         self._hover.setEasingCurve(QEasingCurve.OutCubic)
@@ -91,7 +89,7 @@ class GameLibraryCard(QFrame):
         self.setAccessibleName(f"进入{self.title_text}")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 14, 20, 14)
+        layout.setContentsMargins(20, 14, 20, 12)
         layout.setSpacing(5)
 
         head = QHBoxLayout()
@@ -113,7 +111,7 @@ class GameLibraryCard(QFrame):
         self.state_label.setObjectName("libraryState")
         head.addWidget(self.state_label)
         layout.addLayout(head)
-        layout.addSpacing(3)
+        layout.addStretch(1)
         # 卡片与游戏页统一使用「日常任务 / 周常任务」页签名称，点击直接跳到对应分段。
         self._section_rows = []
         for caption, value in zip(("日常任务", "周常任务"), summary):
@@ -140,12 +138,17 @@ class GameLibraryCard(QFrame):
             body.setWordWrap(True)
             body.setObjectName("librarySub")
             layout.addWidget(body)
-        layout.addStretch()
+        layout.addStretch(1)
+        divider = QFrame()
+        divider.setObjectName("paperRule")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        layout.addSpacing(3)
         foot = QHBoxLayout()
         foot.setSpacing(8)
-        enter = QLabel("进入  →")
-        enter.setObjectName("libraryEnter")
-        foot.addWidget(enter)
+        self.enter = QLabel("进入")
+        self.enter.setObjectName("libraryEnter")
+        foot.addWidget(self.enter)
         foot.addStretch(1)
         self.location_label = QLabel("运行位置")
         self.location_label.setObjectName("libraryCaption")
@@ -243,17 +246,9 @@ class GameLibraryCard(QFrame):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         with QPainter(self) as painter:
-            painter.setClipRect(self.rect().adjusted(2, 2, -2, -2))
-            # Leave the footer controls clear, including at larger font sizes.
-            right = self.location_label.geometry().left() - 10
-            progress = self._hover.currentValue()
-            width = min(70 + 5 * progress, right - 96)
-            if width > 0:
-                height = width * 118 / 128
-                painter.setOpacity((.42 if current_theme().dark else .36) + .40 * progress)
-                illustration(self._flower).render(
-                    painter, QRectF(right - width, self.height() - height, width, height)
-                )
+            title = self.enter.geometry()
+            x = title.right() + 8 + round(self._hover.currentValue() * 5)
+            painter.drawPixmap(x, title.center().y() - 7, glyph("arrow", 16, current_theme().accent))
 
     def set_state(self, state: str, detail: str = "") -> None:
         """Update today's daily-task state pill (matches HarvestStamp states)."""
@@ -313,6 +308,7 @@ class GameLibraryPage(QWidget):
     game_selected = Signal(str)
     session_mode_changed = Signal(str, str)
     section_requested = Signal(str, str)
+    session_settings_requested = Signal()
 
     COLUMNS = 2
 
@@ -337,7 +333,7 @@ class GameLibraryPage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         host = QWidget()
         grid = QGridLayout(host)
-        grid.setContentsMargins(0, 0, 6, 0)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(14)
         entries = [tuple(item) for item in games]
         for index, (key, title, subtitle, *rest) in enumerate(entries):
@@ -346,7 +342,6 @@ class GameLibraryPage(QWidget):
             card = GameLibraryCard(
                 key, title, subtitle, daily_key,
                 summary=rest[1] if len(rest) > 1 else ("", ""),
-                flower="right" if index % 2 else "left",
                 child_session=bool(session_states.get(key, False)),
                 child_session_supported=child_session_supported,
             )
@@ -357,13 +352,39 @@ class GameLibraryPage(QWidget):
             self.cards[card.game_key] = card
         for column in range(self.COLUMNS):
             grid.setColumnStretch(column, 1)
-        grid.setRowStretch((len(entries) + self.COLUMNS - 1) // self.COLUMNS, 1)
+        for row in range((len(entries) + self.COLUMNS - 1) // self.COLUMNS):
+            grid.setRowStretch(row, 1)
+        self.location_summary = None
+        if len(entries) % self.COLUMNS:
+            tile = ScenicStrip()
+            body = QVBoxLayout(tile)
+            body.setContentsMargins(22, 18, 0, 14)
+            title = QLabel("运行位置")
+            title.setObjectName("libraryName")
+            body.addWidget(title)
+            self.location_summary = QLabel()
+            self.location_summary.setObjectName("librarySub")
+            body.addWidget(self.location_summary)
+            body.addStretch()
+            settings = QPushButton("子会话设置")
+            settings.setObjectName("ghost")
+            set_symbol(settings, "settings")
+            settings.clicked.connect(self.session_settings_requested)
+            body.addWidget(settings, 0, Qt.AlignLeft)
+            grid.addWidget(tile, *divmod(len(entries), self.COLUMNS))
+            self.session_mode_changed.connect(self._update_locations)
+            self._update_locations()
         if not entries:
             empty = QLabel("暂无游戏模块。")
             empty.setObjectName("hint")
             grid.addWidget(empty, 0, 0)
         scroll.setWidget(host)
         outer.addWidget(scroll)
+
+    def _update_locations(self):
+        if self.location_summary is not None:
+            remote = sum(card.child_session_enabled() for card in self.cards.values())
+            self.location_summary.setText(f"主桌面 {len(self.cards) - remote} 款   ·   子会话 {remote} 款")
 
     def set_states(self, states: dict) -> None:
         """Apply today's harvest states keyed by daily task key."""
@@ -375,6 +396,7 @@ class GameLibraryPage(QWidget):
         card = self.cards.get(str(game_key))
         if card is not None:
             card.set_session_mode(str(mode), emit=emit)
+            self._update_locations()
 
     def session_mode(self, game_key: str) -> str:
         card = self.cards.get(str(game_key))
@@ -384,6 +406,7 @@ class GameLibraryPage(QWidget):
         card = self.cards.get(str(game_key))
         if card is not None:
             card.set_child_session(bool(enabled), emit=emit)
+            self._update_locations()
 
     def set_child_session_states(self, states: dict) -> None:
         """Sync the bottom-right run-location dropdowns without emitting changes."""
