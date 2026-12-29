@@ -304,13 +304,64 @@ def _bind_game_window(on_log: Callable[[str], None]) -> None:
         on_log(f"白银之城：绑定游戏窗口失败：{exc}")
 
 
-def _daily_outcome(result: dict) -> dict:
+_DAILY_ROW_PREFIX = "结果 · "
+# 单模块运行对应的引擎模块名（「历练」标题带后缀，按「历练 · …」前缀匹配）。
+_DAILY_TARGETS = {
+    "estate": "城市地产",
+    "mail": "邮件",
+    "roam": "城中漫游/足迹",
+    "detective": "侦探行令",
+    "reputation": "声望奖励",
+    "achievement": "成就奖励",
+    "gift": "每日送礼",
+    "training": "历练",
+    "weekly_review": "重案回顾（每周）",
+}
+_DAILY_ROW_DONE = ("已完成", "此前已完成", "已跳过", "未启用", "无可")
+
+
+def _daily_target(mode: str) -> str:
+    which = mode.split(":", 1)[-1] if mode.startswith("module:") else mode
+    if which == "daily":
+        which = "training"
+    return _DAILY_TARGETS.get(which, "")
+
+
+def _daily_rows(info: dict, target: str = "") -> list[tuple[str, str]]:
+    """本轮目标模块的逐项结果行 [(项名, 文本)]；不含「足迹补满」等附加信息行。"""
+    rows = []
+    for key, value in info.items():
+        label = str(key)
+        if not label.startswith(_DAILY_ROW_PREFIX):
+            continue
+        name = label[len(_DAILY_ROW_PREFIX):].strip()
+        if not name or (target and name != target and not name.startswith(target + " · ")):
+            continue
+        rows.append((name, str(value or "").strip()))
+    return rows
+
+
+def _daily_outcome(result: dict, target: str = "") -> dict:
     info = result.get("info") or {}
     summary = str(info.get("任务结果") or "")
     headline = str(info.get("结论") or "")
     pending = bool(info.get("上轮操作待核验"))
+    rows = _daily_rows(info, target)
+    locked = bool(rows) and all(text.startswith("已跳过：") for _, text in rows)
+    settled = bool(rows) and all(text.startswith(_DAILY_ROW_DONE) for _, text in rows)
     unverified = pending or any(hint in summary for hint in _DAILY_FAILURE_HINTS)
     completed = "· 完成 ·" in summary
+    # 只有别的项留有旧待核验记录时，引擎照常执行本项，整轮写「已锁定…，其他项目已继续执行」。
+    # 本项逐项结果已核验，按完成处理；那笔记录仍由对应项自己处理。
+    if (settled and not locked and not pending
+            and all(word in headline for word in ("已锁定", "其他项目已继续执行"))):
+        result["ok"] = True
+        result["error"] = ""
+        info["已安全返回"] = "返回主界面 是" in summary
+        info["待核验"] = False
+        info["另有待核验记录"] = True
+        info["任务结果"] = summary.replace("结果待核验", "完成", 1)
+        return result
     result["info"]["已安全返回"] = bool(completed and "返回主界面 是" in summary and not pending)
     result["info"]["待核验"] = bool(unverified)
     if completed and not unverified:
@@ -318,6 +369,13 @@ def _daily_outcome(result: dict) -> dict:
     if "无启用项目" in summary:
         result["ok"] = False
         result["error"] = "未启用任何每日任务模块"
+        return result
+    # 本项自己留有旧待核验记录：引擎没有发送任何输入，只锁定本项。本项保持待核验，
+    # 后续独立任务仍可继续；整轮被全局保护拦下时走上面的「上轮操作待核验」分支，不在此列。
+    if locked and not pending and "动作 0 / 已核验 0" in summary:
+        info["只锁定本项"] = True
+        result["ok"] = False
+        result["error"] = headline or summary or "引擎未核验本项任务"
         return result
     if unverified:
         details = []
@@ -338,10 +396,9 @@ def _daily_outcome(result: dict) -> dict:
         result["error"] = headline or summary or "一键日常未完成"
     return result
 
-
 def _weekly_review_outcome(result: dict) -> dict:
     """重案回顾（每周）：成功结束时用「重案回顾进度」作为步骤证据，并保留本周是否已完成。"""
-    result = _daily_outcome(result)
+    result = _daily_outcome(result, _DAILY_TARGETS["weekly_review"])
     info = result.get("info") or {}
     if not result.get("ok"):
         info["重案回顾本周完成"] = "否"
@@ -623,7 +680,7 @@ def run_sp_task(
         return result
     if mode == "weekly_review":
         return _weekly_review_outcome(result)
-    return _daily_outcome(result)
+    return _daily_outcome(result, _daily_target(mode))
 
 
 class SpLaunchWorker(QObject):

@@ -101,6 +101,114 @@ class TrainingPlanTests(unittest.TestCase):
         self.assertIn("等待超时", result["error"])
 
 
+class PendingRecordOutcomeTests(unittest.TestCase):
+    LOCKED_HEADLINE = ("一键日常 · 待核验｜提交结果不明：已锁定城市地产｜建议：先在游戏内核对，"
+                       "再到白银之城每日页的「待核验记录」处理这一笔，核对前不要重复领取")
+    CONTINUED_HEADLINE = ("一键日常 · 待核验｜提交结果不明：已锁定城市地产，其他项目已继续执行｜"
+                          "建议：先在游戏内核对，再到白银之城每日页的「待核验记录」处理这一笔，核对前不要重复领取")
+    ESTATE_LOCKED = {
+        "任务结果": "一键日常 · 结果待核验 · 动作 0 / 已核验 0 · 返回主界面 未确认",
+        "结论": LOCKED_HEADLINE,
+        "结果统计": "本轮项目 已完成 0 · 已跳过 1 · 未开始 0 · 待核验 0 · 未完成 0 · 分项待核记录 1 笔",
+        "结果 · 城市地产": "已跳过：城市地产记录待核验（daily-pending-estate.json）。只锁定城市地产。",
+    }
+
+    def test_locked_module_is_skipped_safely_and_kept_pending(self):
+        result = _daily_outcome(dict(ok=True, info=dict(self.ESTATE_LOCKED)), "城市地产")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["info"]["只锁定本项"])
+        self.assertTrue(result["info"]["待核验"])
+        self.assertFalse(result["info"]["已安全返回"])
+        self.assertIn("已锁定城市地产", result["error"])
+
+    def test_only_zero_action_lock_skip_may_continue(self):
+        moved = {**self.ESTATE_LOCKED, "任务结果": "一键日常 · 结果待核验 · 动作 4 / 已核验 0 · 返回主界面 否"}
+        result = _daily_outcome(dict(ok=True, info=moved), "城市地产")
+        self.assertFalse(result["ok"])
+        self.assertNotIn("只锁定本项", result["info"])
+
+    def test_target_row_ignores_info_rows_and_other_modules(self):
+        info = {
+            "任务结果": "一键日常 · 结果待核验 · 动作 0 / 已核验 0 · 返回主界面 未确认",
+            "结论": self.LOCKED_HEADLINE,
+            "结果 · 城中漫游/足迹": "已跳过：城中漫游/足迹记录待核验（daily-pending-roam.json）。只锁定城中漫游/足迹。",
+            "结果 · 希尔伯特旅馆": "失败：与本项无关的附加结果",
+            "结果 · 足迹补满": "210 → 310，已补满",
+        }
+        result = _daily_outcome(dict(ok=True, info=info), "城中漫游/足迹")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["info"]["只锁定本项"])
+
+    def test_other_pending_record_does_not_fail_verified_module(self):
+        info = {
+            "任务结果": "一键日常 · 结果待核验 · 动作 0 / 已核验 0 · 返回主界面 是",
+            "结论": self.CONTINUED_HEADLINE,
+            "结果统计": "本轮项目 已完成 0 · 已跳过 1 · 未开始 0 · 待核验 0 · 未完成 0 · 分项待核记录 1 笔",
+            "结果 · 城中漫游/足迹": "已跳过（无可领）：从历练切回城中漫游，初始 210，足迹 210，已达 100 档，"
+                                  "礼盒已领 5/5，已领完五档，已回到主菜单，继续下一项",
+            "结果 · 足迹补满": "210 → 310，已补满",
+        }
+        result = _daily_outcome(dict(ok=True, info=info), "城中漫游/足迹")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["error"], "")
+        self.assertFalse(result["info"]["待核验"])
+        self.assertTrue(result["info"]["已安全返回"])
+        self.assertTrue(result["info"]["另有待核验记录"])
+        self.assertEqual(result["info"]["任务结果"], "一键日常 · 完成 · 动作 0 / 已核验 0 · 返回主界面 是")
+
+    def test_other_pending_record_does_not_hide_real_failure(self):
+        info = {
+            "任务结果": "一键日常 · 结果待核验 · 动作 1 / 已核验 0 · 返回主界面 否",
+            "结论": self.CONTINUED_HEADLINE,
+            "结果 · 重案回顾（每周）": "失败：点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。",
+        }
+        result = _daily_outcome(dict(ok=True, info=info), "重案回顾（每周）")
+        self.assertFalse(result["ok"])
+        self.assertNotIn("只锁定本项", result["info"])
+        self.assertFalse(result["info"]["已安全返回"])
+        self.assertIn("未确认「搭档」编队页", result["error"])
+
+    def test_weekly_review_skips_low_energy_even_with_other_pending_record(self):
+        from garden_pilot.sp.runtime import _weekly_review_outcome
+        info = {
+            "任务结果": "一键日常 · 结果待核验 · 动作 0 / 已核验 0 · 返回主界面 是",
+            "结论": self.CONTINUED_HEADLINE,
+            "结果 · 重案回顾（每周）": "已跳过（无可领）：当前精力 45 不足单次消耗 60，停止重案回顾。",
+            "重案回顾本周完成": "否",
+            "重案回顾进度": "重案回顾（每周）· 告别与焚毁：本次未领取，本周尚未打完",
+        }
+        result = _weekly_review_outcome(dict(ok=True, info=info))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["info"]["重案回顾本周完成"], "否")
+        self.assertTrue(result["info"]["待核验"] is False)
+        self.assertTrue(result["info"]["任务结果"].startswith("重案回顾（每周）· 告别与焚毁"))
+
+    def test_global_block_still_stops_following_tasks(self):
+        info = {
+            "任务结果": "一键日常 · 结果待核验 · 动作 0 / 已核验 0 · 返回主界面 未确认",
+            "结论": "一键日常 · 开始前｜未提交：存在未核验的操作记录，请人工核对｜建议：先在游戏内核对",
+            "上轮操作待核验": "存在未核验的操作记录，请人工核对：记录文件 daily-pending.json",
+            "结果 · 城市地产": "未开始",
+        }
+        result = _daily_outcome(dict(ok=True, info=info), "城市地产")
+        self.assertFalse(result["ok"])
+        self.assertNotIn("只锁定本项", result["info"])
+        self.assertTrue(result["info"]["待核验"])
+
+    def test_locked_engine_task_reports_safe_to_continue(self):
+        from garden_pilot.sp import tasks as sp_tasks
+        from garden_pilot.sp.settings import SpSettings
+
+        result = _daily_outcome(dict(ok=True, info=dict(self.ESTATE_LOCKED)), "城市地产")
+        with patch.object(sp_tasks, "load_settings", return_value=SpSettings()), \
+                patch.object(sp_tasks, "run_sp_task", return_value=result):
+            runner = sp_tasks.SpEstateTask(None, None)
+            with self.assertRaisesRegex(RuntimeError, "城市地产未完成"):
+                runner.run()
+            self.assertEqual(runner.failure_state, "uncertain")
+            self.assertTrue(runner.safe_to_continue())
+
+
 class GoalTrainingTests(unittest.TestCase):
     def make(self, targets=("实战锻炼",)):
         config = _plan_config(targets, **{training_goal.GOAL: True, training_goal.ONLY: False})
@@ -286,6 +394,60 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(info[gw.DONE_KEY], "否")
         self.assertIn("本次未领取", info[gw.PROGRESS_KEY])
         self.assertIn("精力 45 不足单次消耗 60", result.note)
+
+    def test_weekly_prompt_requires_no_reward_warning_and_cancel_on_left(self):
+        from sp_engine.daily import Word
+        from sp_engine.daily_flow.modules import weekly_review_runner as runner
+
+        def state(message, left="取消", right="确认"):
+            words = [Word("提示", .50, .39), Word(message, .50, .49),
+                     Word(left, .41, .60), Word(right, .59, .60)]
+            with patch.object(runner, "_read", return_value=words):
+                return runner._entry_state(None, None)
+
+        warning = "当前精力不足，结束后无法获得奖励，是否开启历练"
+        self.assertEqual(state(warning), runner.LOW_ENERGY)
+        self.assertEqual(state(warning, "确认", "取消"), runner.UNKNOWN)
+        self.assertEqual(state(warning, ""), runner.UNKNOWN)
+        self.assertEqual(state("是否开启历练"), runner.UNKNOWN)
+        self.assertEqual(state("当前精力不足，是否补充精力"), runner.UNKNOWN)
+
+    def test_weekly_no_reward_prompt_never_starts_combat(self):
+        from sp_engine.daily_flow.modules import weekly_review_runner as runner
+
+        for final, returned, expected in (
+            (runner.LOW_ENERGY, True, ModuleStatus.SKIPPED_NO_WORK),
+            (runner.LOW_ENERGY, False, ModuleStatus.NOT_RETURNED),
+            (runner.UNKNOWN, False, ModuleStatus.FAILED),
+        ):
+            gw, module, task, lease, gateway, info = self.make()
+            module.ledger = Mock()
+            module.ledger.problem.return_value = None
+            module.ledger.exhausted.return_value = False
+            task._daily_simple_confirmed = True
+            native = Mock(size=(1920, 1080), target=1, hwnd_window=SimpleNamespace(hwnd=1, visible_monitors=[]))
+            task.executor.method = native
+            task.executor.check_enabled = Mock()
+            task.executor.interaction.foreground_input = lambda: native
+            view = runner.WeeklyView("永恒与瞬息", 3, 3)
+            states = [runner.WORLD] * 2 + [runner.CARDS] * 2 + [runner.DETAIL] * 2
+            states += [runner.WORLD if returned else runner.UNKNOWN] * 30
+            with patch.object(module, "_world_energy", return_value=None), \
+                    patch.object(runner, "read_frame", return_value=SimpleNamespace(shape=(1080, 1920))), \
+                    patch.object(runner, "_classify", side_effect=[(s, None) for s in states]), \
+                    patch.object(runner, "read_weekly_view", return_value=view), \
+                    patch.object(runner, "_joined", return_value="进入历练"), \
+                    patch.object(runner, "_entry_state", side_effect=[runner.LOW_ENERGY] * 2 + [final]), \
+                    patch.object(runner.combat, "run_combat") as combat:
+                result = module.run(task, lease, gateway)
+            self.assertEqual(result.status, expected, result.note)
+            self.assertEqual(result.returned_home, returned)
+            self.assertEqual(info[gw.DONE_KEY], "否")
+            self.assertEqual(result.actions, 0)
+            combat.assert_not_called()
+            clicks = [c.args[:2] for c in native.click_client.call_args_list]
+            self.assertEqual(clicks[3:], [("weekly_cancel_low_energy", (787, 645))]
+                             if final == runner.LOW_ENERGY else [])
 
     def test_partial_run_after_energy_drop_is_not_weekly_done(self):
         from sp_engine.daily_flow.modules import weekly_review_runner

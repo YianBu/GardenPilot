@@ -432,17 +432,15 @@ class BaseWWTask(BaseTask):
         return 0
 
     def in_realm(self):
-        return not bool(getattr(self, 'treat_as_not_in_realm', False)) and self.find_one('illusive_realm_exit',
-                                                                                         threshold=0.7,
-                                                                                         frame_processor=convert_bw) and self.in_team() and not self.find_one(
-            'world_earth_icon', threshold=0.55,
-            frame_processor=convert_bw)
+        return bool(not getattr(self, 'treat_as_not_in_realm', False)
+                    and self.find_one('illusive_realm_exit', threshold=0.7, frame_processor=convert_bw)
+                    and self.in_team()[0]
+                    and not self.find_one('world_earth_icon', threshold=0.55, frame_processor=convert_bw))
 
     def in_world(self):
-        return self.find_one('world_earth_icon', threshold=0.55,
-                             frame_processor=convert_bw) and self.in_team() and not self.find_one('illusive_realm_exit',
-                                                                                                  threshold=0.7,
-                                                                                                  frame_processor=convert_bw)
+        return bool(self.find_one('world_earth_icon', threshold=0.55, frame_processor=convert_bw)
+                    and self.in_team()[0]
+                    and not self.find_one('illusive_realm_exit', threshold=0.7, frame_processor=convert_bw))
 
     def in_illusive_realm(self):
         return self.find_one('new_realm_4') and self.in_realm() and self.find_one('illusive_realm_menu', threshold=0.6)
@@ -1587,13 +1585,11 @@ def calculate_angle_clockwise(box1, box2):
     return degree
 
 
-lower_white = np.array([244, 244, 244], dtype=np.uint8)
 lower_white_none_inclusive = np.array([240, 240, 240], dtype=np.uint8)
 # 技能图标冷却时整体压暗, CD 数字从纯白降到约 137 灰度(半透明白)。
 # 近白阈值(240)会把它们和背景一起抹掉, 于是 CD 读成 0、技能被误判为可用而空按。
 # 120 既能取到这种灰白数字, 实测又不会把普通暗背景误判成文字。
 lower_dim_text = np.array([120, 120, 120], dtype=np.uint8)
-upper_white = np.array([255, 255, 255], dtype=np.uint8)
 black = np.array([0, 0, 0], dtype=np.uint8)
 
 
@@ -1626,7 +1622,11 @@ def isolate_dim_text_to_black(cv_image):
 
 
 def convert_bw(cv_image):
-    match_mask = cv2.inRange(cv_image, lower_white, upper_white)
+    # 子会话中世界/副本图标的白色有时只有 137。按图标区域的近白峰值
+    # 缩放原阈值，保留暗场下限，避免把加载画面的噪点当成笔画。
+    white = cv_image.min(axis=2)
+    threshold = max(120, round(244 * int(white.max()) / 255))
+    match_mask = cv2.inRange(white, threshold, 255)
     output_image = cv2.cvtColor(match_mask, cv2.COLOR_GRAY2BGR)
     return output_image
 

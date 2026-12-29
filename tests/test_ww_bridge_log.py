@@ -28,6 +28,7 @@ class StartupProbeNoiseTests(unittest.TestCase):
 
     def test_real_errors_and_warnings_still_surface(self):
         lines = (
+            "2026-12-28 07:54:00,000 INFO TaskExecutor CultivationTask:阵亡后地图已打开，查找附近信标",
             "2026-12-28 07:58:37,339 ERROR TaskExecutor DailyTask:run_task_by_class "
             "<class 'src.task.GardenTask.GardenTask'> Traceback",
             "2026-12-28 07:54:28,737 WARNING TaskExecutor Suisui:Suisui concerto fill timed out",

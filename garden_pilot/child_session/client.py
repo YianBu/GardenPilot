@@ -18,6 +18,8 @@ from .protocol import AgentError
 CONNECT_TIMEOUT = 3.0
 CALL_TIMEOUT = 15.0
 COMMAND_TIMEOUTS = {"launch": 600.0, "close_session": 30.0}
+# 启动器确认更新后才允许等待 30 分钟，额外留出收尾和回传时间。
+LAUNCH_UPDATE_TIMEOUT = 1800.0 + 30.0
 
 
 def command_failure(error="", *, stopped=False):
@@ -394,6 +396,8 @@ class RunnerClient:
                     frame = cv2.imdecode(np.frombuffer(_payload, np.uint8), cv2.IMREAD_COLOR)
                     if frame is not None:
                         on_frame(frame)
+                elif event == "launch_update" and cmd == "launch" and execution_timeout is None:
+                    state.setdefault("update_deadline", time.monotonic() + LAUNCH_UPDATE_TIMEOUT)
                 elif event == "task" and on_task is not None:
                     key = str(message.get("key") or "")
                     if key in (params or {}).get("keys", ()):
@@ -438,6 +442,8 @@ class RunnerClient:
                 deadline = time.monotonic() + limit
                 stopped = timed_out = False
                 while not done.wait(0.1):
+                    if not stopped and not timed_out and "update_deadline" in state:
+                        deadline = max(deadline, state["update_deadline"])
                     expired = time.monotonic() >= deadline
                     if stopped or timed_out:
                         if expired:

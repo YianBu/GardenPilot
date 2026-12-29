@@ -310,9 +310,9 @@ class AutoRewardTests(unittest.TestCase):
 
 class HotelProgressAndFreeTests(unittest.TestCase):
     def test_points_level_requires_a_whole_label(self):
-        for text in ("Lv.1", "lv 2", "LV. 18", "L v . 19"):
+        for text in ("Lv.1", "lv 2", "LV. 18", "L v . 19", "●Lv.9"):
             self.assertTrue(hotel_free._points_level(text))
-        for text in ("", "Lv.", "12", "Lv.2/3", "购买Lv.1"):
+        for text in ("", "Lv.", "12", "Lv.2/3", "购买Lv.1", "●9", "●Lv.9/10", "●●Lv.9"):
             self.assertFalse(hotel_free._points_level(text))
 
     def test_unreadable_points_level_saves_evidence_without_clicking(self):
@@ -411,6 +411,29 @@ class StateAndConfigTests(unittest.TestCase):
         hotel_state.LOG_DIR = self._old_dir
         weekly.weekly_done = self._old_done
         self._tmp.cleanup()
+
+    def test_weekly_reward_keeps_today_flow_until_reset(self):
+        from garden_pilot.sp.ui.daily import SpDailyRunPage
+        from garden_pilot.modules.sp import SpModule
+        settings = SpSettings(hotel_mode="weekly", extra_tasks=["sp_mail"],
+                              claim_reputation=False, claim_achievement=False,
+                              training_target="日常筹备", training_dungeons={"日常筹备": "实战锻炼"})
+        morning = datetime(2026, 12, 29, 8)
+        with patch.object(weekly, "weekly_due", return_value=False), \
+                patch.object(weekly, "weekly_done", return_value=False):
+            before = daily_actions(settings, morning)
+            self.assertEqual(before, ["sp_hotel", "sp_mail"])
+            hotel_state.record_result(progress=3000, weekly_status="已领取", settings=settings, moment=morning)
+            for now in (morning, datetime(2026, 12, 30, 4, 59)):
+                self.assertEqual(daily_actions(settings, now), before)
+            page = SimpleNamespace(_daily_done=lambda: {"sp_hotel": "08:00"}, result_keys=SpDailyRunPage.result_keys)
+            self.assertEqual(SpDailyRunPage.remaining_daily_keys(page, before), ["sp_mail"])
+            with patch("garden_pilot.sp.settings.load_settings", return_value=settings), \
+                    patch.object(weekly, "logical_date", return_value=morning.date()), \
+                    patch("garden_pilot.daily_progress.done_steps", return_value=page._daily_done()):
+                self.assertEqual(SpModule().daily_actions(), ["sp_mail"])
+            self.assertEqual(daily_actions(settings, datetime(2026, 12, 30, 5)),
+                             ["sp_weekly_review", "sp_daily", "sp_mail"])
 
     def test_daily_actions_uses_real_state(self):
         weekly.weekly_done = lambda key, moment=None: False

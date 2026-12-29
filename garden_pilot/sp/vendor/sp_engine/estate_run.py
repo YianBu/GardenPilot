@@ -196,6 +196,9 @@ class EstateRun:
             self.stage_start = now
             self.rounds = 0
         elif action == INCOME and self.pending == INCOME and self.pending_since is None:
+            # 点击前复读有自己的时限，不能挤占点击后连续两帧的核验时间。
+            self.stage_start = now
+            self.deadline = now + 10
             self.pending_since = now if real_now is None else real_now
             self.settled_at = None
             self.col_cleared_at = [None, None]

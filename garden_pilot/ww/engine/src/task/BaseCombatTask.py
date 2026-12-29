@@ -5,7 +5,7 @@ import unicodedata
 import cv2
 import numpy as np
 
-from gpcore import Logger
+from gpcore import Logger, TaskDisabledException
 from gpcore import safe_get
 from src import text_white_color
 from src.char import BaseChar
@@ -18,6 +18,8 @@ logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
 # 4.0 HUD 读不到当前登场角色编号时，按下切人键后等待多久再按跟踪索引认定已切换。
 UNKNOWN_ACTIVE_SWITCH_SETTLE = 0.5
+HEAL_WAYPOINTS = ('map_way_point', 'map_way_point_big')
+HEAL_WAYPOINT_THRESHOLD = 0.72
 
 
 class NotInCombatException(Exception):
@@ -299,13 +301,14 @@ class BaseCombatTask(CombatCheck):
         """角色死亡恢复：关闭弹窗 → 传最近传送点回血。"""
         try:
             self.close_revive_popup()  # ① 关闭复活弹窗 (点按钮优先, esc 兜底)
-            if self.realm_entry_at_heal_point and self.in_realm():
-                self.ensure_main(time_out=120)  # 退本回到信标, 游戏自动回血
-                logger.info('revive_action: left realm at heal point, skip teleport')
-                return True
-            self.revive_at_tower_and_heal()
+            at_beacon = self.realm_entry_at_heal_point and self.in_realm()
+            if not self._heal_screen():
+                self.ensure_main(time_out=120)
+            self.revive_at_tower_and_heal(at_beacon=at_beacon)
             logger.info(f'revive_action success')
             return True
+        except TaskDisabledException:
+            raise
         except Exception as e:
             logger.error(f'revive_action failed', e)
             return False
@@ -318,20 +321,42 @@ class BaseCombatTask(CombatCheck):
         }
         return revive_search_names.get(self.game_lang, '无冠者')
 
-    def revive_at_tower_and_heal(self):
-        """搜索对应语言的无冠者/Crownless→探测打开地图→找最近传送点回血。
+    def _heal_world_ready(self):
+        return self.in_world() and not self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8)
 
-        不再依赖已被移除的 go_to_tower。改用 F2 图鉴搜索对应语言的目标名称后点"探测"，
-        游戏会把地图定位到固定位置，从该位置寻找传送点回血，结果稳定可复现。
-        每次打开图鉴只点一次"探测"，未确认地图打开时，从大世界重新打开图鉴再试一次。
-        """
+    def _heal_screen(self):
+        """副本也有队伍栏，只有世界图标或地图上的信标能作为恢复依据。"""
+        if self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
+            return None
+        if self.in_world():
+            return 'world'
+        if not self.in_team_and_world() and self.find_first_match_in_box(
+                self.box_of_screen(0.1, 0.1, 0.9, 0.9), HEAL_WAYPOINTS, HEAL_WAYPOINT_THRESHOLD):
+            return 'map'
+        return None
+
+    def revive_at_tower_and_heal(self, *, at_beacon=False):
+        """优先用已打开的地图或 M 就近传送，找不到可用信标再用图鉴定位。"""
+        screen = self.wait_until(self._heal_screen, time_out=120, settle_time=0.5, raise_if_not_found=False)
+        if not screen:
+            raise RuntimeError('阵亡后未确认返回大世界或打开信标地图，已停止回血')
+        if screen == 'world' and at_beacon:
+            self.log_info('已退回入场信标，等待自动回血')
+            self.sleep(2)
+            return
+        if screen == 'world':
+            self.log_info('阵亡后已返回大世界，按 M 查找附近信标')
+            self.send_key('m', after_sleep=1)
+        else:
+            self.log_info('阵亡后地图已打开，查找附近信标')
+        if self._travel_to_nearest_waypoint():
+            return
+
+        self.log_warning('当前地图未找到可传送的信标，改用图鉴定位')
         for _ in range(2):
-            # The party HUD can remain visible inside a timed instance during revival.
             self.ensure_main(time_out=120)
-            if not self.wait_until(lambda: self.in_world() and not self.find_one(
-                    'revive_confirm_hcenter_vcenter', threshold=0.8), time_out=20, raise_if_not_found=False):
-                logger.warning('Open world not detected after revival')
-                continue
+            if not self.wait_until(self._heal_world_ready, time_out=10, raise_if_not_found=False):
+                raise RuntimeError('回血前未确认返回大世界，未打开图鉴')
             gray_book = self.openF2Book("gray_book_all_monsters", select_tab=False)
             # Both the HUD and the revive item dialog can match the guide tab (#1900).
             if self.in_team_and_world() or self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
@@ -345,11 +370,7 @@ class BaseCombatTask(CombatCheck):
             self.send_key('enter', after_sleep=0.5)
             self.click(0.13, 0.24, after_sleep=0.5)  # 选中第一条结果
             self.click(0.89, 0.92, after_sleep=1)
-            if self.wait_until(lambda: self.find_best_match_in_box(
-                    self.box_of_screen(0.1, 0.1, 0.9, 0.9),
-                    ['map_way_point', 'map_way_point_big'], 0.6) is not None,
-                    time_out=4, raise_if_not_found=False):
-                self._travel_to_nearest_waypoint()
+            if self._travel_to_nearest_waypoint():
                 return
             logger.warning('No waypoint detected after opening the map from the guide')
         raise RuntimeError(self.tr('Can not find a teleport to heal'))
@@ -361,30 +382,25 @@ class BaseCombatTask(CombatCheck):
         start = time.time()
         while self.in_team_and_world() and time.time() - start < 20:
             self.send_key('m', after_sleep=2)
-        self._travel_to_nearest_waypoint()
+        if not self._travel_to_nearest_waypoint():
+            raise RuntimeError(self.tr('Can not find a teleport to heal'))
 
     def _travel_to_nearest_waypoint(self):
-        """在已打开的地图界面上, 按距离从近到远尝试传送点, 等回到大世界。"""
-        self.sleep(2)
+        """仅传送前找不到可用信标时返回 False。已点击传送后只等落地，不再重发。"""
+        if not self.wait_until(lambda: self._heal_screen() == 'map', time_out=5, settle_time=0.4,
+                               raise_if_not_found=False):
+            return False
         area = self.box_of_screen(0.1, 0.1, 0.9, 0.9)
         teleports = []
-        for scan in range(3):
-            if scan:
-                self.sleep(1)
-            for name in ('map_way_point', 'map_way_point_big'):
-                for box in self.find_feature(name, box=area, threshold=0.6):
-                    if all(abs(box.x - other.x) > 30 or abs(box.y - other.y) > 30
-                           for other in teleports):
-                        teleports.append(box)
-            if teleports:
-                break
-        if not teleports:
-            raise RuntimeError(self.tr('Can not find a teleport to heal'))
+        for name in HEAL_WAYPOINTS:
+            for box in self.find_feature(name, box=area, threshold=HEAL_WAYPOINT_THRESHOLD):
+                if all(abs(box.x - other.x) > 30 or abs(box.y - other.y) > 30 for other in teleports):
+                    teleports.append(box)
         center_x, center_y = self.width / 2, self.height / 2
         teleports.sort(key=lambda box: (box.x + box.width / 2 - center_x) ** 2
                        + (box.y + box.height / 2 - center_y) ** 2)
         travel = None
-        for teleport in teleports:
+        for teleport in teleports[:3]:
             self.click(teleport, after_sleep=1)
             travel = self.wait_feature('gray_teleport', raise_if_not_found=False, time_out=3)
             if travel:
@@ -392,10 +408,14 @@ class BaseCombatTask(CombatCheck):
             # 传送点与其它图标重叠时, 游戏会先弹出图标选择列表, 点地图空白关闭后换下一个传送点
             self.click(0.06, 0.5, after_sleep=1)
         if not travel:
-            raise RuntimeError(self.tr('Can not find the travel button'))
+            return False
         self.click_box(travel, relative_x=1.5)
-        self.wait_in_team_and_world(time_out=120)
+        if not self.wait_until(self._heal_world_ready, time_out=120, settle_time=0.5,
+                               raise_if_not_found=False):
+            raise RuntimeError('已点击信标传送，未确认返回大世界，停止重试')
         self.sleep(2)
+        self.log_info('已确认信标传送后返回大世界')
+        return True
 
     def raise_not_in_combat(self, message):
         """抛出未在战斗状态的异常。

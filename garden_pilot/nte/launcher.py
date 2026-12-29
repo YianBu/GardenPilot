@@ -38,6 +38,7 @@ POPUP_CONFIRM_BOX = (0.25, 0.05, 0.95, 0.72)
 # 不点 X（多半是取消更新），转而找确认按钮或等待完成。
 UPDATE_WINDOW_GRACE = 180.0
 UPDATE_CLICK_COOLDOWN = 15.0
+RESUME_LABELS = ("继续下载", "繼續下載")
 COMBAT_TEMPLATES = Path(__file__).resolve().parent / "combat_assets" / "templates"
 LAUNCHER_START = "launcher_start"
 LAUNCHER_UPDATE = "launcher_update"
@@ -212,6 +213,15 @@ def _button_ready_ratio(frame) -> float:
     return float((mask > 0).mean())
 
 
+def _stable_resume(previous, current) -> bool:
+    """暂停后按钮会换色，只接受同窗、同尺寸、位置稳定的两次完整按钮文字。"""
+    hwnd, width, height, text, x, y = current
+    x1, y1, x2, y2 = BUTTON_TEMPLATE_BOX
+    return bool(previous and text in RESUME_LABELS and previous[:4] == current[:4]
+                and x1*width <= x <= x2*width and y1*height <= y <= y2*height
+                and abs(previous[4] - x) <= 6 and abs(previous[5] - y) <= 6)
+
+
 def _click_point(
     window: GameWindow,
     frame,
@@ -267,6 +277,7 @@ def launch_nte(
     on_log: Callable[[str], None],
     stop_event: threading.Event,
     timeout: float = 300,
+    *, on_update: Callable[[], None] | None = None,
 ) -> bool:
     """Launch NTE, click the launcher button when needed, and wait for HTGame."""
     if find_game_window("nte") is not None:
@@ -309,6 +320,8 @@ def launch_nte(
     update_clicked_at = 0.0
     update_popup_logged_at = 0.0
     last_confirm_click = 0.0
+    resume_candidate = None
+    resume_sent = False
     while time.monotonic() < deadline:
         if stop_event.is_set():
             on_log("已停止启动异环")
@@ -342,6 +355,7 @@ def launch_nte(
             and time.monotonic() < launcher_deadline
             and time.monotonic() - last_click >= 4
         ):
+            previous_resume, resume_candidate = resume_candidate, None
             _restore(launcher)
             frame = _frame(launcher)
             if frame is not None:
@@ -412,6 +426,8 @@ def launch_nte(
                     if kind == "update":
                         if update_deadline is None:
                             update_deadline = now + 1800
+                            if on_update is not None:
+                                on_update()
                         deadline = max(deadline, update_deadline)
                         launcher_deadline = deadline
                         if last_state != "update" or now - last_state_log >= 15:
@@ -420,9 +436,18 @@ def launch_nte(
                             )
                             last_state = "update"
                             last_state_log = now
+                        text = "".join(label.split())
+                        resume = text in RESUME_LABELS
+                        if resume:
+                            h, w = frame.shape[:2]
+                            resume_candidate = (launcher.hwnd, w, h, text, *point)
+                            ready = not resume_sent and _stable_resume(previous_resume, resume_candidate)
+                        elif any(word in text for word in ("暂停", "暫停", "取消", "下载中", "下載中", "校验中", "校驗中")):
+                            ready = False
                         if ready and now - update_clicked_at >= UPDATE_CLICK_COOLDOWN:
-                            on_log("更新按钮已就绪，开始更新异环")
-                            _click_point(launcher, frame, point, on_log, "更新按钮")
+                            on_log("已复核继续下载按钮，恢复异环更新" if resume else "更新按钮已就绪，开始更新异环")
+                            _click_point(launcher, frame, point, on_log, "继续下载" if resume else "更新按钮")
+                            resume_sent |= resume
                             update_clicked_at = time.monotonic()
                             last_confirm_click = 0.0
                         last_click = now

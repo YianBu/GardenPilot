@@ -147,12 +147,12 @@ _STARTUP_PROBE_NOISE = (
 
 
 def _wants_raw_log_line(text: str) -> bool:
-    """Keep the flow log readable: only surface problems and launch details."""
+    """保留异常、启动和嵌套任务的阵亡恢复进度。"""
     if any(marker in text for marker in _STARTUP_PROBE_NOISE):
         return False
     if " ERROR " in text or " WARNING " in text:
         return True
-    return "process:try execute" in text
+    return "process:try execute" in text or (" INFO TaskExecutor " in text and "信标" in text)
 
 
 _STAGE_LABELS = {

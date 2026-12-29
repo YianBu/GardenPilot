@@ -31,6 +31,32 @@ class EstateGrowthTests(unittest.TestCase):
         self.assertEqual(flow.tick(replace(paid, cooldown=599), 18), ESC)
         self.assertIsNone(flow.pending)
 
+    def test_income_verification_starts_after_slow_preclick_read(self):
+        flow = EstateRun(0, stop_uncertain=True, income_status_only=True)
+        flow._send('地产', ESTATE, 0)
+        self.assertIsNone(flow.tick(self.base, 1))
+        self.assertEqual(flow.tick(replace(self.base, amount=(3851, 204)), 4.82), INCOME)
+        # 发送前复读耗时 2.73 秒，第二帧冷却距点击仅 7.52 秒。
+        flow.dispatched(INCOME, 7.55)
+        self.assertIsNone(flow.tick(flow.observe(View(), ['未确认 · 暗场或收益动画']), 8.65))
+        paid = replace(self.base, amount=(0, 0), balance=(399174, 394696), available=False, cooldown=299)
+        self.assertIsNone(flow.tick(paid, 12.46))
+        self.assertEqual(flow.tick(replace(paid, amount=(3, 0), cooldown=295), 15.07), ESC)
+        self.assertIsNone(flow.pending)
+        self.assertTrue(flow.returning)
+
+    def test_income_verification_still_expires_without_confirmation(self):
+        flow = EstateRun(0, stop_uncertain=True, income_status_only=True)
+        flow._send('地产', ESTATE, 0)
+        flow.tick(self.base, 1)
+        self.assertEqual(flow.tick(self.base, 2), INCOME)
+        flow.dispatched(INCOME, 5, real_now=105)
+        self.assertIsNone(flow.tick(View(), 14, real_now=114))
+        self.assertFalse(flow.finished)
+        self.assertIsNone(flow.tick(View(), 15, real_now=115))
+        self.assertTrue(flow.finished)
+        self.assertEqual(flow.pending, INCOME)
+
     def test_unsafe_changes_do_not_enable_action(self):
         for change in [dict(amount=(3837, 204)), dict(amount=(4000, 204)), dict(amount=(3839, 205)),
                        dict(stage=3), dict(rate=(221, 0)), dict(balance=(1, 2)), dict(milestone_ready=True),

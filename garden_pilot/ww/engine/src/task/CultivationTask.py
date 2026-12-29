@@ -466,9 +466,16 @@ class CultivationTask(DomainTask):
             if self.has_claim_stamina():
                 break
             try:
-                self.walk_to_treasure()
+                # 采完声骸可能已在箱旁。已有领取提示时不要再往前走。
+                if not self.find_f_with_claim_text():
+                    self.walk_to_treasure()
             except (WaitFailedException, CannotFindException) as error:
-                raise ChallengeInterrupted('尚未找到奖励箱，重新核对战斗状态') from error
+                # 寻路超时时刷新一次，避免漏掉刚出现的提示或已打开的弹窗。
+                self.next_frame()
+                if self.has_claim_stamina():
+                    break
+                if not self.find_f_with_claim_text():
+                    raise ChallengeInterrupted('尚未找到奖励箱，重新核对战斗状态') from error
             self.pick_f(handle_claim=False)
             if self.wait_until(self.has_claim_stamina, time_out=3):
                 break
@@ -629,6 +636,10 @@ class CultivationTask(DomainTask):
             if phase == 'reward':
                 # 已经打完时不退出重开，只重找一次宝箱。
                 self.reset_combat_state('cultivation reward visible')
+                # 第二次找箱前复位拾取声骸时偏转的视角，不在原朝向重复等待。
+                if not self.find_f_with_claim_text() and not self.find_treasure_icon():
+                    self.center_camera()
+                    self.next_frame()
                 return self.claim_reward()
             if phase == 'combat' and resumes < self.MAX_RESUMES:
                 resumes += 1

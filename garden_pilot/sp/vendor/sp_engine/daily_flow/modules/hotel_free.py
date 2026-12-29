@@ -28,8 +28,8 @@ WEEKLY_DONE_STATES = ('已领取', '已核验领完', '无红点')
 
 
 def _points_level(text):
-    # 区域 OCR 已做全半角归一化。仍要求完整等级标记，不能只凭红点或数字点击。
-    return re.fullmatch(r'lv\.?[0-9]+', ''.join(text.split()), re.IGNORECASE) is not None
+    # 大厅红点已单独核对，区域 OCR 可能把它读在完整等级标记前。
+    return re.fullmatch(r'●?lv\.?[0-9]+', ''.join(text.split()), re.IGNORECASE) is not None
 
 
 def parse_weekly_progress(text):

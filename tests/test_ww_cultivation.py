@@ -182,6 +182,39 @@ class CultivationTests(unittest.TestCase):
         self.assertEqual(task.claim_reward.call_count, 3)
         self.assertEqual(task._material_claims, 3)
 
+    def test_missing_chest_rechecks_prompt_and_never_submits_twice(self):
+        for prompt in ([True], [False, True]):
+            task = Mock(COST=60)
+            task.has_claim_stamina.side_effect = [False, False, True] if len(prompt) == 2 else [False, True]
+            task.find_f_with_claim_text.side_effect = prompt
+            task.walk_to_treasure.side_effect = WaitFailedException()
+            task.read_current_stamina.return_value = 124
+            self.assertEqual(CultivationTask.claim_reward(task), 124)
+            self.assertEqual(task.walk_to_treasure.call_count, len(prompt)-1)
+            task.pick_f.assert_called_once_with(handle_claim=False)
+            task.confirm_single_claim.assert_called_once()
+
+    def test_reward_retry_recenters_only_when_no_target_visible(self):
+        for visible in (False, True):
+            task = Replay()
+            task.claim_reward.side_effect = [ChallengeInterrupted("未找到奖励箱"), 124]
+            task.find_f_with_claim_text = Mock(return_value=False)
+            task.find_treasure_icon = Mock(return_value=visible)
+            task.center_camera = Mock()
+            self.assertEqual(task.fight_and_claim(task.MATERIALS[0], 124), 124)
+            self.assertEqual(task.center_camera.call_count, int(not visible))
+            task.enter_challenge.assert_not_called()
+
+    def test_failed_farm_requires_world_before_daily_book(self):
+        from src.task.DailyTask import DailyTask
+
+        task = Mock(step_results=[], _skip_steps=())
+        task.leave_realm_after_login.return_value = False
+        task.in_team_and_world.return_value = True
+        with self.assertRaisesRegex(RuntimeError, "未确认返回大世界"):
+            DailyTask._run_step(task, "farm", "体力副本", Mock(side_effect=RuntimeError("没有奖励箱")))
+        self.assertFalse(task.step_results[0]["safe"])
+
     def test_reengagement_and_missing_chest_before_claim(self):
         task = Replay()
         task.challenge_phase.side_effect = [None, "combat", "combat", None, None, "combat", "reward", "reward"]

@@ -38,17 +38,20 @@ class PauseWait:
         self.button = button
         self.last_action = self.close_after = now
         self.menu = False
+        self.engaged = False  # 已按过 Esc 或见过菜单后，不能把背景 HUD 当作正在战斗
         self.menu_at = self.sent_at = float('-inf')
         self.blank = None
 
     def pressed(self, now):
         """Esc 已经发完。从这一刻算隔了多久，不把认画面和发键的时间算进去。"""
+        self.engaged = True
         self.last_action = self.sent_at = now
 
     def read(self, frame, task, room):
         target = self.button(frame, task)
         menu = target or any(hotel_special.pause_texts(frame, task))
         if menu:
+            self.engaged = True
             self.menu = True  # 接着漏读、透出房号时也不能马上再按 Esc
         cover = hotel_special.pause_cover(frame, task)
         if hotel_special.stop_reason(frame, task):
@@ -99,8 +102,10 @@ class DoorWait:
         self.pressed = 0.
         self.outside = 0
         self.reenter_room = self.phase = None
+        self.battle_seen = False
 
     def walked(self, action):
+        self.battle_seen = False
         # 只读不到房号还不算换房。再见原房号就接着走，读到下一间或开打才算。
         self.run.passed = action in (PASSED, GONE)
         self.run.next_seen = action == PASSED
@@ -113,7 +118,10 @@ class DoorWait:
     def observe(self, raw, battle):
         """沿用房号的两帧核对。走门时见过下一间算一帧，进门就开打时先按下一间记。"""
         run = self.run
-        if not (run.observe(raw) or battle == 'on' and raw is None and run.enter_next()):
+        fighting = battle == 'on' and raw is None
+        confirmed = self.battle_seen and fighting
+        self.battle_seen = fighting
+        if not (run.observe(raw) or confirmed and run.enter_next()):
             return False
         self.passes = self.reenters = 0
         self.halted = None
@@ -147,20 +155,28 @@ class DoorWait:
         return self.by_hand and (not self.hands_off or not action or action == NEXT_DOOR)
 
     def timeout_reason(self, raw):
+        # 只在重新看清原房间时保留进度，加载、黑帧和未知页面不尝试重进。
+        if not raw or raw != self.run.room:
+            return None
         if self.passes:
             return '走门后没有进入下一间'
-        if raw is not None:
-            return '在这间房里等不到下一步'
+        return '在这间房里等不到下一步'
 
     def begin_reentry(self, authorized, reason):
         room = self.run.room
-        if (self.phase or not room or not authorized or room[0] >= room[1]
+        if (self.phase or not room or not authorized or self.run.passed or room[0] >= room[1]
                 or self.reenters >= MAX_ROOM_REENTERS):
             return ''
         self.reenters += 1
         self.reenter_room = room
         self.phase = 'pause'
         return f'{reason}，准备保留进度并续订重进（第 {self.reenters}/{MAX_ROOM_REENTERS} 次）'
+
+    def cancel_unstarted_reentry(self):
+        """过门回执晚到，未发送暂停操作，本房的恢复机会仍然可用。"""
+        if self.phase == 'pause':
+            self.phase = self.reenter_room = None
+            self.reenters = max(0, self.reenters - 1)
 
     def click(self, now, button, phase):
         self.phase = phase

@@ -67,17 +67,32 @@ def _template(path: Path) -> np.ndarray | None:
     return _TEMPLATE_CACHE[path]
 
 
-def _template_score(frame: np.ndarray, path: Path) -> float:
+def _template_score(frame: np.ndarray, path: Path, *, gray: bool = False) -> float:
     template = _template(path)
     if frame is None or template is None or template.size == 0:
         return 0.0
     if template.shape[0] > frame.shape[0] or template.shape[1] > frame.shape[1]:
         return 0.0
     try:
+        if gray:
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
         result = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
     except cv2.error:
         return 0.0
     return float(result.max())
+
+
+def _main_score(frame: np.ndarray | None) -> float:
+    """家园光照会改变角色按钮的底色。与引擎 page_main 一致，按灰度复核右上角。"""
+    if frame is None:
+        return 0.0
+    # 截图已归一到 1920×1080，给按钮 (1842, 32) 留出 HUD 偏移余量。
+    region = frame[10:88, 1810:1900]
+    score = _template_score(region, MAIN_TEMPLATE)
+    if score >= MAIN_THRESHOLD:
+        return score
+    return max(score, _template_score(region, MAIN_TEMPLATE, gray=True))
 
 
 def _template_center(
@@ -269,6 +284,7 @@ def launch_ap(
     on_log: Callable[[str], None],
     stop_event: threading.Event,
     timeout: float = 240.0,
+    *, on_update: Callable[[], None] | None = None,
 ) -> bool:
     """把蓝色星原带到主界面：启动游戏、确认资源更新、点击「开始旅程」。"""
     window = find_game_window("ap")
@@ -332,7 +348,7 @@ def launch_ap(
         if frame is None:
             frame = _grab_frame(window, prefer_wgc=False)
         now = time.monotonic()
-        main_score = _template_score(frame, MAIN_TEMPLATE) if frame is not None else 0.0
+        main_score = _main_score(frame)
         if frame is not None and main_score >= MAIN_THRESHOLD:
             on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
             return True
@@ -344,7 +360,7 @@ def launch_ap(
             and (frame is None or main_score < MAIN_THRESHOLD)
         ):
             fb_frame = _grab_frame(window, prefer_wgc=False)
-            if fb_frame is not None and _template_score(fb_frame, MAIN_TEMPLATE) >= MAIN_THRESHOLD:
+            if _main_score(fb_frame) >= MAIN_THRESHOLD:
                 on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
                 return True
         if frame is None:
@@ -372,10 +388,13 @@ def launch_ap(
             if prompt is not None:
                 center_x, center_y, body_text = prompt
                 existing_unknown_since = None
+                if not update_started:
+                    deadline = max(deadline, time.monotonic() + UPDATE_WAIT_SECONDS)
+                    if on_update is not None:
+                        on_update()
                 if not update_started or body_text != last_update_text:
                     update_started = True
                     last_update_text = body_text
-                    deadline = max(deadline, time.monotonic() + UPDATE_WAIT_SECONDS)
                     on_log(f"检测到蓝色星原游戏更新提示：{body_text}")
                 if (
                     last_update_click <= 0.0

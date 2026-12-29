@@ -774,7 +774,11 @@ class RunnerServer:
             last_notice = str(message)
             on_log(message)
 
-        ok = bool(launcher_fn(launch_log, stop_event))
+        def launch_update():
+            self._send_to(conn, {"event": "launch_update", "job_id": req["job_id"]})
+
+        options = {"on_update": launch_update} if game_key in ("nte", "ap") else {}
+        ok = bool(launcher_fn(launch_log, stop_event, **options))
         return {
             "ok": ok,
             "stopped": bool(stop_event.is_set()),

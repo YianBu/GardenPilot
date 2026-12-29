@@ -307,10 +307,11 @@ def check_sp_settings() -> None:
             state = hotel_state.load_hotel_week_state(tuesday)
             assert state["reached_on"] == "2026-12-29" and state["review_day"] == "2026-12-30"
             assert state["progress"] == 3000 and state["updated_at"]
-            # 周常：达标后不再接管。日常：达标当天仍接管，次日（重案回顾未完成）不接管，完成后恢复接管。
-            assert hotel_state.hotel_takes_over(weekly_settings, tuesday) is False
+            # 达标当天保留旅馆步骤，次日才切换到重案回顾。
+            assert hotel_state.hotel_takes_over(weekly_settings, tuesday) is True
             assert hotel_state.hotel_takes_over(daily_settings, tuesday) is True
             wednesday = _datetime(2026, 12, 30, 9, 0)
+            assert hotel_state.hotel_takes_over(weekly_settings, wednesday) is False
             assert hotel_state.hotel_takes_over(daily_settings, wednesday) is False
             assert hotel_state.hotel_review_day(daily_settings, wednesday) == "2026-12-30"
             weekly_module.weekly_done = lambda key, moment=None: key == "sp_weekly_review"

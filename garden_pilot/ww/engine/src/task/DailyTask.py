@@ -158,6 +158,9 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             self.step_results.append(row)
             self.log_warning(f"{name}未完成：{exc}")
             self.ensure_main(time_out=30)
+            # 副本内也有队伍 HUD。确认世界图标后才允许后续任务打开 F2。
+            if key == "farm" and not self.leave_realm_after_login():
+                raise RuntimeError("体力副本异常后未确认返回大世界，已停止后续任务") from exc
             if not self.in_team_and_world():
                 raise RuntimeError("未确认返回大世界") from exc
             row.update(safe=True, action="继续独立任务")
@@ -249,8 +252,7 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
                 self.back(after_sleep=2)
             return False
 
-        if not self.wait_until(in_open_world, time_out=time_out, raise_if_not_found=False) and not self.in_world():
-            self.log_info('world icon not found after login, continuing')
+        return bool(self.wait_until(in_open_world, time_out=time_out, raise_if_not_found=False) or self.in_world())
 
     def run_additional_tasks(self):
         additional_tasks = self.config.get(ADDITIONAL_TASKS) or []

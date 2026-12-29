@@ -238,9 +238,14 @@ class SpModule(BaseGameModule):
     daily_alias = "sp_training"
 
     def daily_actions(self) -> list[str]:
+        from ..daily_progress import done_steps
         from ..sp.settings import daily_actions, load_settings
 
-        return daily_actions(load_settings(create_missing=False, strict=True))
+        actions = daily_actions(load_settings(create_missing=False, strict=True))
+        # 定时计划直接展开每日入口，不经过运行台的 remaining_daily_keys。
+        if "sp_hotel" in actions and "sp_hotel" in done_steps(self.key):
+            actions.remove("sp_hotel")
+        return actions
 
     def daily_expansion(self, key: str) -> list[str]:
         if key != self.daily_entry():

@@ -1,6 +1,6 @@
 from gpcore import Logger
 from gpcore.task.exceptions import WaitFailedException
-from src.task.BaseCombatTask import BaseCombatTask, NotInCombatException, CharDeadException
+from src.task.BaseCombatTask import BaseCombatTask, NotInCombatException, CharRevivedException
 from src.task.BaseWWTask import RECHALLENGE_TEXT
 from src.task.WWOneTimeTask import WWOneTimeTask
 
@@ -16,27 +16,19 @@ class DomainTask(WWOneTimeTask, BaseCombatTask):
 
     def revive_action(self):
         """副本内死亡恢复：关闭弹窗 → 退出副本 → 传最近传送点回血。"""
-
-        # ① 关闭复活弹窗 (点按钮优先, esc 兜底, 与 BaseCombatTask 共用)
         self.close_revive_popup()
-
-        # ② 打开退出菜单
-        self.send_key('esc')
-        self.sleep(1)
-
-        # ③ 确认离开
-        self.wait_click_feature('gray_confirm_exit_button',
-                                relative_x=-1, raise_if_not_found=False,
-                                time_out=3, click_after_delay=0.5, threshold=0.7)
-
-        # ④ 必须确认已回到大世界队伍态后，再继续走 F2/传送流程
-        if not self.wait_in_team_and_world(time_out=max(self.teleport_timeout, 120), raise_if_not_found=False):
-            return False
-        self.sleep(0.5)
-        if self.realm_entry_at_heal_point:
-            logger.info('revive_action: left realm at heal point, skip teleport')
-            return True
-        self.revive_at_tower_and_heal()
+        if not self.wait_until(lambda: not self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8),
+                               time_out=4, settle_time=0.3, raise_if_not_found=False):
+            raise RuntimeError('复活弹窗未关闭，已停止退本')
+        # 有时已经自动退本或打开地图，再按 Esc 会把地图关掉。
+        if not self._heal_screen():
+            self.send_key('esc', after_sleep=1)
+            if not self.wait_click_feature('gray_confirm_exit_button',
+                                           relative_x=-1, raise_if_not_found=False,
+                                           time_out=3, click_after_delay=0.5, threshold=0.7):
+                if not self._heal_screen():
+                    raise RuntimeError('阵亡后未找到退出副本确认按钮')
+        self.revive_at_tower_and_heal(at_beacon=self.realm_entry_at_heal_point)
         return True
 
     def make_sure_in_world(self):
@@ -95,10 +87,12 @@ class DomainTask(WWOneTimeTask, BaseCombatTask):
                 self.sleep(3)
                 self.walk_to_treasure()
                 self.pick_f(handle_claim=False)
-            except (NotInCombatException, CharDeadException):
-                self.log_info(self.tr('farm_in_domain: death recovered, exiting domain'))
+            except NotInCombatException as error:
+                # 失锁也会中断战斗。只有确认传送成功后，下轮退本才能假定人在信标旁。
+                self.realm_entry_at_heal_point = isinstance(error, CharRevivedException)
+                if self.realm_entry_at_heal_point:
+                    self.log_info(self.tr('farm_in_domain: death recovered, exiting domain'))
                 self.make_sure_in_world()
-                self.realm_entry_at_heal_point = True
                 return False, must_use
             except WaitFailedException:
                 return self.recover_unreached_treasure(must_use)

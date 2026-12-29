@@ -76,6 +76,9 @@ CARDS_REGION = (430, 300, 1260, 740)
 FORMATION_HEAD = (30, 30, 520, 180)
 FORMATION_START = (1420, 920, 1890, 1060)
 DETAIL_ENTER = (1420, 920, 1890, 1060)
+ENTRY_PROMPT = (570, 370, 1350, 700)
+ENTRY_CANCEL = (787, 645)
+LOW_ENERGY = 'low_energy'
 STAGE_TITLE_REGION = (1400, 60, 1900, 160)  # 详情页右上「告别与焚毁·一阶」
 
 # 战后领奖（离线用实机截图 08/09/10 核对过 OCR 区域；自动流程尚未实机闭环）。
@@ -251,6 +254,23 @@ def _cards_ready(task, frame):
 def _formation_ready(task, frame):
     return ('搭档' in _joined(task, frame, FORMATION_HEAD)
             and '开始战斗' in _joined(task, frame, FORMATION_START))
+
+
+def _entry_state(task, frame):
+    """精力读数缺失时可能先弹出无奖励提示。只接受左取消、右确认的已知布局。"""
+    words = _read(task, frame, ENTRY_PROMPT)
+
+    def line(left, top, right, bottom):
+        row = [w for w in words if left < w.x * 1920 < right and top < w.y * 1080 < bottom]
+        return _compact_text(''.join(w.text for w in sorted(row, key=lambda w: w.x)))
+
+    if line(870, 380, 1050, 455) == '提示':
+        if (line(590, 479, 1330, 584) == '当前精力不足结束后无法获得奖励是否开启历练'
+                and line(705, 613, 870, 677) == '取消'
+                and line(1050, 613, 1215, 677) == '确认'):
+            return LOW_ENERGY
+        return UNKNOWN
+    return FORMATION if _formation_ready(task, frame) else UNKNOWN
 
 
 def _classify(task, frame):
@@ -1660,8 +1680,20 @@ class WeeklyReviewModule:
                                     home=False)
             guard()
             native.click_client('weekly_enter', ENTER_POINT, guard)
-            if _wait_for(task, lambda: _formation_ready(task, capture()),
-                         lambda value: value is True, limit=WAIT_FRAMES) is not True:
+            entry = _wait_for(task, lambda: _entry_state(task, capture()),
+                              lambda value: value in (FORMATION, LOW_ENERGY))
+            if entry == LOW_ENERGY:
+                if _entry_state(task, capture()) != LOW_ENERGY:
+                    return self._result(ModuleStatus.FAILED,
+                                        '精力不足提示已变化，未点击取消。', home=False)
+                guard()
+                native.click_client('weekly_cancel_low_energy', ENTRY_CANCEL, guard)
+                if not escape_to_world():
+                    return self._result(ModuleStatus.NOT_RETURNED,
+                                        '精力不足，取消进入后未确认回到大世界。', home=False)
+                return self._result(ModuleStatus.SKIPPED_NO_WORK,
+                                    '精力不足，已取消进入重案回顾并回到大世界，未开战。', home=True)
+            if entry != FORMATION:
                 return self._result(ModuleStatus.FAILED,
                                     '点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。',
                                     home=False)

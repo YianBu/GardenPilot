@@ -209,7 +209,7 @@ def hotel_takes_over(settings, moment: datetime | None = None) -> bool:
     """今日每日主任务由旅馆接管（替代重案回顾与历练）吗？
 
     - off：不接管；
-    - weekly：本周尚未达标前接管（含达标当天），达标后恢复正常每日；
+    - weekly：接管至达标当天结束，次日刷新后恢复正常每日；
     - daily：本周尚未达标前接管；达标后每天继续接管，但重案回顾日（达标次日，
       搭配了重案回顾且本周重案回顾未完成时）不接管，让当天去跑重案回顾。
     """
@@ -220,5 +220,6 @@ def hotel_takes_over(settings, moment: datetime | None = None) -> bool:
     if not state.get("reached_on"):
         return True
     if mode == "weekly":
-        return False
+        # 达标日的普通历练由旅馆任务内部补跑。保留原步骤，重开页面时仍能匹配今日回执。
+        return state["reached_on"] == _weekly.logical_date(moment).isoformat()
     return hotel_review_day(settings, moment) is None

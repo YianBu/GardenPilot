@@ -163,6 +163,24 @@ class CommandQueueTests(unittest.TestCase):
         job = self.client.call.call_args.kwargs["job_id"]
         self.client.fire.assert_called_once_with("stop", job_id=job)
 
+    def test_only_current_update_extends_default_launch_timeout(self):
+        def dispatch(cmd, job_id, **kwargs):
+            self.client._handler({"event": "launch_update", "job_id": job_id}, b"")
+            # 让默认的 0 秒时限先到期，再返回更新完成。
+            timer = threading.Timer(.25, self.client._handler,
+                                    args=({"event": "finished", "ok": True, "job_id": job_id}, b""))
+            timer.start()
+            self.addCleanup(timer.join)
+            return {"ok": True}
+
+        self.client.call.side_effect = dispatch
+        with patch.dict("garden_pilot.child_session.client.COMMAND_TIMEOUTS", launch=0):
+            self.assertTrue(self.client.run_command("launch")["ok"])
+        self.client.fire.assert_not_called()
+        result = self.client.run_command("launch", execution_timeout=0)
+        self.assertIn("超时", result["error"])
+        self.client.fire.assert_called_once()
+
     def test_timeout_blocks_until_runner_idle(self):
         result = self.client.run_command("launch", execution_timeout=0, stop_timeout=0)
         self.assertIn("超时", result["error"])

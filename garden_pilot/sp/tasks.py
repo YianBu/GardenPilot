@@ -52,7 +52,8 @@ class SpEngineTask(PilotTask):
             self.status("已停止")
             raise StopRequested()
         info = result.get("info") or {}
-        self._safe = bool(info.get("已安全返回") or info.get("未执行"))
+        # 只锁定本项：本项留有旧的待核验记录，引擎没有发送任何输入，后续独立任务可以继续。
+        self._safe = bool(info.get("已安全返回") or info.get("未执行") or info.get("只锁定本项"))
         self.step_results = (
             []
             if info.get("未执行")
@@ -161,7 +162,8 @@ class SpHotelTask(SpEngineTask):
             self.status("已停止")
             raise StopRequested()
         info = result.get("info") or {}
-        self._safe = bool(info.get("已安全返回") or info.get("未执行"))
+        # 只锁定本项：本项留有旧的待核验记录，引擎没有发送任何输入，后续独立任务可以继续。
+        self._safe = bool(info.get("已安全返回") or info.get("未执行") or info.get("只锁定本项"))
         self.step_results = (
             []
             if info.get("未执行")
@@ -225,7 +227,7 @@ class SpHotelTask(SpEngineTask):
             self.evidence = (self.evidence + "｜补跑历练：" + headline) if self.evidence else "补跑历练：" + headline
         if not daily.get("ok"):
             derr = str(daily.get("error") or headline or "补跑历练未完成")
-            return False, "补跑历练：" + derr, bool(dinfo.get("已安全返回"))
+            return False, "补跑历练：" + derr, bool(dinfo.get("已安全返回") or dinfo.get("只锁定本项"))
         return True, "", True
 
 

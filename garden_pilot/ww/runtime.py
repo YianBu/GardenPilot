@@ -279,7 +279,7 @@ class WwEngineExecutor(StepExecutor):
         thread = QThread(self.owner)
         worker = WwEngineWorker(self.mode, self.settings)
         worker.location = self.location
-        worker.preview.connect(self.preview.emit, Qt.QueuedConnection)
+        worker.preview.connect(self._relay_preview, Qt.QueuedConnection)
         worker.results = self.results
         self.thread = thread
         self.worker = worker
@@ -292,6 +292,11 @@ class WwEngineExecutor(StepExecutor):
         thread.finished.connect(self._on_thread_finished)
         thread.start()
         self.set_ui_running(True)
+
+    @Slot(object)
+    def _relay_preview(self, frame) -> None:
+        # 工作线程正在同步等待子会话，预览必须排到执行器所属的 UI 线程。
+        self.preview.emit(frame)
 
     @Slot(str)
     def _on_worker_log(self, message: str) -> None:
