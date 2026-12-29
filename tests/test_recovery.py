@@ -29,8 +29,10 @@ class LaunchEvidenceTests(unittest.TestCase):
         from garden_pilot.child_session.executors import ChildLaunchExecutor
 
         frame = np.full((20, 32, 3), 100, dtype=np.uint8)
-        for has_frame in (True, False):
+        for game, has_frame in (("ap", True), ("ap", False), ("nte", True), ("nte", False)):
             def launch(log, stop, **options):
+                options["on_update"]()
+                log("已确认更新")
                 log("等待进入主界面")
                 if has_frame:
                     options["on_frame"](frame)
@@ -40,15 +42,16 @@ class LaunchEvidenceTests(unittest.TestCase):
             def run_step(action, req, *, on_log, on_frame, **kwargs):
                 runner = SimpleNamespace(
                     _event_sender=lambda *_: (on_log, None),
+                    _send_to=lambda conn, msg: on_log("子会话更新延期：" + msg["event"]),
                     _send_preview=lambda conn, job, image: on_frame(image),
                 )
                 return RunnerServer._run_launch(runner, dict(req, job_id=1), threading.Event(), None)
 
-            launcher = ChildLaunchExecutor(None, "ap", ["ap_daily"])
-            launcher.location = child_session.RunLocation("ap", True)
+            launcher = ChildLaunchExecutor(None, game, [game + "_daily"])
+            launcher.location = child_session.RunLocation(game, True)
             qt = QApplication.instance() or QApplication([])
             with patch.object(child_session, "get_manager", return_value=SimpleNamespace(run_step=run_step)), \
-                    patch("garden_pilot.ap.launcher.launch_ap", launch):
+                    patch(f"garden_pilot.{game}.launcher.launch_{game}", launch):
                 launcher.start()
                 deadline = time.monotonic() + 5
                 while launcher.thread is not None and time.monotonic() < deadline:
@@ -61,7 +64,11 @@ class LaunchEvidenceTests(unittest.TestCase):
             self.assertFalse(launcher.ok)
             self.assertIn("超时", launcher.launch_error)
             host = SimpleNamespace(_unstarted_report=Mock(), _auto_sequence_active=False, _finish_report=Mock())
-            ReportsWindowMixin._report_start_failure(host, ["ap_daily"], launcher.launch_error, launcher=launcher)
+            ReportsWindowMixin._report_start_failure(host, [game + "_daily"], launcher.launch_error, launcher=launcher)
+            logs = [c.args[0] for c in host.report_recorder.log.call_args_list]
+            self.assertIn("launch_update", logs[0])
+            self.assertIn("已确认更新", logs[1])
+            self.assertIn("等待进入主界面", logs[-1])
             if has_frame:
                 self.assertGreater(launcher.last_frame_at, 0)
                 host.report_recorder.frame.assert_called_once_with(frame, captured_at=launcher.last_frame_at)

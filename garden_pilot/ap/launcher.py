@@ -43,6 +43,7 @@ UPDATE_WAIT_SECONDS = 1800.0
 # 游戏已在运行时，先观察一小段时间判断是否停在更新提示/登录标题，否则按原逻辑跳过启动。
 EXISTING_WINDOW_GRACE_SECONDS = 8.0
 CLICK_INTERVAL = 4.0
+MAX_LOGIN_CLICKS = 3
 WAIT_NOTICE_INTERVAL = 20.0
 # 点击「开始旅程」后超过这段时间仍认不出主界面：再用 PrintWindow 画面兜底识别，
 # 过更久仍认不出则保存诊断截图。
@@ -322,12 +323,15 @@ def launch_ap(
         on_log(f"蓝色星原窗口已出现：{window.title or 'AzurPromilia'}")
 
     title_seen = False
-    last_click = 0.0
+    first_click = last_click = last_probe = None
+    login_clicks = 0
+    previous_title = None
     last_notice = time.monotonic()
     update_started = False
     last_update_text = ""
     last_update_click = 0.0
-    last_update_probe = 0.0
+    last_update_probe = None
+    last_valid = None
     ocr = None
     ocr_error_logged = False
     existing_unknown_since = time.monotonic() if already_running else None
@@ -346,37 +350,53 @@ def launch_ap(
         window = current
         # 每一轮都用新的截图会话现抓一帧（WGC，无效或全黑时换 PrintWindow）。
         frame = _grab_frame(window, prefer_wgc=True)
-        if frame is None:
+        primary = frame is not None
+        if not primary:
             frame = _grab_frame(window, prefer_wgc=False)
         now = time.monotonic()
         if frame is not None and on_frame is not None:
             on_frame(frame)
         main_score = _main_score(frame)
+        if frame is not None:
+            last_valid = (frame, main_score, now, "首选" if primary else "备用")
         if frame is not None and main_score >= MAIN_THRESHOLD:
             on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
             return True
-        # 点击「开始旅程」后 WGC 画面迟迟认不出主界面：再用 PrintWindow 画面兜底确认一次。
-        if (
-            title_seen
-            and last_click > 0.0
-            and now - last_click >= MAIN_FALLBACK_AFTER_SECONDS
-            and (frame is None or main_score < MAIN_THRESHOLD)
-        ):
-            fb_frame = _grab_frame(window, prefer_wgc=False)
-            if fb_frame is not None and on_frame is not None:
-                on_frame(fb_frame)
-            if _main_score(fb_frame) >= MAIN_THRESHOLD:
-                on_log("蓝色星原已进入主界面，可以开始执行每日任务。")
-                return True
+        # 首次点击决定何时切换采集和保存诊断。重试不推迟这两个时刻。
+        fallback = None
+        elapsed = now - first_click if first_click is not None else 0.0
+        if (first_click is not None and elapsed >= MAIN_FALLBACK_AFTER_SECONDS
+                and (last_probe is None or now - last_probe >= CLICK_INTERVAL)):
+            last_probe = now
+            if primary:
+                fallback = _grab_frame(window, prefer_wgc=False)
+                if fallback is not None:
+                    if on_frame is not None:
+                        on_frame(fallback)
+                    backup_score = _main_score(fallback)
+                    last_valid = (fallback, backup_score, time.monotonic(), "备用")
+                    if backup_score >= MAIN_THRESHOLD:
+                        on_log("蓝色星原备用采集确认已进入主界面，可以开始执行每日任务。")
+                        return True
+        if stop_event.is_set():
+            return False
+        if first_click is not None and not diag_saved and elapsed >= DIAG_SNAPSHOT_AFTER_SECONDS:
+            diag_saved = True
+            if last_valid is not None:
+                image, score, captured, source = last_valid
+                on_log(f"蓝色星原等待主界面 {elapsed:.1f} 秒，已尝试进入 {login_clicks} 次。"
+                       f"最近有效帧来自{source}采集，距今 {time.monotonic() - captured:.1f} 秒，主界面匹配 {score:.2f}。")
+                _save_wait_snapshot(image, score, on_log)
         if frame is None:
             stop_event.wait(0.4)
             continue
 
-        # 游戏资源更新提示：确认按钮模板命中后，再用 OCR 核对正文，避免误点其它弹窗。
-        confirm = None
-        if now - last_update_probe >= UPDATE_PROBE_INTERVAL:
-            confirm = _template_center(frame, CONFIRM_TEMPLATE, CONFIRM_THRESHOLD)
+        # 每帧检查确认按钮，只有较慢的正文 OCR 需要限频。弹窗未核实时禁止点下层标题。
+        confirm = _template_center(frame, CONFIRM_TEMPLATE, CONFIRM_THRESHOLD)
         if confirm is not None:
+            if last_update_probe is not None and now - last_update_probe < UPDATE_PROBE_INTERVAL:
+                stop_event.wait(0.4)
+                continue
             last_update_probe = now
             if ocr is None and not ocr_error_logged:
                 try:
@@ -405,10 +425,13 @@ def launch_ap(
                     last_update_click <= 0.0
                     or time.monotonic() - last_update_click >= UPDATE_CONFIRM_RETRY_INTERVAL
                 ):
-                    if _click_update_confirm(
+                    if not stop_event.is_set() and _click_update_confirm(
                         window, (center_x, center_y), frame.shape, on_log
                     ):
                         title_seen = False
+                        first_click = last_click = last_probe = previous_title = None
+                        login_clicks = 0
+                        diag_saved = False
                     last_update_click = time.monotonic()
                 stop_event.wait(0.4)
                 continue
@@ -418,9 +441,22 @@ def launch_ap(
                 on_log("检测到「开始旅程」标题界面，准备点击进入游戏。")
                 title_seen = True
                 existing_unknown_since = None
-            if now - last_click >= CLICK_INTERVAL:
+            # 旧帧、备用画面缺失或两路判断不同都只观察，不再次点击。
+            retry = (
+                login_clicks < MAX_LOGIN_CLICKS and fallback is not None
+                and last_click is not None and now - last_click >= CLICK_INTERVAL
+                and not np.array_equal(frame, previous_title)
+                and _template_score(fallback, LOGIN_TEMPLATE) >= LOGIN_THRESHOLD
+                and _template_center(fallback, CONFIRM_TEMPLATE, CONFIRM_THRESHOLD) is None
+            )
+            if (first_click is None or retry) and confirm is None and not stop_event.is_set():
                 _click_start_journey(window, on_log)
+                first_click = now if first_click is None else first_click
                 last_click = now
+                login_clicks += 1
+                previous_title = frame.copy() if isinstance(frame, np.ndarray) else frame
+                if login_clicks == MAX_LOGIN_CLICKS:
+                    on_log("蓝色星原进入尝试次数已达上限，仅等待主界面确认。")
             stop_event.wait(0.4)
             continue
 
@@ -432,15 +468,6 @@ def launch_ap(
         ):
             on_log("蓝色星原已在运行，跳过启动。")
             return True
-
-        if (
-            title_seen
-            and not diag_saved
-            and last_click > 0.0
-            and now - last_click >= DIAG_SNAPSHOT_AFTER_SECONDS
-        ):
-            diag_saved = True
-            _save_wait_snapshot(frame, main_score, on_log)
 
         if now - last_notice >= WAIT_NOTICE_INTERVAL:
             if update_started:

@@ -1,5 +1,8 @@
 """白银之城：历练（全部消耗 / 培养目标）、咖啡自动领取与训练战斗的离线回归。"""
 
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import inspect
 import json
@@ -168,6 +171,61 @@ class PendingRecordOutcomeTests(unittest.TestCase):
         self.assertFalse(result["info"]["已安全返回"])
         self.assertIn("未确认「搭档」编队页", result["error"])
 
+    def test_old_lock_is_separate_from_failed_recognition(self):
+        from garden_pilot.sp import tasks
+        from garden_pilot.sp.runtime import _weekly_review_outcome
+        from garden_pilot.sp.settings import SpSettings
+
+        info = {
+            "任务结果": "一键日常 · 结果待核验 · 动作 0 / 已核验 0 · 返回主界面 否",
+            "结论": self.LOCKED_HEADLINE,
+            "结果 · 重案回顾（每周）": "失败：点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。",
+            "结果 · 城市地产": self.ESTATE_LOCKED["结果 · 城市地产"],
+        }
+        result = _weekly_review_outcome(dict(ok=True, info=info))
+        self.assertFalse(info["本次已提交"])
+        self.assertEqual(info["历史锁定项目"], ["城市地产"])
+        self.assertNotIn("城市地产", result["error"])
+        self.assertFalse(info["待核验"])
+        with patch.object(tasks, "load_settings", return_value=SpSettings()), \
+                patch.object(tasks, "run_sp_task", return_value=result):
+            task = tasks.SpWeeklyReviewTask(None, None)
+            with self.assertRaisesRegex(RuntimeError, "未确认「搭档」编队页"):
+                task.run()
+            self.assertEqual(task.failure_state, "failed")
+            self.assertEqual([row["outcome"] for row in task.step_results], ["failed"])
+            self.assertFalse(task.safe_to_continue())
+
+    def test_structured_record_overrides_summary_and_preserves_uncertain_submissions(self):
+        from sp_engine.daily_flow.contracts import ModuleResult
+        from sp_engine.daily_flow.report import DailyReport
+        from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+
+        for submitted in (0, 1):
+            report = DailyReport.create()
+            report.modules = [ModuleResult("mail", ModuleStatus.FAILED, "邮件", actions=submitted,
+                                           note="未找到邮件页面")]
+            report.locks = {"old.json": "城市地产记录"}
+            report.pending = True
+            report.action_count = submitted
+            report.finish("uncertain")
+            info = {"任务结果": report.summary()}
+            task = SimpleNamespace(info=info, info_set=info.__setitem__, log_warning=Mock())
+            DailyUnifiedTask.show_results(task, report)
+            info["结论"] = "旧摘要"
+            result = _daily_outcome(dict(ok=True, info=info), "邮件")
+            self.assertFalse(result["ok"])
+            self.assertEqual(info["历史锁定项目"], ["城市地产"])
+            self.assertEqual(info["待核验"], bool(submitted))
+            self.assertEqual(info["本次已提交"], bool(submitted))
+            self.assertFalse(info["已安全返回"])
+
+    def test_ordinary_skip_cannot_grant_safe_continuation(self):
+        info = {**self.ESTATE_LOCKED, "结果 · 城市地产": "已跳过：原因未明"}
+        result = _daily_outcome(dict(ok=True, info=info), "城市地产")
+        self.assertFalse(result["ok"])
+        self.assertNotIn("只锁定本项", info)
+
     def test_weekly_review_skips_low_energy_even_with_other_pending_record(self):
         from garden_pilot.sp.runtime import _weekly_review_outcome
         info = {
@@ -207,6 +265,7 @@ class PendingRecordOutcomeTests(unittest.TestCase):
                 runner.run()
             self.assertEqual(runner.failure_state, "uncertain")
             self.assertTrue(runner.safe_to_continue())
+            self.assertEqual(runner.step_results[0]["outcome"], "uncertain")
 
 
 class GoalTrainingTests(unittest.TestCase):
@@ -349,6 +408,53 @@ class GoalTrainingTests(unittest.TestCase):
         self.assertEqual(back.call_args.args[-1], "纯化实验")
 
 
+class WeeklyRecordTests(unittest.TestCase):
+    before = datetime(2026, 12, 28, 4, 59)
+    after = datetime(2026, 12, 28, 5, 1)
+
+    def setUp(self):
+        from garden_pilot import weekly
+        from garden_pilot.sp import tasks
+        from garden_pilot.sp.settings import SpSettings
+
+        self.weekly = weekly
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(weekly, "LOG_DIR", self.folder))
+        self.enterContext(patch.object(tasks, "load_settings", return_value=SpSettings()))
+        clock = self.enterContext(patch.object(tasks, "datetime"))
+        clock.now.side_effect = [self.before, self.after]
+        self.engine = self.enterContext(patch.object(tasks, "run_sp_task"))
+        self.engine.return_value = dict(ok=True, info={"重案回顾本周完成": "是", "重案回顾进度": "已核验三场"})
+        self.task = tasks.SpWeeklyReviewTask(None, None)
+
+    def test_only_starting_week_is_written_and_ledger_expires(self):
+        from sp_engine.daily_flow.modules.weekly_review import WeeklyLedger, WeeklyView
+
+        self.task.run()
+        self.assertEqual(self.engine.call_args.kwargs["weekly_started"], self.before)
+        self.assertTrue(self.weekly.weekly_done(self.task.key, self.before))
+        self.assertFalse(self.weekly.weekly_done(self.task.key, self.after))
+        self.assertIn("复核新周次数", self.task.evidence)
+        ledger = WeeklyLedger(self.folder / "ledger.json")
+        name = "永恒与瞬息"
+        ledger.record_exhausted(name, "stage", WeeklyView(name, 0, 3), now=self.before)
+        self.assertTrue(ledger.exhausted(name, "stage", now=self.before))
+        self.assertFalse(ledger.exhausted(name, "stage", now=self.after))
+
+    def test_marker_error_reports_game_completion_without_retry(self):
+        with patch.object(self.weekly, "mark_weekly_done", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "游戏内已完成.*写入失败"):
+                self.task.run()
+        self.engine.assert_called_once()
+        self.assertEqual(self.task.failure_state, "uncertain")
+
+    def test_existing_marker_is_not_rewritten(self):
+        self.engine.return_value["info"]["未执行"] = True
+        with patch.object(self.weekly, "mark_weekly_done") as write:
+            self.task.run()
+        write.assert_not_called()
+
+
 class WeeklyReviewFlowTests(unittest.TestCase):
     """GardenPilot 兼容区：重案回顾（每周最多 3 次、一次只打一种本、每场前精力检查）。"""
 
@@ -448,6 +554,22 @@ class WeeklyReviewFlowTests(unittest.TestCase):
             clicks = [c.args[:2] for c in native.click_client.call_args_list]
             self.assertEqual(clicks[3:], [("weekly_cancel_low_energy", (787, 645))]
                              if final == runner.LOW_ENERGY else [])
+
+    def test_reset_stops_next_battle_and_requires_fresh_count(self):
+        from sp_engine.daily_flow.modules import weekly_review_runner
+
+        gw, module, task, lease, gateway, info = self.make()
+        task._garden_review_week = "old"
+        with patch.object(gw, "week_key", side_effect=["old", "new"]), \
+                patch.object(gw, "_read_world_energy", return_value=240), \
+                patch.object(weekly_review_runner, "WeeklyReviewModule") as single:
+            single.return_value.run.return_value = SimpleNamespace(
+                status=ModuleStatus.COMPLETED, note="领取已核验", actions=1,
+                verified_actions=1, returned_home=True)
+            result = module.run(task, lease, gateway)
+        single.return_value.run.assert_called_once()
+        self.assertIn("跨周", result.note)
+        self.assertEqual(info[gw.DONE_KEY], "否")
 
     def test_partial_run_after_energy_drop_is_not_weekly_done(self):
         from sp_engine.daily_flow.modules import weekly_review_runner

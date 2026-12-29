@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import tempfile
 
+from garden_pilot.weekly import week_key
+
 from sp_engine.daily_flow.modules.training_vision import _read
 
 GROUP = '重案回顾'
@@ -51,17 +53,10 @@ def read_weekly_view(task, frame):
     return WeeklyView(titles[0], remaining, limit)
 
 
-def week_key(now=None):
-    value = now or datetime.now().astimezone()
-    year, week, _ = value.isocalendar()
-    return f'{year}-W{week:02d}'
-
-
 class WeeklyLedger:
-    """按 ISO 周记录已确认用尽的重案回顾次数；跨周后自动失效。
+    """与主程序统一按本地周一 05:00 切换。旧 ISO 周缓存不再命中，重新读取游戏次数。
 
-    注意：游戏实际的周重置时刻尚未核实，这里只按本地 ISO 周（周一 0 点）切分。
-    账本只能作为“同一 ISO 周内已确认耗尽”的缓存；文件损坏或结构异常时，
+    账本只能作为“同一游戏周内已确认耗尽”的缓存；文件损坏或结构异常时，
     调用方必须先检查 problem() 并停止输入，不能把 False 当作“还有次数”。
     """
 
@@ -115,7 +110,7 @@ class WeeklyLedger:
 
         只接受同副本的 WeeklyView，且 remaining 必须为 0。周次取自观测时刻
         observed_at（缺省为 now 或当前时间）；如果同时给出 now（写入时刻）且两者
-        跨了 ISO 周，拒绝写入，避免把上一周的耗尽记到新一周。
+        跨了游戏周，拒绝写入，避免把上一周的耗尽记到新一周。
         """
         if not isinstance(view, WeeklyView) or view.title != dungeon or dungeon not in DUNGEONS:
             raise ValueError('无效的重案回顾记录')

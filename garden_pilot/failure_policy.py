@@ -114,7 +114,7 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         "recognition",
         "识别/模板",
         r"识别|模板|未匹配|匹配失败|未找到奖励|PageNotFound|Unknown page|Failed to get|Could not read|Could not verify"
-        r"|Could not open|未读清|ocr|OCR|置信|未确认.*(页面|按钮|标题)|未取得连续一致的页面证据",
+        r"|Could not open|未读清|ocr|OCR|置信|未确认.*(页面|按钮|标题|编队页)|未取得连续一致的页面证据",
         "用离线回放核对该失败帧，修正模板/阈值或定位步骤后再实机复验",
         True,
         True,
@@ -224,11 +224,15 @@ def engine_step_rows(
         if not label.startswith("结果 · "):
             continue
         step = label[len("结果 · ") :].strip()
-        if not step:
+        if not step or ("本项结果行" in data and step not in data["本项结果行"]):
             continue
         text = str(value or "").strip()
-        if text.startswith("已完成") or text.startswith("此前已完成"):
+        if step in data.get("待核验分项", ()):
+            outcome = "uncertain"
+        elif text.startswith("已完成") or text.startswith("此前已完成"):
             outcome = "success"
+        elif text.startswith("已跳过") and ("待核验" in text or "只锁定" in text):
+            outcome = "uncertain"
         elif text.startswith("已跳过") or text.startswith("未启用") or text.startswith("无可"):
             outcome = "empty"
         elif text.startswith("待核验") or (

@@ -45,3 +45,35 @@ class UpdateLaunchTests(unittest.TestCase):
         update.assert_called_once()
         click.assert_called_once()
         self.assertEqual(click.call_args.args[-1], "继续下载")
+
+    def test_popup_never_cancelled_before_or_during_update(self):
+        for updating in (False, True):
+            with self.subTest(updating=updating):
+                now = [1000.]
+                clock, click, update, log, preview = (Mock() for _ in range(5))
+                clock.monotonic.side_effect = lambda: now[0]
+                clock.sleep.side_effect = lambda delay: now.__setitem__(0, now[0] + 5.)
+                frame, window = object(), Mock(hwnd=17)
+                with patch.multiple(
+                    launcher, time=clock, find_game_window=lambda *_: None,
+                    find_nte_launcher=lambda: "NTELauncher.exe", _launcher_window=lambda: window,
+                    _launcher_candidates=lambda _: [], _restore=Mock(), _frame=lambda _: frame,
+                    _template_point=lambda *_: None if updating and not click.called else ((40, 30), 1),
+                    TextRecognizer=Mock(), _ocr_confirm_point=lambda *_: None,
+                    _template_update_point=lambda _: ((5, 2), "更新"), _template_start_point=lambda _: None,
+                    _button_ready_ratio=lambda _: 1., _click_point=click,
+                ):
+                    self.assertFalse(launcher.launch_nte(
+                        log, threading.Event(), timeout=240, on_update=update, on_frame=preview))
+                self.assertEqual(update.call_count, int(updating))
+                self.assertEqual(click.call_count, int(updating))
+                self.assertGreaterEqual(now[0], 2800 if updating else 1240)
+                self.assertIn("更新超时" if updating else "启动异环超时", log.call_args.args[0])
+                preview.assert_called_with(frame)
+
+    def test_unknown_confirmation_is_not_an_update(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        reader = Mock()
+        for text in ("确定", "取消更新", "不立即更新", "立即更新"):
+            reader.detections.return_value = [(text, 600, 300, 80, 30)]
+            self.assertEqual(bool(launcher._ocr_confirm_point(frame, reader)), text == "立即更新")

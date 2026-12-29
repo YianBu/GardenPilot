@@ -784,7 +784,7 @@ class RunnerServer:
             nonlocal last_frame, frame_at
             last_frame, frame_at = frame, time.time()
 
-        if game_key == "ap":
+        if game_key in ("ap", "nte"):
             options["on_frame"] = remember_frame
         ok = False
         try:

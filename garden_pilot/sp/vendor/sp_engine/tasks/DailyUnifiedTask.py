@@ -606,7 +606,7 @@ class DailyUnifiedTask(BaseSPTask):
         """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""
         info = getattr(self, 'info', None)
         if isinstance(info, dict):
-            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, *estate_assist.RESULTS,
+            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, "分项执行状态", *estate_assist.RESULTS,
                                                       '足迹补满预览', '共享精力预览', '共享行程预览', '共享精力结算', '共享行程结算')
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]
@@ -620,5 +620,14 @@ class DailyUnifiedTask(BaseSPTask):
             line = report.summary()
             self.log_warning(f'结论未能生成：{type(error).__name__}', screenshot=False)
         self.info_set(HEADLINE, line)
+        # 仅传递核验所需字段。整轮结论可能同时包含其他模块的旧锁定。
+        self.info["分项执行状态"] = {
+            "locks": [name.removesuffix("记录") for name in report.locks.values()],
+            "actions": report.action_count,
+            "verified": report.verified_count,
+            "home": report.returned_home is True,
+            "stopped": report.round_stopped,
+            "states": {item.display_name(): item.status.value for item in report.modules},
+        }
         for key, value in result_rows(report):
             self.info_set(key, value)

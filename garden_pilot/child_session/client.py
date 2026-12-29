@@ -397,7 +397,10 @@ class RunnerClient:
                     if frame is not None:
                         on_frame(frame)
                 elif event == "launch_update" and cmd == "launch" and execution_timeout is None:
-                    state.setdefault("update_deadline", time.monotonic() + LAUNCH_UPDATE_TIMEOUT)
+                    if "update_deadline" not in state:
+                        state["update_deadline"] = time.monotonic() + LAUNCH_UPDATE_TIMEOUT
+                        if on_log is not None:
+                            on_log("子会话更新延期：已延长启动等待期限，另留 30 秒通信时间")
                 elif event == "task" and on_task is not None:
                     key = str(message.get("key") or "")
                     if key in (params or {}).get("keys", ()):
@@ -457,6 +460,9 @@ class RunnerClient:
                     self._uncertain = True
                     return command_failure(state["error"], stopped=stopped)
                 if timed_out:
+                    if cmd == "launch":
+                        phase = "更新后" if "update_deadline" in state else "启动时"
+                        return command_failure(f"子会话{phase}通信超时，未收到启动结果")
                     return command_failure("子会话执行超时")
                 result = dict(state["finished"])
                 if stopped or result.get("stopped"):

@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
+from datetime import datetime
 from typing import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -347,56 +349,69 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
     headline = str(info.get("结论") or "")
     pending = bool(info.get("上轮操作待核验"))
     rows = _daily_rows(info, target)
-    locked = bool(rows) and all(text.startswith("已跳过：") for _, text in rows)
-    settled = bool(rows) and all(text.startswith(_DAILY_ROW_DONE) for _, text in rows)
-    unverified = pending or any(hint in summary for hint in _DAILY_FAILURE_HINTS)
-    completed = "· 完成 ·" in summary
-    # 只有别的项留有旧待核验记录时，引擎照常执行本项，整轮写「已锁定…，其他项目已继续执行」。
-    # 本项逐项结果已核验，按完成处理；那笔记录仍由对应项自己处理。
-    if (settled and not locked and not pending
-            and all(word in headline for word in ("已锁定", "其他项目已继续执行"))):
-        result["ok"] = True
-        result["error"] = ""
-        info["已安全返回"] = "返回主界面 是" in summary
-        info["待核验"] = False
-        info["另有待核验记录"] = True
-        info["任务结果"] = summary.replace("结果待核验", "完成", 1)
-        return result
-    result["info"]["已安全返回"] = bool(completed and "返回主界面 是" in summary and not pending)
-    result["info"]["待核验"] = bool(unverified)
-    if completed and not unverified:
-        return result
-    if "无启用项目" in summary:
-        result["ok"] = False
-        result["error"] = "未启用任何每日任务模块"
-        return result
-    # 本项自己留有旧待核验记录：引擎没有发送任何输入，只锁定本项。本项保持待核验，
-    # 后续独立任务仍可继续；整轮被全局保护拦下时走上面的「上轮操作待核验」分支，不在此列。
-    if locked and not pending and "动作 0 / 已核验 0" in summary:
-        info["只锁定本项"] = True
-        result["ok"] = False
-        result["error"] = headline or summary or "引擎未核验本项任务"
-        return result
-    if unverified:
-        details = []
-        for key, value in info.items():
-            key_text = str(key)
-            if not key_text.startswith("结果 · "):
-                continue
-            value_text = str(value)
-            if value_text.startswith("已完成") or value_text.startswith("已跳过"):
-                continue
-            details.append(f"{key_text[len('结果 · '):]}：{value_text}")
-        tail = headline or summary or "引擎未核验本项任务"
-        result["ok"] = False
-        if details and "已锁定" in tail and target and f"已锁定{target}" not in tail:
-            tail = "另有待核验记录，请单独核对：" + tail
-        result["error"] = "；".join([*details, tail])
-        return result
-    if not completed:
-        result["ok"] = False
-        result["error"] = headline or summary or "一键日常未完成"
+    # 新报告传递引擎状态。旧报告只读动作计数、锁定对象和目标行，不以整轮标题推断本项。
+    data = info.get("分项执行状态") or {}
+    states = data.get("states", {})
+    if target:
+        info["本项结果行"] = [name for name, _ in rows]
+        if target == _DAILY_TARGETS["roam"]:
+            info["本项结果行"].append("足迹补满")
+    info["待核验分项"] = [name for name, state in states.items()
+                         if state in ("uncertain", "unconfirmed", "skipped_pending")]
+    actions, verified = data.get("actions"), data.get("verified")
+    if not data and (counts := re.search(r"动作 (\d+) / 已核验 (\d+)", summary)):
+        actions, verified = map(int, counts.groups())
+    locks = data.get("locks", [])
+    if not data and (old := re.search(r"已锁定([^｜，。；]+)", headline)):
+        locks = old[1].split("、")
+    info["历史锁定项目"] = locks
+    info["本次已提交"] = actions > 0 if actions is not None else None
+    info["另有待核验记录"] = any(name != target for name in locks)
+    info["已安全返回"] = False
+    info.pop("只锁定本项", None)
+    home = data.get("home", "返回主界面 是" in summary) and not data.get("stopped")
+    locked = bool(rows) and all(
+        states[name] == "skipped_pending" if name in states else
+        text.startswith("已跳过：") and ("待核验" in text or "只锁定" in text)
+        for name, text in rows
+    )
+    settled = bool(rows) and all(
+        states[name] in ("completed", "skipped_no_work", "skipped_cooldown") if name in states else
+        text.startswith(_DAILY_ROW_DONE) and not text.startswith(("已跳过：", "已跳过（未授权", "已跳过（缺少适配"))
+        for name, text in rows
+    )
+    details = [f"{name}：{text}" for name, text in rows if not text.startswith(_DAILY_ROW_DONE)]
+    failed = any(states.get(name) == "failed" or text.startswith("失败") for name, text in rows)
+    unclear = any(states.get(name) in ("uncertain", "unconfirmed") or text.startswith("待核验")
+                  for name, text in rows)
+    outstanding = actions is not None and actions != verified
+    if pending:
+        info["待核验"] = True
+        result.update(ok=False, error=str(info["上轮操作待核验"]))
+    elif locked:
+        info["待核验"] = True
+        if actions == verified == 0 and not data.get("stopped"):
+            info["只锁定本项"] = True
+        result.update(ok=False, error=headline or summary or "本项有待核验记录")
+    elif failed or unclear or outstanding:
+        info["待核验"] = unclear or outstanding
+        message = "；".join(details) or headline or summary
+        if details:
+            info["任务结果"] = message
+        result.update(ok=False, error=message)
+    elif (settled and info["另有待核验记录"] and home and actions is not None and actions == verified
+          and (data or "其他项目已继续执行" in headline)):
+        info.update(已安全返回=True, 待核验=False, 任务结果=summary.replace("结果待核验", "完成", 1))
+        result.update(ok=True, error="")
+    elif "· 完成 ·" in summary and not any(hint in summary for hint in _DAILY_FAILURE_HINTS):
+        info.update(已安全返回=home, 待核验=False)
+    else:
+        info["待核验"] = any(word in summary for word in ("结果待核验", "结果未确认", "未确认返回"))
+        message = "；".join(details) or headline or summary or "一键日常未完成"
+        result.update(ok=False, error="未启用任何每日任务模块" if "无启用项目" in summary else message)
+    result["info"] = info
     return result
+
 
 def _weekly_review_outcome(result: dict) -> dict:
     """重案回顾（每周）：成功结束时用「重案回顾进度」作为步骤证据，并保留本周是否已完成。"""
@@ -532,6 +547,7 @@ def run_sp_task(
     idle_timeout: float = 900.0,
     test_mode: bool = False,
     min_entry_energy: int = 0,
+    weekly_started: datetime | None = None,
 ) -> dict:
     """Run one vendored 白银之城 task headlessly; returns a result dict."""
     if task_key not in engine_config.TASK_CLASSES:
@@ -550,9 +566,10 @@ def run_sp_task(
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
     if mode == "weekly_review":
-        from ..weekly import weekly_done
+        from ..weekly import week_key, weekly_done
 
-        if weekly_done("sp_weekly_review"):
+        weekly_started = weekly_started or datetime.now()
+        if weekly_done("sp_weekly_review", weekly_started):
             message = "本周重案回顾已完成，周一 05:00 换周后恢复。"
             on_log(message)
             return {
@@ -606,6 +623,8 @@ def run_sp_task(
         target = engine_config.TASK_CLASSES[task_key][1]
         vendor_engine.require_task_config(task, target, configs[target])
         task._garden_preview_only = test_mode
+        if mode == "weekly_review":
+            task._garden_review_week = week_key(weekly_started)
         try:
             # 复用上游命令行入口：首个任务开始前确认标题页并点击进入大世界/主菜单。
             from gpcore.task.TaskExecutor import TaskExecutor

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from garden_pilot.weekly import week_key
 from sp_engine.daily_flow.reconnect import NetworkTimeout, monotonic
 from sp_engine.daily_flow.frame_gate import read_frame
 
@@ -78,6 +79,8 @@ class GardenWeeklyReviewModule:
 
     def _claim_authorized(self, task):
         """领奖前/提交前动态复核：当前入口开关 + 本轮周本计划仍然有效。"""
+        if self.run_week != week_key():
+            return False, '已跨周，停止本轮重案回顾。下次进入详情页重新核对可收取次数。'
         if getattr(task, 'weekly_only', False) is not True:
             config = getattr(task, 'config', None) or {}
             if config.get('自动重案回顾') is not True:
@@ -117,6 +120,7 @@ class GardenWeeklyReviewModule:
             task.sleep(.25)
 
     def run(self, task, lease, gateway, *, keep_menu=False):
+        self.run_week = getattr(task, '_garden_review_week', None) or week_key()
         config = getattr(task, 'config', None) or {}
         if not self.entries:
             task.info_set(DONE_KEY, '否')

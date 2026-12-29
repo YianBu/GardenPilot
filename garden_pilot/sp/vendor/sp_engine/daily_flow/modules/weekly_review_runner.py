@@ -1464,7 +1464,7 @@ class WeeklyReviewModule:
         if exhausted:
             return self._result(ModuleStatus.SKIPPED_COOLDOWN,
                                 f'本地账本记录本周「{dungeon}」（{stage}）可收取次数已用尽，跳过；'
-                                '未取新帧、未发送输入（依据：同一 ISO 周的耗尽记录）。', home=True)
+                                '未取新帧、未发送输入（依据：同一游戏周的耗尽记录）。', home=True)
         if stage != STAGE and stage not in STAGE_POINTS:
             return self._result(ModuleStatus.NOT_IMPLEMENTED,
                                 f'周本阶段「{stage}」无效或未适配：支持「{STAGE}」或 '
@@ -1629,6 +1629,10 @@ class WeeklyReviewModule:
                                     f'周本详情页标题为「{view.title}」，与所选副本「{dungeon}」不符；'
                                     '未点击进入，已停止。', home=False)
             observed_at = datetime.now().astimezone()
+            if callable(self.claim_authorizer):
+                allowed, problem, _ = self._authorize_claim(task, self.claim_allowed)
+                if not allowed:
+                    return self._result(ModuleStatus.NOT_AUTHORIZED, problem, home=False)
 
             # ---- 5. 次数为 0：记账并回大世界后退避 ----
             if view.remaining == 0:
@@ -1704,6 +1708,10 @@ class WeeklyReviewModule:
                 return self._result(ModuleStatus.FAILED,
                                     '开始战斗前复核「搭档」编队页失败，未点击开始战斗，已停止。',
                                     home=False)
+            if callable(self.claim_authorizer):
+                allowed, problem, _ = self._authorize_claim(task, self.claim_allowed)
+                if not allowed:
+                    return self._result(ModuleStatus.NOT_AUTHORIZED, problem, home=False)
             player = WeeklyPlayer(task, frame)
             guard()
             native.click_client('weekly_start_battle', START_POINT, guard)

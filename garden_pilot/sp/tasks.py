@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+from .. import weekly
 from ..errors import StopRequested
 from ..failure_policy import engine_step_rows
 from ..tasks.base import PilotTask
@@ -10,8 +13,8 @@ from .settings import load_settings
 
 
 def _uncertain(info: dict) -> bool:
-    if info.get("待核验"):
-        return True
+    if "待核验" in info:
+        return bool(info["待核验"])
     text = str(info.get("结果") or "") + str(info.get("任务结果") or "")
     return any(word in text for word in ("待核验", "待验证", "结果不明", "未核验"))
 
@@ -40,9 +43,11 @@ class SpEngineTask(PilotTask):
         elif self.key != "sp_daily":
             # 附加任务以自身名称作为步骤状态，运行台据此推进执行流程。
             self.status(self.name)
+        started = datetime.now() if self.key == "sp_weekly_review" else None
         result = run_sp_task(
             self.key,
             settings,
+            weekly_started=started,
             on_log=self.log_info,
             on_status=self.status,
             stop_requested=self.stopped,
@@ -60,6 +65,8 @@ class SpEngineTask(PilotTask):
             else engine_step_rows(self.key, self.name, "sp", info)
         )
         self.evidence = str(info.get("任务结果") or "")
+        if info.get("另有待核验记录"):
+            self.log_info("另有历史待核验记录，请在「待核验记录」单独核对：" + "、".join(info["历史锁定项目"]))
         if self.key == "sp_roam" and info.get("结果 · 足迹补满"):
             self.evidence += f" · 足迹补满 {info['结果 · 足迹补满']}"
         if self.key == "sp_coffee":
@@ -70,15 +77,21 @@ class SpEngineTask(PilotTask):
                 self.evidence = progress
             # 本周完成 = 详情页读到 0/3，或本次核验领取满 3 场（引擎给出的 重案回顾本周完成）。
             # 精力不足等提前结束不算完成，不写标记；周一 05:00 换周后标记自动失效。
-            if result.get("ok") and str(info.get("重案回顾本周完成") or "") == "是":
-                from ..weekly import mark_weekly_done
-
-                mark_weekly_done(
-                    "sp_weekly_review",
-                    evidence=self.evidence or "重案回顾本周已完成",
+            if started and weekly.week_key(started) != weekly.week_key(datetime.now()):
+                notice = "执行期间已换周，本次结果仅归入启动周。下次进入详情页复核新周次数。"
+                self.log_info(notice)
+                self.evidence = f"{self.evidence} · {notice}"
+            if (result.get("ok") and not info.get("未执行") and not _uncertain(info)
+                    and info.get("重案回顾本周完成") == "是"):
+                marker = weekly.mark_weekly_done(
+                    self.key, started, evidence=self.evidence or "重案回顾本周已完成",
                 )
-        if _uncertain(info):
-            self.failure_state = "uncertain"
+                if marker is None:
+                    self.failure_state = "uncertain"
+                    message = "重案回顾游戏内已完成，但本地完成记录写入失败。请核对游戏内次数，勿重复挑战。"
+                    self.status(message)
+                    raise RuntimeError(message)
+        self.failure_state = "uncertain" if _uncertain(info) else "failed"
         if not result.get("ok"):
             message = str(result.get("error") or "任务未完成")
             self.status("失败：" + message[:60])

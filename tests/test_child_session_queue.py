@@ -165,7 +165,8 @@ class CommandQueueTests(unittest.TestCase):
 
     def test_only_current_update_extends_default_launch_timeout(self):
         def dispatch(cmd, job_id, **kwargs):
-            self.client._handler({"event": "launch_update", "job_id": job_id}, b"")
+            for identity in ("old", job_id, job_id):
+                self.client._handler({"event": "launch_update", "job_id": identity}, b"")
             # 让默认的 0 秒时限先到期，再返回更新完成。
             timer = threading.Timer(.25, self.client._handler,
                                     args=({"event": "finished", "ok": True, "job_id": job_id}, b""))
@@ -174,11 +175,15 @@ class CommandQueueTests(unittest.TestCase):
             return {"ok": True}
 
         self.client.call.side_effect = dispatch
+        notices = []
         with patch.dict("garden_pilot.child_session.client.COMMAND_TIMEOUTS", launch=0):
-            self.assertTrue(self.client.run_command("launch")["ok"])
+            self.assertTrue(self.client.run_command("launch", on_log=notices.append)["ok"])
+        self.assertEqual(len(notices), 1)
+        self.assertIn("更新延期", notices[0])
         self.client.fire.assert_not_called()
-        result = self.client.run_command("launch", execution_timeout=0)
-        self.assertIn("超时", result["error"])
+        result = self.client.run_command("launch", execution_timeout=0, on_log=notices.append)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("通信超时", result["error"])
         self.client.fire.assert_called_once()
 
     def test_timeout_blocks_until_runner_idle(self):

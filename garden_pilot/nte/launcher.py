@@ -30,13 +30,10 @@ START_TEXTS = ("开始游戏", "进入游戏", "開始遊戲", "啟動遊戲", "
 UPDATE_TEXTS = ("更新", "下载", "下載", "校验", "校驗", "更新中", "正在更新", "Update", "Download")
 # 更新弹窗里的确认/立即更新按钮（点 X 往往会取消更新）
 POPUP_CONFIRM_TEXTS = (
-    "确定", "確定", "确认", "確認", "立即更新", "马上更新", "現在更新", "现在更新",
+    "立即更新", "马上更新", "現在更新", "现在更新",
     "开始更新", "開始更新", "继续更新", "繼續更新", "立即下载", "立即下載",
 )
 POPUP_CONFIRM_BOX = (0.25, 0.05, 0.95, 0.72)
-# 点过「更新」后这么久以内，启动器上的 X 弹窗按「更新窗口」处理：
-# 不点 X（多半是取消更新），转而找确认按钮或等待完成。
-UPDATE_WINDOW_GRACE = 180.0
 UPDATE_CLICK_COOLDOWN = 15.0
 RESUME_LABELS = ("继续下载", "繼續下載")
 COMBAT_TEMPLATES = Path(__file__).resolve().parent / "combat_assets" / "templates"
@@ -164,7 +161,7 @@ def _ocr_confirm_point(frame, recognizer):
                 and y1 * height <= center_y <= y2 * height):
             continue
         compact = str(text).replace(" ", "")
-        if any(keyword in compact for keyword in POPUP_CONFIRM_TEXTS):
+        if compact in POPUP_CONFIRM_TEXTS:
             return (center_x, center_y), str(text)
     return None
 
@@ -278,6 +275,7 @@ def launch_nte(
     stop_event: threading.Event,
     timeout: float = 300,
     *, on_update: Callable[[], None] | None = None,
+    on_frame: Callable[[np.ndarray], None] | None = None,
 ) -> bool:
     """Launch NTE, click the launcher button when needed, and wait for HTGame."""
     if find_game_window("nte") is not None:
@@ -317,6 +315,7 @@ def launch_nte(
     last_state = None
     last_state_log = 0.0
     update_deadline = None
+    updating = False
     update_clicked_at = 0.0
     update_popup_logged_at = 0.0
     last_confirm_click = 0.0
@@ -359,45 +358,31 @@ def launch_nte(
             _restore(launcher)
             frame = _frame(launcher)
             if frame is not None:
+                if on_frame is not None:
+                    on_frame(frame)
                 check_now = time.monotonic()
-                updating = (
-                    update_clicked_at > 0
-                    and check_now - update_clicked_at < UPDATE_WINDOW_GRACE
-                )
+                if stop_event.is_set():
+                    return False
                 popup = _template_point(frame, LAUNCHER_POPUP_CLOSE, 0.8, POPUP_TEMPLATE_BOX)
                 if popup is not None:
-                    if updating:
-                        # 点过「更新」之后弹出来的窗口是更新器的进度/确认窗，右上角
-                        # 的 X 往往是「取消更新」：点了它更新就中断、启动器又出现
-                        # 「更新」按钮，于是点更新→关窗→再点更新无限循环。
-                        # 这里改找确认/立即更新按钮，找不到就等，不点 X。
-                        if recognizer is None:
-                            try:
-                                recognizer = TextRecognizer()
-                            except Exception as error:
-                                on_log(f"启动器 OCR 初始化失败：{error}")
-                                recognizer = False
-                        confirm = _ocr_confirm_point(frame, recognizer) if recognizer else None
-                        if confirm is not None and check_now - last_confirm_click >= 10.0:
-                            on_log(f"更新弹窗：点击「{confirm[1].strip()}」")
-                            _click_point(
-                                launcher, frame, confirm[0], on_log, "更新确认按钮"
-                            )
-                            last_confirm_click = time.monotonic()
-                            last_click = last_confirm_click
-                            time.sleep(1.0)
-                            continue
-                        if check_now - update_popup_logged_at >= 15:
-                            on_log("检测到更新窗口，等待更新完成…")
-                            update_popup_logged_at = check_now
-                        last_click = check_now
-                        time.sleep(1.2)
-                        continue
-                    on_log("检测到异环启动器弹窗，尝试关闭")
-                    _click_point(
-                        launcher, frame, popup[0], on_log, "启动器弹窗关闭按钮"
-                    )
-                    last_click = time.monotonic()
+                    # 更新窗口的 X 可能是取消下载。只有明确的更新操作才允许输入。
+                    if recognizer is None:
+                        try:
+                            recognizer = TextRecognizer()
+                        except Exception as error:
+                            on_log(f"启动器 OCR 初始化失败：{error}")
+                            recognizer = False
+                    confirm = _ocr_confirm_point(frame, recognizer) if recognizer else None
+                    if (updating and confirm is not None and not stop_event.is_set()
+                            and check_now - last_confirm_click >= 10.0):
+                        on_log(f"更新弹窗：点击「{confirm[1].strip()}」")
+                        _click_point(launcher, frame, confirm[0], on_log, "更新确认按钮")
+                        last_confirm_click = time.monotonic()
+                    elif check_now - update_popup_logged_at >= 15:
+                        on_log("检测到更新窗口，等待更新完成…" if updating else
+                               "启动器弹窗未确认用途，暂停点击，等待弹窗消失…")
+                        update_popup_logged_at = check_now
+                    last_click = check_now
                     time.sleep(1.0)
                     continue
                 state = None
@@ -424,8 +409,10 @@ def launch_nte(
                     ready_ratio = _button_ready_ratio(frame)
                     ready = ready_ratio > 0.8
                     if kind == "update":
+                        updating = True
                         if update_deadline is None:
                             update_deadline = now + 1800
+                            on_log("异环启动器进入更新阶段，等待期限延长至 30 分钟。")
                             if on_update is not None:
                                 on_update()
                         deadline = max(deadline, update_deadline)
@@ -444,7 +431,7 @@ def launch_nte(
                             ready = not resume_sent and _stable_resume(previous_resume, resume_candidate)
                         elif any(word in text for word in ("暂停", "暫停", "取消", "下载中", "下載中", "校验中", "校驗中")):
                             ready = False
-                        if ready and now - update_clicked_at >= UPDATE_CLICK_COOLDOWN:
+                        if ready and not stop_event.is_set() and now - update_clicked_at >= UPDATE_CLICK_COOLDOWN:
                             on_log("已复核继续下载按钮，恢复异环更新" if resume else "更新按钮已就绪，开始更新异环")
                             _click_point(launcher, frame, point, on_log, "继续下载" if resume else "更新按钮")
                             resume_sent |= resume
@@ -458,7 +445,8 @@ def launch_nte(
                             )
                             last_state = "start"
                             last_state_log = now
-                        if ready:
+                        if ready and not stop_event.is_set():
+                            updating = False
                             if now - last_start_click >= 15.0:
                                 on_log("启动按钮已就绪，点击进入游戏")
                                 _click_point(launcher, frame, point, on_log)
@@ -470,6 +458,9 @@ def launch_nte(
             last_notice = time.monotonic()
         time.sleep(1.2)
 
+    if updating:
+        on_log("异环启动器更新超时，未确认下载或校验结束，已停止输入。")
+        return False
     on_log(
         "启动异环超时。请确认启动器已登录、没有更新中，"
         "或手动打开游戏后重新运行任务。"

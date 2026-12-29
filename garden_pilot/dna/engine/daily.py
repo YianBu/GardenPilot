@@ -620,34 +620,16 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
     def run(self):
         deadline = time.time() + 90
         phase = "navigate"
-        clicked_200 = 0
-        wait_until = 0.0
         next_esc = 0.0
         while time.time() < deadline:
             texts = self._refresh_texts()
             names = self._names(texts)
             if self._handle_blank(texts):
                 self.log_info("每日领奖：关闭空白提示")
-                if phase == "click200" and clicked_200:
-                    self.info_set("daily_claimed", True)
-                    self.log_info("每日领奖：已看到领奖弹窗，日常完成")
-                    return
                 continue
-            if (phase == "click200" and clicked_200
-                    and any(REWARD_LIST in name for name in names)):
-                # 200 档今日已领过：点奖励圈打开「奖励一览」而没有领奖弹窗，按已领取收尾。
-                self.log_info("每日领奖：打开奖励一览（200 档今日已领取），关闭并完成")
-                self.click_relative(*COORD_REWARD_LIST_CLOSE, after_sleep=0.6)
-                self.info_set("daily_claimed", True)
-                return
             if any("获得物品" in name for name in names):
                 self.log_info("每日领奖：关闭获得物品弹窗")
-                # 点屏幕下方空白处关闭，避免点到中间的奖励图标
                 self.click_relative(0.5, 0.88, after_sleep=1.0)
-                if phase == "click200" and clicked_200:
-                    self.info_set("daily_claimed", True)
-                    self.log_info("每日领奖：已看到领奖弹窗，日常完成")
-                    return
                 continue
             if any(CONFIRM == name for name in names):
                 self.log_info("每日领奖：点击确定")
@@ -677,18 +659,14 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
                     self.sleep(0.5)
                     continue
                 if phase == "click200":
-                    if clicked_200:
-                        if time.monotonic() < wait_until:
-                            self.sleep(0.4)
-                            continue
-                        raise RuntimeError("200 档已点击，未识别到账，待核验")
-                    wait_until = time.monotonic() + 6
                     self.claim_pending = True
-                    clicked_200 += 1
-                    self.log_info(f"每日领奖：点击 200 档")
+                    self.log_info("每日领奖：点击 200 档")
                     self.click_ui_coord(COORD_REWARD_200, name="daily_reward_200",
                                         after_sleep=1.2)
-                    continue
+                    self._verify_200()
+                    self.info_set("daily_claimed", True)
+                    self.claim_pending = False
+                    return
                 self.sleep(0.8)
                 continue
             # 从大世界直接开始领奖（夜航手册已跳过）时先按 ESC 打开主菜单。
@@ -700,6 +678,33 @@ class DnaDailyClaimTask(_DailyOcrMixin, BaseDNATask):
             self.sleep(0.4)
         self.log_info("每日领奖：超时，未确认全部领取")
         raise RuntimeError("每日领奖超时")
+
+    def _verify_200(self):
+        """点击后只核对这一笔，弱提示不触发导航、重复领取或外层重试。"""
+        deadline = time.monotonic() + 6
+        blank_closed = False
+        while time.monotonic() < deadline:
+            texts = self._refresh_texts()
+            names = {"".join(name.split()) for name in self._names(texts)}
+            if any(word in name for name in names for word in ("网络错误", "连接中断", "连接失败", "请求超时")):
+                break
+            if "获得物品" in names:
+                self.click_relative(0.5, 0.88, after_sleep=1.0)
+                self.log_info("每日领奖：已确认获得物品。")
+                return
+            # 实机已领取时，点击该档直接打开「奖励一览」。排除普通说明中的同名片段。
+            if REWARD_LIST in names:
+                self.click_relative(*COORD_REWARD_LIST_CLOSE, after_sleep=0.6)
+                self.log_info("每日领奖：200 档已领取，关闭奖励一览。")
+                return
+            if any(re.fullmatch(r"200档?(?:今日)?已领取", name) for name in names):
+                self.log_info("每日领奖：200 档显示已领取。")
+                return
+            if not blank_closed and self._handle_blank(texts):
+                blank_closed = True
+                self.log_info("每日领奖：已关闭提示，继续核对 200 档。")
+            self.sleep(0.4)
+        raise RuntimeError("200 档已点击，未识别到账，待核验")
 
     def _is_memo_page(self, names):
         return any(

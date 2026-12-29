@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QObject, Signal, Slot
 
 from ..games import get_game
@@ -127,6 +129,8 @@ class ChildLaunchWorker(QObject):
         self.last_frame = None
         self.last_frame_at = None
         self.last_stage = ""
+        self.last_progress = ""
+        self.update_notice = ""
         self.ok = False
         self.cancelled = False
         self.error = ""
@@ -145,7 +149,14 @@ class ChildLaunchWorker(QObject):
 
             def notice(message):
                 if message and "超时" not in message and "失败" not in message:
-                    self.last_stage = str(message)[:150]
+                    stage = str(message)[:150]
+                    stamped = time.strftime("%H:%M:%S ") + stage
+                    if stage.startswith("子会话更新延期"):
+                        self.update_notice = stamped
+                    elif self.last_stage != stage:
+                        self.last_stage = stage
+                        if "等待" not in stage and "按钮就绪度" not in stage:
+                            self.last_progress = stamped
                 self.log.emit(message)
 
             payload = manager.run_step(
@@ -195,6 +206,8 @@ class ChildLaunchExecutor(LauncherStepExecutor):
             self.last_frame = self.worker.last_frame
             self.last_frame_at = self.worker.last_frame_at
             self.last_stage = self.worker.last_stage
+            self.last_progress = self.worker.last_progress
+            self.update_notice = self.worker.update_notice
         super()._on_worker_finished(ok)
 
     def _create_worker(self) -> ChildLaunchWorker:

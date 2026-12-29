@@ -1044,11 +1044,11 @@
   },
   "frozen_trees": {
     "ap/vendor": "966:d733d4e677a55652df8ac88008163fbd249f21a62a4c561d08ab512d0ef4d864",
-    "dna/engine": "24:c0560f9144ec3a1d89f7963bef7a2f30eb8c33107f0299f930d2d9c46f55aec2",
+    "dna/engine": "24:62c00e8ed56f3fc2bca25383deff7c5cbd308b1c0d03456a462048463d71e6d6",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
     "nte/combat_vendor": "203:2b3f800916ac5c25e66e2df2f52c274f812c0c0fca0185fc260a754f7fb0ba41",
-    "sp/vendor": "742:b169135fe664747b0ed9c653938d52de7f724792b72498f06ce8a4f921b8c2cd",
-    "ww/engine": "481:fb6b6534cb58aea9d986b6f5773816b3f758f234137e28ffedb27dada7df9d9b"
+    "sp/vendor": "742:cb39b3cfdecc78183a791a8068e0c8cc134f904df674ed3bbb541f23a6e46b4f",
+    "ww/engine": "481:5f482db2928e4146f6ac21b94414f8898057fd27b634fae25f2f274f23cdad31"
   },
   "log_translation": {
     "dna_engine_runner": [

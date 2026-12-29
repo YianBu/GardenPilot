@@ -13,6 +13,43 @@ from garden_pilot.dna import engine_config, engine_main, settings
 from gpcore.device.capture_methods import browser
 
 
+class DailyReceiptTests(unittest.TestCase):
+    def simulate(self, *after):
+        from garden_pilot.dna.engine import daily
+        cls = daily.DnaDailyClaimTask
+        task = SimpleNamespace(click_ui_coord=Mock(), click_relative=Mock(), click_box_random=Mock(),
+                               log_info=Mock(), info_set=Mock(), _open_menu=Mock())
+        for method in ("_names", "_handle_blank", "_click_text", "_is_memo_page", "_verify_200"):
+            setattr(task, method, getattr(cls, method).__get__(task))
+        frames = iter([["全部领取"]] * 3 + list(after))
+        task._refresh_texts = lambda: [SimpleNamespace(name=n) for n in next(frames, [])]
+        tick = 0
+        def advance(delay):
+            nonlocal tick
+            tick += delay
+        task.sleep = advance
+        clock = SimpleNamespace(time=lambda: tick, monotonic=lambda: tick)
+        self.task = task
+        with patch.object(daily, "time", clock):
+            cls.run(task)
+
+    def test_weak_or_network_prompt_never_confirms_or_resubmits(self):
+        for text in ("点击任意处继续", "网络错误", "查看奖励一览说明", "确定"):
+            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "待核验"):
+                self.simulate([text])
+            self.assertTrue(self.task.claim_pending)
+            self.task.info_set.assert_not_called()
+            self.task.click_ui_coord.assert_called_once()
+            self.task._open_menu.assert_not_called()
+
+    def test_delayed_reward_and_already_claimed(self):
+        for text in ("获得物品", "奖励一览", "200 档已领取"):
+            self.simulate(["点击任意处继续"], [], [text, "点击空白处"])
+            self.task.info_set.assert_called_once_with("daily_claimed", True)
+            self.assertFalse(self.task.claim_pending)
+            self.task.click_ui_coord.assert_called_once()
+
+
 class DnaBrowserExitTests(unittest.TestCase):
     def run_daily(self, *, scheduled=False, exit_after=False, stop=False, fail=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

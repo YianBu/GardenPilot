@@ -2,7 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -11,6 +11,31 @@ from tests.vision_fixtures import load_frame
 from gpcore import Box, TaskDisabledException
 from gpcore.feature.FeatureSet import FeatureSet, read_feature_crops
 from src.task.process_feature import process_feature
+
+
+class LoginGuardTests(unittest.TestCase):
+    def test_login_reconnect_and_open_world(self):
+        from src.task.DailyTask import DailyTask, WWOneTimeTask
+        for state in ("stuck", "reconnected", "open_world"):
+            with self.subTest(state=state), patch.object(WWOneTimeTask, "run"):
+                task = Mock(config={})
+                task.leave_realm_after_login.side_effect = lambda: DailyTask.leave_realm_after_login(task)
+                task.wait_until.side_effect = lambda check, **kwargs: check() or check()
+                task.in_world.side_effect = {
+                    "stuck": [False] * 3, "reconnected": [False, True], "open_world": [True],
+                }[state]
+                task.in_realm.return_value = True
+                if state == "stuck":
+                    with self.assertRaisesRegex(RuntimeError, "未确认退出副本"):
+                        DailyTask.run(task)
+                    task._run_step.assert_not_called()
+                    task.run_additional_tasks.assert_not_called()
+                    self.assertFalse(task.step_results[0]["safe"])
+                else:
+                    DailyTask.run(task)
+                    self.assertEqual([c.args[0] for c in task._run_step.call_args_list],
+                                     ["farm", "reward", "mail", "pass"])
+                    self.assertEqual(task.esc_world_confirm.call_count, int(state == "reconnected"))
 
 
 class Recovery(Replay):

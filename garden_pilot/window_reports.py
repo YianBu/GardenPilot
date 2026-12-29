@@ -149,9 +149,13 @@ class ReportsWindowMixin:
             frame = getattr(launcher, "last_frame", None)
             if frame is not None:
                 self.report_recorder.frame(frame, captured_at=getattr(launcher, "last_frame_at", None))
-            else:
-                stage = getattr(launcher, "last_stage", "") or "等待子会话启动器返回状态"
-                self.report_recorder.log("子会话未返回画面，最后阶段：" + stage)
+            if update := getattr(launcher, "update_notice", ""):
+                self.report_recorder.log(update)
+            if progress := getattr(launcher, "last_progress", ""):
+                self.report_recorder.log("最后进展：" + progress)
+            stage = getattr(launcher, "last_stage", "") or "等待子会话启动器返回状态"
+            prefix = "子会话" if frame is not None else "子会话未返回画面，"
+            self.report_recorder.log(prefix + "最后阶段：" + stage)
         self._finish_report("failed", message, blocking=True)
 
     def _finish_report_recorder(

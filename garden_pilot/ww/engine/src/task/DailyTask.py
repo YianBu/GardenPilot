@@ -119,7 +119,12 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
         WWOneTimeTask.run(self)
         self.logged_in = False
         self.ensure_main(time_out=180)
-        self.leave_realm_after_login()
+        if not self.leave_realm_after_login():
+            message = "登录后未确认退出副本并返回大世界，已停止后续任务"
+            self.step_results.append(result(
+                "login", "登录后确认大世界", "failed", message, game="wuthering", safe=False,
+            ))
+            raise RuntimeError(message)
         self._run_step("farm", "体力副本", self.farm_daily)
         self._run_step("reward", "每日奖励", self.claim_daily)
         self._run_step("mail", "邮件", self.claim_mail)
