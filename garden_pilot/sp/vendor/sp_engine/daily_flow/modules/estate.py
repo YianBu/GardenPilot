@@ -191,7 +191,8 @@ class EstateModule:
             title=self.title,
             status=status,
             evidence_level=self.evidence_level,
-            actions=cycle.actions,
+            # 进出页面也计入 cycle.actions，只有领取操作需要和到账次数比较。
+            actions=cycle.mutating_actions,
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
             note=note,

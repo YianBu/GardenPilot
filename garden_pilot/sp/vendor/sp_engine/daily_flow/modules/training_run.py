@@ -22,7 +22,8 @@ from sp_engine.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from sp_engine.daily_flow.ocr import read_region_words
 from sp_engine.daily_flow.template_match import Feature, unique_hit
-from sp_engine.daily_flow.modules.training_entry import ALLOW, RATE, SINGLE, DOUBLE, TrainingSkip, authorized, cost
+from sp_engine.daily_flow.modules.training_entry import (
+    ALLOW, RATE, SINGLE, DOUBLE, NavigationTimeout, NoTrainingWork, TrainingSkip, authorized, cost)
 
 
 # GardenPilot 兼容区：测试模式（不消耗精力）在入场前停止，供 GardenPilot 测试中心核对入场信息。
@@ -121,7 +122,7 @@ class TargetUnavailable(TrainingSkip):
     独立队列只对这一类跳过并继续下一项。"""
 
 
-class LimitReached(TrainingSkip):
+class LimitReached(NoTrainingWork):
     """已核实余额后，因扣费后会低于预留而不入场或不继续导航。属于正常到达上限，不是读数异常；
     一键日常在已核验的场次之后遇到它，与预计值停止一样记为完成。读数冲突、授权变化等仍用 TrainingSkip。"""
 
@@ -751,7 +752,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
             return Scene()
         if direct_only and not receipt.entered:
-            raise TrainingSkip(reason)
+            task.info_set('历练导航超时', f'{target}，等待 {"/".join(sorted(accepted))}，'
+                                       f'最后画面 {last.page if last else "无"}')
+            raise NavigationTimeout(reason)
         raise RuntimeError(reason)
 
     def can_pay():
@@ -1252,7 +1255,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     continue
                 if fresh.page not in routes and fresh.page not in ('unknown','world'):
                     raise RuntimeError('接近目标时页面变化，停止移动')
-                view = wait({prompt} if fresh.page == prompt else routes, 3)
+                view = wait({prompt} if fresh.page == prompt else routes, 3,
+                            reason='接近奖励时指引消失' if reward else '接近历练入口时未确认目标或交互提示')
                 continue
             if reward and search.spent >= SECONDS_CAP:
                 # 补找与重读的用时已达同场上限：不再按此前确认的指引前进或转向。
@@ -1423,7 +1427,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if not can_pay():
             return '未授权精力，未确认快速移动'
         send(view, True)
-        view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32)
+        view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32,
+                    reason='快速移动后未确认历练入口或交互提示')
     view = approach(view, 'gate_walk', 'open_prompt')
     if view.page == 'open_prompt':
         send(view)
@@ -1478,7 +1483,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         minimum = minimum_entry(task)
         if minimum and view.energy is not None and view.energy < minimum:
             task.info_set('历练最低精力', f'入场页精力 {view.energy} 低于下限 {minimum}，未进入')
-            return skip(f'入场前精力 {view.energy} 低于下限 {minimum}，未进入')
+            return skip(f'入场前精力 {view.energy} 低于下限 {minimum}，未进入', LimitReached)
         # 与先前读数（列表、难度页或上场扣减后的预计值）一致，或只比列表、难度页多出自然恢复，才称核实；直接从入场页起步只是单次读数。
         confirmed = baseline is not None and (start_page != 'enter' or expected_energy is not None)
         if below_reserve(view.energy):
@@ -1641,8 +1646,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 def open_session(task, native, lease, *, target, settings, navigable=False, auto_rate=False):
     """一次连续挑战的取帧与守卫。settings() 在设置变化时抛出；队列每项各开一次，识别与守卫不复制。
 
-    返回的 sample(reward=False, *, leaving=False)：leaving 只供独立队列在每次换副本（含第 1 项）和读培养目标列表的导航阶段使用，
-    把副本入口的交互提示或靠近画面改按大世界导航识别，不对该入口做任何操作；其他调用方不传。"""
+    返回的 sample(reward=False, *, leaving=False)：前往历练列表或培养目标列表时用 leaving=True，
+    把副本入口的交互提示或靠近画面改按大世界导航识别，不对该入口做任何操作。"""
     gate = FrameGate()
     deadline = monotonic()+min(900, max(10, int(task.config['总超时（秒）'])))
     features = task.executor.feature_set
@@ -1812,10 +1817,12 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if receipt is not None:
             receipt.planned_runs = policy.runs
         if original_allow and not policy.allows(0):
-            raise TrainingSkip('当前实际精力不足以支付单场，未入场' if direct_only
+            raise LimitReached('当前实际精力不足以支付单场，未入场' if direct_only
                                else '本轮精力预算低于单场费用，未入场；'+TAKEOVER_HINT)
     if prepare:
-        prepare(task, native, lease, journal, session.sample, session.guard)
+        # 上次停在副本门口时，日常仍从大世界打开列表，重新核对目标和精力。
+        start_sample = (lambda: session.sample(leaving=True)) if direct_only else session.sample
+        prepare(task, native, lease, journal, start_sample, session.guard)
     if all_plan_targets is not None:
         # 全部消耗的体力药只能在首次分组前使用一次：补到余额能支付更多场（每瓶+60＝多2份），
         # 之后按更新后的余额分配；后续分组 potions=None。
@@ -1856,7 +1863,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if schedule:
             task.info_set('历练顺序', ' → '.join(schedule))
         if not schedule:
-            raise TrainingSkip(f'当前精力 {energy}，不足单倍 30，未安排全部消耗场次')
+            raise LimitReached(f'当前精力 {energy}，不足单倍 30，未安排全部消耗场次')
         # 同一副本的场次连续成组，由结算页「再来一次」接续；只有切换副本时才回到历练列表重新选目标。
         planned_runs = next((count for _target, count, _odd in battles if count), 0)
         # 末场是否强制单倍只属于本次分配出的这一组，不写到 task 上按目标名复用。
@@ -1872,7 +1879,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     if receipt is not None:
         receipt.planned_runs = policy.runs  # 入场前停止时也显示计划场数
     if original_allow and not policy.allows(0):
-        raise TrainingSkip('当前实际精力不足以支付单场，未入场' if direct_only
+        raise LimitReached('当前实际精力不足以支付单场，未入场' if direct_only
                            else '本轮精力预算低于单场费用，未入场；'+TAKEOVER_HINT)
     if all_plan_targets is None and original_allow:
         refill_policy = policy

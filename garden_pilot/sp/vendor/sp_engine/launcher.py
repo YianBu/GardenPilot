@@ -149,11 +149,13 @@ def restore(hwnd):
     return False
 
 
-def start_game(*, stop_event=None, timeout=600):
+def start_game(*, stop_event=None, timeout=600, on_status=None):
     def stopped():
         return stop_event is not None and stop_event.is_set()
 
     opened = False
+    last_state = ""
+    focus_retries = 0
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if stopped() or game_running():
@@ -163,6 +165,11 @@ def start_game(*, stop_event=None, timeout=600):
             return
         if info.get("ambiguous", False) or "launcher_found" not in info:
             raise RuntimeError(info.get("reason", "无法确认启动器窗口"))
+        state = (info.get("status") or "未找到开始游戏按钮") if info["launcher_found"] else "等待启动器窗口"
+        if state != last_state:
+            last_state = state
+            if on_status:
+                on_status(f"白银之城启动器：{state}")
         if not info["launcher_found"]:
             if not opened and not game_running():
                 path = launcher_path()
@@ -184,14 +191,19 @@ def start_game(*, stop_event=None, timeout=600):
                 if time.monotonic() >= deadline:
                     break
                 result = _launcher_control(invoke=True)
-                if not result.get("invoked", False):
+                if result.get("invoked", False):
+                    return
+                # 这个错误只在按下鼠标之前抛出。重新扫描窗口和按钮，不重试不确定的点击。
+                if result.get("reason") != "click failed: launcher window is not in front" or focus_retries >= 2:
                     raise RuntimeError(result.get("reason", "启动器点击失败"))
-                return
+                focus_retries += 1
+                if on_status:
+                    on_status(f"启动器尚未置前，重新确认开始按钮（{focus_retries}/2）")
         if stop_event is None:
             time.sleep(1)
         elif stop_event.wait(1):
             return
-    raise RuntimeError("启动器未就绪，请检查登录或更新进度")
+    raise RuntimeError(f"启动器等待超时，最后状态为{last_state or '未识别'}")
 
 
 def game_geometry():

@@ -37,11 +37,9 @@ class SpEngineTask(PilotTask):
         self.status("启动引擎")
         if self.key == "sp_coffee":
             self.status("咖啡工坊")
-        elif self.key in ("sp_hotel", "sp_weekly_review"):
-            # 周常任务由每日队列补跑时以任务名推进步骤。
-            self.status(self.name)
-        elif self.key != "sp_daily":
-            # 附加任务以自身名称作为步骤状态，运行台据此推进执行流程。
+        elif self.key == "sp_daily":
+            self.status("历练")
+        else:
             self.status(self.name)
         started = datetime.now() if self.key == "sp_weekly_review" else None
         result = run_sp_task(
@@ -66,7 +64,7 @@ class SpEngineTask(PilotTask):
         )
         self.evidence = str(info.get("任务结果") or "")
         if info.get("另有待核验记录"):
-            self.log_info("另有历史待核验记录，请在「待核验记录」单独核对：" + "、".join(info["历史锁定项目"]))
+            self.log_info("本轮另有未确认的操作：" + "、".join(info["历史锁定项目"]))
         if self.key == "sp_roam" and info.get("结果 · 足迹补满"):
             self.evidence += f" · 足迹补满 {info['结果 · 足迹补满']}"
         if self.key == "sp_coffee":
@@ -96,6 +94,9 @@ class SpEngineTask(PilotTask):
             message = str(result.get("error") or "任务未完成")
             self.status("失败：" + message[:60])
             raise RuntimeError(f"{self.name}未完成：{message}")
+        if self.step_results and all(row["outcome"] == "empty" for row in self.step_results):
+            self.result_state = "empty"
+            self.evidence = "；".join(row["evidence"] for row in self.step_results).removesuffix("，已回到主菜单，继续下一项")
         self.status("已完成")
         self.log_info(f"{self.name}结束")
 

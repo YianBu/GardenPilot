@@ -33,9 +33,8 @@ SP_TASKS: tuple[TaskSpec, ...] = (
         key="sp_daily",
         name="白银之城每日",
         description=(
-            "一键日常：每日主任务先跑重案回顾（每周最多 3 次，本周做完即跳过），"
-            "再跑培养目标 / 所选分类副本，最后按勾选依次执行"
-            "城市地产、邮件、城中漫游/足迹与侦探行令附加任务；不保存执行报告。"
+            "按当天安排运行旅馆或重案回顾与历练，再执行勾选的附加任务、免费奖励和到期的咖啡工坊。"
+            "启用足迹补满时，城中漫游排在最后。"
         ),
         badge="日常",
         group="每日任务",
@@ -200,6 +199,7 @@ SP_TEST_SPECS: tuple[TestSpec, ...] = (
 
 class SpModule(BaseGameModule):
     key = "sp"
+    retry_from_game_state = True
     profile = SP
     plan_lane = "client"
     keeps_window_size = True
@@ -217,7 +217,7 @@ class SpModule(BaseGameModule):
             (
                 "sp_daily",
                 "白银之城每日",
-                "白银之城每日：先跑重案回顾（每周最多 3 次，本周打完即跳过），再按培养目标或所选分类副本刷本，之后按勾选执行城市地产、邮件、城中漫游/足迹、侦探行令附加任务。",
+                SP_TASKS[0].description,
             ),
         )
 
@@ -236,6 +236,12 @@ class SpModule(BaseGameModule):
         return SP_DAILY_KEYS
 
     daily_alias = "sp_training"
+
+    def allows_scheduled(self, key, now) -> bool:
+        from ..daily_progress import done_steps
+        from ..sp.settings import remaining_daily_actions
+
+        return bool(remaining_daily_actions([key], done_steps(self.key, now=now)))
 
     def daily_actions(self) -> list[str]:
         from ..daily_progress import done_steps
@@ -290,7 +296,13 @@ class SpModule(BaseGameModule):
 
         page = SpPage()
         page.run_requested.connect(window.start)
-        page.stop_requested.connect(window.stop)
+        def stop_board(board):
+            if board is page.daily:
+                window.stop_all()
+            else:
+                window.stop(board)
+
+        page.stop_requested.connect(stop_board)
         page.snapshot_requested.connect(window.snapshot)
         return page
 
@@ -306,11 +318,6 @@ class SpModule(BaseGameModule):
 
     def start_hotkey(self, window, page) -> None:
         window._hotkey_start_board(window._current_board())
-
-    def open_pending_review(self, parent):
-        from ..sp.ui.pending import open_pending
-
-        open_pending(parent)
 
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult

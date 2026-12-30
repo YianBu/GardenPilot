@@ -622,10 +622,12 @@ class DailyUnifiedTask(BaseSPTask):
         self.info_set(HEADLINE, line)
         # 仅传递核验所需字段。整轮结论可能同时包含其他模块的旧锁定。
         self.info["分项执行状态"] = {
+            "status": report.overall_status,
             "locks": [name.removesuffix("记录") for name in report.locks.values()],
             "actions": report.action_count,
             "verified": report.verified_count,
             "home": report.returned_home is True,
+            "menu": report.returned_menu is True,
             "stopped": report.round_stopped,
             "states": {item.display_name(): item.status.value for item in report.modules},
         }

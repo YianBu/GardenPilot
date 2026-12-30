@@ -48,7 +48,7 @@ class ProgressViews(TestCase):
         self.assertEqual(result, (datetime(2026, 12, 30, 18, 30), "早"))
         self.assertIn("相同任务组合", reasons[0])
 
-    def test_uncertain_action_offers_review_instead_of_retry(self):
+    def test_sp_retry_reads_current_game_state(self):
         window = Preview()
         self.addCleanup(window.deleteLater)
         window.samples = [Plan("p", "每日任务", "06:00", self.keys)]
@@ -57,15 +57,14 @@ class ProgressViews(TestCase):
         with (patch.object(window_schedule, "load_one_off_plans", return_value=[]),
               patch.object(window_schedule, "load_history", return_value=[entry]),
               patch.object(window_schedule, "latest_plan_result", return_value=None),
-              patch.object(window, "_start_background_plan") as start,
-              patch.object(type(app.REGISTRY.get("sp")), "open_pending_review") as review):
+              patch.object(window, "_apply_one_off_skips", return_value=["sp_daily"]),
+              patch.object(window, "_start_background_plan", return_value=True) as start):
             window.show_page(0)
             panel = window.progress_panel
-            self.assertFalse(panel.retry_key)
-            self.assertEqual(panel.retry.text(), "前往核验")
+            self.assertEqual(panel.retry_key, "sp_daily")
+            self.assertEqual(panel.retry.text(), "重试白银之城")
             panel.retry.click()
-            review.assert_called_once()
-            start.assert_not_called()
+            start.assert_called_once_with(["sp_daily"], "重试白银之城", retry_daily=True)
 
     def test_daily_running_uses_recorded_keys_without_inventing_weekly_entry(self):
         from garden_pilot.orchestration.plan import report_keys

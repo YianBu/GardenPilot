@@ -25,6 +25,44 @@ def _box(name, x=10, y=10, width=30, height=30):
 
 
 class ReputationPageTests(unittest.TestCase):
+    def test_missing_row_after_reward_overlay_finishes_without_reclick(self):
+        from sp_engine.daily_flow.modules import pc_cycle, reward_cycle
+
+        frame = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        task = mock.Mock()
+        words = {72: [_box("44")], 60: [_box("已领取", 120, 15, 78, 34)]}
+        task.ocr.side_effect = lambda frame, **kw: words.get(frame.shape[0], [])
+        hit = lambda name, *a: name == "rep_current"
+        done = menu_rewards.read_reputation(frame, task, hit)
+        self.assertEqual(done.payload, ("done", 44, None, None))
+        self.assertEqual([t.key for t in done.targets], [menu_rewards.ESC])
+
+        words[60] = [_box("领取", 140, 15, 40, 34)]
+        frame[980:1000, 1464:1616] = 255
+        self.assertIsNone(menu_rewards.read_reputation(frame, task, hit).target("rep_claim"))
+        words[103] = [_box("44")]
+        ready = menu_rewards.read_reputation(frame, task, hit)
+        menu = menu_rewards.page(MENU, (menu_rewards.Target("rep_entry", (960, 210)),), (44,))
+        popup = menu_rewards.Snapshot(pc_cycle.OVERLAY, (menu_rewards.Target(pc_cycle.CLOSE, (960, 910)),))
+        home = menu_rewards.page(menu_rewards.HOME)
+
+        for sequence, expected in [([ready, popup, done, home], 1), ([done, home], 0)]:
+            frames = iter(sequence)
+            def stable(predicate, **kw):
+                view = next(frames)
+                self.assertTrue(predicate(view), view)
+                return view
+
+            send = mock.Mock(return_value=types.SimpleNamespace(token="token", dispatched=True))
+            counts = reward_cycle.Counts()
+            result = pc_cycle.run_pc(menu_rewards.ReputationModule(), menu, task, mock.Mock(),
+                                     counts, stable, send, mock.Mock())
+            self.assertTrue(result.returned_home)
+            self.assertEqual((counts.actions, counts.verified), (expected, expected))
+            keys = [c.args[1] for c in send.call_args_list]
+            self.assertEqual(keys.count("rep_claim"), expected)
+            self.assertNotIn("rep_level", keys)
+
     def test_page_header_falls_back_to_ocr_when_template_misses(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         # 领取按钮两侧底色：亮 = 可领取

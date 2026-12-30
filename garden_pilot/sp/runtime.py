@@ -370,6 +370,7 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
     info["已安全返回"] = False
     info.pop("只锁定本项", None)
     home = data.get("home", "返回主界面 是" in summary) and not data.get("stopped")
+    returned = home or (data.get("menu") is True and not data.get("stopped"))
     locked = bool(rows) and all(
         states[name] == "skipped_pending" if name in states else
         text.startswith("已跳过：") and ("待核验" in text or "只锁定" in text)
@@ -395,14 +396,25 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
         result.update(ok=False, error=headline or summary or "本项有待核验记录")
     elif failed or unclear or outstanding:
         info["待核验"] = unclear or outstanding
+        if failed and returned and not unclear and actions == verified == 0 and (
+            data.get("status") == "failed" or target == _DAILY_TARGETS["training"]
+        ):
+            info["已安全返回"] = True
         message = "；".join(details) or headline or summary
         if details:
             info["任务结果"] = message
         result.update(ok=False, error=message)
-    elif (settled and info["另有待核验记录"] and home and actions is not None and actions == verified
+    elif (settled and info["另有待核验记录"] and returned and actions is not None and actions == verified
           and (data or "其他项目已继续执行" in headline)):
         info.update(已安全返回=True, 待核验=False, 任务结果=summary.replace("结果待核验", "完成", 1))
         result.update(ok=True, error="")
+    elif "status" in data:
+        # 主菜单和大世界均可交接。主任务和子项共用引擎结论，不从摘要中的「完成」猜测。
+        if data["status"] == "completed" and settled and returned and actions == verified:
+            info.update(已安全返回=True, 待核验=False)
+        else:
+            info["待核验"] = data["status"] in ("uncertain", "unconfirmed")
+            result.update(ok=False, error="；".join(details) or headline or summary or "未确认本项执行结果")
     elif "· 完成 ·" in summary and not any(hint in summary for hint in _DAILY_FAILURE_HINTS):
         info.update(已安全返回=home, 待核验=False)
     else:
@@ -639,19 +651,22 @@ def run_sp_task(
                 # 冷启动停在标题画面：初始化失败必须明确失败，不能继续执行任务操作。
                 raise RuntimeError(message) from exc
 
+    from sp_engine.daily_flow.journal import task_receipts
+
     try:
-        result = vendor_engine.run_headless_task(
-            label=f"白银之城-{_label}",
-            task_class=task_class,
-            config=config,
-            prepare=prepare,
-            on_log=on_log,
-            on_status=on_status,
-            stop_requested=stop_requested,
-            log_path=engine_config.ENGINE_LOG,
-            max_seconds=max_seconds,
-            idle_timeout=idle_timeout,
-        )
+        with task_receipts():
+            result = vendor_engine.run_headless_task(
+                label=f"白银之城-{_label}",
+                task_class=task_class,
+                config=config,
+                prepare=prepare,
+                on_log=on_log,
+                on_status=on_status,
+                stop_requested=stop_requested,
+                log_path=engine_config.ENGINE_LOG,
+                max_seconds=max_seconds,
+                idle_timeout=idle_timeout,
+            )
     finally:
         # 上游只在首个任务真正执行时还原 _prepare_task_for_run；任务未跑起来时
         # 在这里还原，避免同一进程的下一次运行叠加标题页钩子。

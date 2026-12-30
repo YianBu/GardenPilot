@@ -23,13 +23,13 @@ ENGINE_ERROR_LOG = LOG_DIR / "sp_engine_error.log"
 RUNTIME_DIR = Path(__file__).resolve().parents[1] / "runtime"
 
 # GardenPilot 任务 key → (vendor 模块, 类名, 显示名, 运行模式)
-# 运行模式：daily = 一键日常全部启用项；module:<id> = 仅运行该功能模块；
+# 运行模式：daily 是计划展开后的历练步骤；module:<id> 是独立功能模块；
 # coffee = 咖啡工坊独立活动任务。
 TASK_CLASSES: dict[str, tuple[str, str, str, str]] = {
     "sp_daily": (
         "sp_engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
-        "一键日常",
+        "历练",
         "daily",
     ),
     "sp_estate": (

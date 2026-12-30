@@ -1429,6 +1429,9 @@ def check_sp_module_specs() -> None:
         def stop(self, *_args) -> None:
             self.calls.append("stop")
 
+        def stop_all(self) -> None:
+            self.calls.append("stop_all")
+
         def snapshot(self, *_args) -> None:
             self.calls.append("snapshot")
 
@@ -1437,6 +1440,13 @@ def check_sp_module_specs() -> None:
     assert page is not None and page.primary_board is page.daily
     page.primary_board.run_requested.emit(page.primary_board)
     assert host.calls == ["start"]
+    button = page.daily.start_button
+    page.daily.set_running(True)
+    assert button.isEnabled() and button.text() == "全部停止"
+    button.click()
+    page.daily.set_running(False)
+    assert button.text() == "运行任务"
+    assert host.calls == ["start", "stop_all"]
     assert [button.text() for button in page.tab_buttons] == [
         "日常任务",
         "周常任务",

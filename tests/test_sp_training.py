@@ -79,6 +79,21 @@ class TrainingPlanTests(unittest.TestCase):
         self.assertIn("PREVIEW_ONLY", source)
         self.assertIn("停在入场前（未消耗精力）", source)
 
+    def test_structured_handoff_overrides_misleading_summary(self):
+        for status, state, stopped, actions, verified, ok, safe in [
+            ("completed", "skipped_no_work", False, 0, 0, True, True),
+            ("failed", "failed", False, 0, 0, False, True),
+            ("failed", "failed", True, 0, 0, False, False),
+            ("completed", "completed", False, 1, 0, False, False),
+            ("partial", "partial", False, 1, 1, False, False),
+            ("not_returned", "not_returned", True, 0, 0, False, False),
+        ]:
+            info = {"任务结果": "一键日常 · 完成 · 返回主界面 否", "结果 · 邮件": "已完成",
+                    "分项执行状态": {"status": status, "states": {"邮件": state}, "stopped": stopped,
+                                 "actions": actions, "verified": verified, "home": False, "menu": True}}
+            result = _daily_outcome(dict(ok=True, info=info), "邮件")
+            self.assertEqual((result["ok"], info["已安全返回"]), (ok, safe), state)
+
     def test_daily_outcome_reads_new_report_keys(self):
         ok = {"任务结果": "一键日常 · 完成 · 动作 2 / 已核验 2 · 返回主界面 是"}
         result = _daily_outcome(dict(ok=True, info=ok))
@@ -105,6 +120,53 @@ class TrainingPlanTests(unittest.TestCase):
 
 
 class PendingRecordOutcomeTests(unittest.TestCase):
+    def test_new_run_uses_fresh_receipts_after_interruption(self):
+        from sp_engine.daily_flow import journal
+        from sp_engine.daily_flow.contracts import ActionPlan
+
+        plan = ActionPlan("weekly_review", "weekly_reward", "告别与焚毁",
+                          "weekly_claim_confirm", "精力减少60", mutating=True)
+        with self.assertRaisesRegex(RuntimeError, "模拟中断"), journal.task_receipts():
+            root = journal.ActionJournal()
+            weekly = root.for_module("weekly_review")
+            self.assertNotEqual(weekly.path.parent, engine_config.CONFIGS_DIR)
+            token = weekly.begin(plan)
+            weekly.mark_uncertain(token, "未确认回到大世界")
+            self.assertTrue(journal.ActionJournal().for_module("training").has_pending())
+            journal.estate_lock_path().write_text("旧地产记录", encoding="utf8")
+            raise RuntimeError("模拟中断")
+        self.assertFalse(root.path.parent.exists())
+        with journal.task_receipts():
+            fresh = journal.ActionJournal()
+            self.assertNotEqual(root.path, fresh.path)
+            self.assertFalse(journal.estate_lock_path().exists())
+            self.assertFalse(fresh.for_module("weekly_review").has_pending())
+            self.assertFalse(fresh.for_module("training").has_pending())
+            self.assertEqual(journal.list_pending_records(fresh), [])
+
+    def test_estate_navigation_does_not_count_as_unverified_claims(self):
+        from sp_engine.daily_flow.modules.estate import EstateCycleResult, EstateModule
+        from sp_engine.daily_flow.report import DailyReport
+        from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+
+        for claims in (0, 1):
+            cycle = EstateCycleResult("地产", True, None, actions=6 + claims,
+                                      mutating_actions=claims, verified_actions=claims)
+            row = EstateModule()._result(cycle, SimpleNamespace(home=True))
+            self.assertEqual((row.actions, row.verified_actions), (claims, claims))
+            report = DailyReport.create()
+            report.modules = [row]
+            report.action_count, report.verified_count = row.actions, row.verified_actions
+            report.returned_home = True
+            report.finish("completed")
+            info = {"任务结果": report.summary()}
+            task = SimpleNamespace(info=info, info_set=info.__setitem__, log_warning=Mock())
+            DailyUnifiedTask.show_results(task, report)
+            result = _daily_outcome(dict(ok=True, info=info), "城市地产")
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(info["已安全返回"])
+            self.assertFalse(info["待核验"])
+
     LOCKED_HEADLINE = ("一键日常 · 待核验｜提交结果不明：已锁定城市地产｜建议：先在游戏内核对，"
                        "再到白银之城每日页的「待核验记录」处理这一笔，核对前不要重复领取")
     CONTINUED_HEADLINE = ("一键日常 · 待核验｜提交结果不明：已锁定城市地产，其他项目已继续执行｜"
@@ -269,6 +331,80 @@ class PendingRecordOutcomeTests(unittest.TestCase):
 
 
 class GoalTrainingTests(unittest.TestCase):
+    def test_only_confirmed_no_work_can_be_skipped_before_entry(self):
+        cases = [
+            (training.TrainingSkip("未读到当前精力"), ModuleStatus.FAILED),
+            (training.TrainingSkip("未读到培养目标列表"), ModuleStatus.FAILED),
+            (training.NotFromList("未从列表出发"), ModuleStatus.FAILED),
+            (training.LimitReached("精力不足"), ModuleStatus.SKIPPED_NO_WORK),
+        ]
+        for problem, status in cases:
+            with self.subTest(problem=problem):
+                module, task, native, lease, gateway = self.make()
+                with patch.object(training_goal, "choose", return_value="纯化实验"), \
+                        patch.object(training, "run_training", side_effect=problem), \
+                        patch.object(daily_training.training_return, "back", return_value="world") as back:
+                    result = module.run(task, lease, gateway, keep_menu=True)
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.actions, 0)
+                self.assertEqual(back.call_args.kwargs["keep_menu"], status == ModuleStatus.SKIPPED_NO_WORK)
+
+    def test_gate_uses_world_and_matching_dungeon_when_h_is_missing(self):
+        from sp_engine.daily_flow.modules import training_nav, training_targets
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = Mock()
+        hit = lambda name, *args: name == "hud_j"
+        words = [SimpleNamespace(text=text) for text in ("英雄的道路", "手法积累")]
+        with patch.object(training_targets, "_read", return_value=words), \
+                patch.object(training_nav, "read_pc") as read_pc:
+            read_pc.return_value.page = training_nav.HOME
+            gate = training_targets.recognize(frame, task, hit, "英雄的道路")
+            self.assertEqual(gate.page, "gate_walk")
+            self.assertEqual(training_targets.recognize(frame, task, hit, "燃烧实验").page, "unknown")
+            read_pc.return_value.page = training_nav.MENU
+            self.assertEqual(training_targets.recognize(frame, task, hit, "英雄的道路").page, "unknown")
+
+        _, task, native, lease, gateway = self.make(("英雄的道路",))
+        task._garden_preview_only = True
+        # 传送后已确认入口，发出移动前又有一帧丢标，须重新认到入口才可按 W。
+        frames = ([Scene("list", (100, 200), 66)] * 3 + [Scene("travel", (1600, 990))] * 3
+                  + [gate, gate, Scene()] + [gate] * 3 + [Scene("open_prompt")] * 3
+                  + [Scene("enter", (1620, 984), 66, 5)] * 2)
+        with self.assertRaises(training.TrainingPreview):
+            training.execute(task, native, lease, gateway.journal, Mock(side_effect=frames), Mock(),
+                             target="英雄的道路", direct_only=True, auto_rate=True)
+        self.assertEqual([call.args[0] for call in native.click_client.call_args_list],
+                         ["training_list", "training_travel"])
+        self.assertEqual([call.args[0] for call in native.activity_keys.call_args_list], [("w",), ("f",)])
+        gateway.journal.begin.assert_not_called()
+
+    def test_fallback_navigation_timeout_is_failure_despite_safe_return(self):
+        module, task, native, lease, gateway = self.make(("英雄的道路",))
+        reason = "接近历练入口时未确认目标或交互提示"
+        def lose_gate(task, native, lease, journal, *, target, receipt, **kw):
+            frames = iter([Scene("list", (100, 200), 66)] * 3 + [Scene("travel", (1600, 990))] * 3
+                          + [Scene("gate_walk")] * 2)
+            with patch.object(training, "monotonic", side_effect=iter(range(100))):
+                training.execute(task, native, lease, journal, lambda reward: next(frames, Scene()), Mock(),
+                                 target=target, receipt=receipt, direct_only=True, auto_rate=True)
+
+        with patch.object(training_goal, "choose", side_effect=training_goal.NoGoal("无目标")), \
+                patch.object(training, "run_training", side_effect=lose_gate), \
+                patch.object(daily_training.training_return, "back", return_value="world"):
+            result = module.run(task, lease, gateway)
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertTrue(result.returned_home)
+        self.assertEqual(result.actions, 0)
+        native.activity_keys.assert_not_called()
+        self.assertIn(reason, result.note)
+        info = {"任务结果": "一键日常 · 有模块失败 · 动作 0 / 已核验 0 · 返回主界面 是",
+                "结果 · 历练 · 英雄的道路": "失败：" + result.note}
+        outcome = _daily_outcome(dict(ok=True, info=info), "历练")
+        self.assertFalse(outcome["ok"])
+        self.assertTrue(outcome["info"]["已安全返回"])
+        self.assertIn(reason, outcome["error"])
+
     def make(self, targets=("实战锻炼",)):
         config = _plan_config(targets, **{training_goal.GOAL: True, training_goal.ONLY: False})
         journal = SimpleNamespace(assert_clear=Mock(), has_pending=Mock(return_value=False),
@@ -501,6 +637,68 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertIn("本次未领取", info[gw.PROGRESS_KEY])
         self.assertIn("精力 45 不足单次消耗 60", result.note)
 
+    def test_uncertain_review_does_not_report_rewards_as_unclaimed(self):
+        gw, module, task, lease, gateway, info = self.make()
+        with patch.object(module, "_world_energy", return_value=240), \
+                patch.object(gw.weekly_review_runner, "WeeklyReviewModule") as single:
+            single.return_value.run.return_value = module._result(
+                ModuleStatus.UNCERTAIN, "未确认回到大世界", home=False, actions=1)
+            result = module.run(task, lease, gateway)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(info[gw.DONE_KEY], "否")
+        self.assertIn("待核验", info[gw.PROGRESS_KEY])
+        self.assertNotIn("未领取", info[gw.PROGRESS_KEY])
+        single.return_value.run.assert_called_once()
+
+    def test_weekly_return_requires_matching_detail_charge_and_world(self):
+        from sp_engine.daily_flow.modules import weekly_review_runner as runner
+        from sp_engine.daily_flow.modules.reward_types import Snapshot, OVERLAY
+        from sp_engine.daily_observation import Balance
+
+        task, native, guard = Mock(), Mock(), Mock()
+        entry = runner.WeeklyView("告别与焚毁", 3, 3)
+        after = runner.WeeklyView(entry.title, 2, 3)
+        panel = runner.ClaimPanel(240, 240, 60)
+
+        def detail(view=after, energy=180, cap=240, button="进入历练", page=runner.REWARD_UNKNOWN):
+            return SimpleNamespace(page=page, view=view, button=button,
+                                   balance=Balance(energy, cap) if energy is not None else None)
+
+        home = detail(view=None, energy=None, page=runner.HOME)
+        transition = detail(view=None, button="")
+        valid = detail()
+        direct = detail(view=None, page=runner.HOME, energy=182)
+        cases = [
+            ("转场后退出", [transition, transition, valid, valid, valid, home, home], 180, 1),
+            ("直接返回", [direct, direct], 182, 0),
+            ("未退出不补按", [valid] * 10, None, 1),
+            ("非连续详情", [valid, transition] * 3, None, 0),
+            ("旧次数", [detail(entry)] * 2, None, 0),
+            ("其他副本", [detail(runner.WeeklyView("永恒与瞬息", 2, 3))] * 2, None, 0),
+            ("缺按钮", [detail(button="")] * 2, None, 0),
+            ("弹窗遮挡", [detail(page=OVERLAY)] * 2, None, 0),
+            ("精力未扣", [detail(energy=240)] * 2, None, 0),
+            ("精力上限变化", [detail(cap=360)] * 2, None, 0),
+            ("精力未读到", [home, home], None, 0),
+        ]
+        for label, frames, expected, escapes in cases:
+            with self.subTest(label=label), \
+                    patch.object(runner, "CLAIM_RETURN_WORLD_FRAMES", 6), \
+                    patch.object(runner, "read_pc", side_effect=lambda f, *_: Snapshot(f.page)), \
+                    patch.object(runner, "read_weekly_view", side_effect=lambda _, f: f.view), \
+                    patch.object(runner, "_joined", side_effect=lambda _, f, region: f.button), \
+                    patch.object(runner, "_balance_span", side_effect=lambda _, f: f.balance), \
+                    patch.object(runner, "_claim_world_energy", return_value=None):
+                native.reset_mock()
+                guard.reset_mock()
+                stream = iter(frames)
+                amount, note = runner._return_after_claim(
+                    task, native, lambda: next(stream, transition), guard, entry, panel)
+                self.assertEqual(amount, expected, note)
+                self.assertEqual(native.send_reward_esc.call_count, escapes)
+                self.assertEqual(guard.call_count, escapes)
+                native.click_client.assert_not_called()
+
     def test_weekly_prompt_requires_no_reward_warning_and_cancel_on_left(self):
         from sp_engine.daily import Word
         from sp_engine.daily_flow.modules import weekly_review_runner as runner
@@ -692,6 +890,34 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(task.config["永恒与瞬息次数"], 3)
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
 
+    def test_weekly_reads_second_goal_page_without_ordinary_training_permissions(self):
+        from garden_pilot.sp.runtime import weekly_review_config
+        from garden_pilot.sp.settings import SpSettings
+        from sp_engine.daily_flow.modules import training_nav
+
+        config = weekly_review_config(SpSettings(training_by_goal=True, training_goal_only=True))
+        _, _, task, lease, gateway, info = self.make(**config)
+        task.executor.feature_set = Mock()
+        native = Mock()
+        native.goal_scroll.return_value = 2
+        self.assertFalse(training.authorized(task))
+        samples = [Scene("world")] * 3 + [Scene("menu", (310, 250))] * 3 + [Scene("list")] * 2
+        session = Mock()
+        session.sample.side_effect = samples
+        first = training_goal.Goal("goal", only=True, rows=(("英雄的道路", 450),))
+        second = training_goal.Goal("goal", only=True, weekly=("告别与焚毁",))
+        with patch.object(training_goal, "open_session", return_value=session), \
+                patch.object(training_goal, "read_frame"), \
+                patch.object(training_goal, "read_goal", side_effect=[first, first, second, second]), \
+                patch.object(training_goal, "leave", return_value=True) as leave:
+            picked = training_goal.prefer_weekly(task, native, lease, gateway.journal, training_nav.prepare)
+        self.assertEqual(picked, "告别与焚毁")
+        self.assertEqual(native.send_reward_point.call_args.args[0], "roam_entry")
+        native.goal_scroll.assert_called_once()
+        native.click_client.assert_not_called()
+        leave.assert_called_once()
+        self.assertFalse(training.authorized(task))
+
     def test_goal_rows_constant_and_weekly_task_uses_garden_module(self):
         from sp_engine.daily_flow.modules import garden_weekly_review
         from sp_engine.tasks import WeeklyReviewTask as task_module
@@ -798,6 +1024,30 @@ class TrainingCombatTests(unittest.TestCase):
             check_exit_policy=Mock(), info_set=self.info.__setitem__, sleep=Mock(), ocr=Mock(return_value=[]),
             config=_plan_config(("实战锻炼",)),
         )
+
+    def test_hotel_room_hud_shift_and_blur_still_require_combat(self):
+        from sp_engine.daily_flow.modules import hotel_fight, fight_icon
+        import cv2
+
+        frame = self.board("combat_clock")
+        for key in ("combat_e_key", "combat_lock_hint"):
+            self.board(key)
+            feature = self.features.feature_dict["sp_auto_" + key]
+            x, y = feature.x + 66, feature.y + 6
+            h, w = feature.mat.shape[:2]
+            frame[y:y+h, x:x+w] = feature.mat
+        frame = cv2.GaussianBlur(frame, (5, 5), 1.25)
+        def read(image):
+            return hotel_fight.RoomPlayer().step(image, self.task, combat.frame_hit(image, self.features))["page"]
+        with patch.object(fight_icon, "visible", return_value=True), \
+                patch.object(fight_icon, "cleared", return_value=False), \
+                patch.object(fight_icon, "simple_mode", return_value=True):
+            self.assertEqual(read(frame), "combat")
+            for x, y, r, b in [(870, 140, 999, 214), (1740, 870, 1855, 928), (1780, 528, 1920, 580)]:
+                missing = frame.copy()
+                missing[y:b, x:r] = 60
+                self.assertNotEqual(read(missing), "combat")
+        self.assertNotEqual(read(frame), "combat")
 
     def test_single_counter_and_training_player(self):
         fields = ("combat_objective_light", "combat_single_active")

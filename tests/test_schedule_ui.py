@@ -118,6 +118,35 @@ class ScheduleUiTests(TestCase):
         window._sync_once_status(datetime(2026, 12, 30))
         self.assertEqual(label.text(), "已执行")
 
+    def test_run_button_switches_in_place_and_restores_retry(self):
+        for large in (True, False):
+            plan = Plan("p", "每日任务", "07:30", ["sp_daily"])
+            card = ScheduleCard(plan, {"outcome": "failed"}, large=large)
+            self.addCleanup(card.deleteLater)
+            events = []
+            card.run_requested.connect(lambda p: events.append(p.id))
+            card.stop_all_requested.connect(lambda: events.append("stop"))
+            button = card.run_button
+            card.show()
+            self.qt.processEvents()
+            initial_size = button.size()
+            button.click()
+            card.set_running(True)
+            card.set_run_hint("本次运行 1 款")
+            self.qt.processEvents()
+            self.assertIs(button, card.run_button)
+            self.assertEqual(button.size(), initial_size)
+            self.assertTrue(button.isEnabled() and button.isVisible())
+            self.assertEqual(button.text(), "全部停止")
+            self.assertIn("停止", button.toolTip())
+            button.click()
+            card.set_running(False)
+            self.assertEqual(button.text(), "重新运行")
+            self.assertIn("本次运行 1 款", button.toolTip())
+            button.click()
+            self.assertEqual(events, ["p", "stop", "p"])
+            card.hide()
+
     def test_actions_route_to_correct_plan_and_key(self):
         plan = Plan("a", "晨间", "07:30", ["daily", "dna_daily"])
         card = ScheduleCard(plan, {"outcome": "failed", "report_path": "demo"})
@@ -419,14 +448,18 @@ class ScheduleUiTests(TestCase):
         window._background_plan_name = "晨间日常"
         window._step = SimpleNamespace(task_keys=keys[:1])
         window._refresh_run_indicators()
-        self.assertTrue(window.stop_all_button.isVisible())
+        self.assertFalse(window.stop_all_button.isVisible())
+        self.assertEqual(window._schedule_cards[0].run_button.text(), "全部停止")
+        self.assertEqual(window._schedule_cards[1].run_button.text(), "立即运行")
         step = window._step
         window._nav_buttons_by_key["library"].click()
         self.assertTrue(window.library_page.isVisible())
         window._nav_buttons_by_key["schedule"].click()
+        self.qt.processEvents()  # 切回计划页会重建卡片，等 Qt 完成布局和显示。
         self.assertIs(window._step, step)
-        self.assertTrue(window.stop_all_button.isVisible())
-        self.assertFalse(window._schedule_cards[0].run_button.isVisible())
+        self.assertFalse(window.stop_all_button.isVisible())
+        self.assertTrue(window._schedule_cards[0].run_button.isVisible())
+        self.assertEqual(window._schedule_cards[0].run_button.text(), "全部停止")
         self.assertEqual(window.harvest_card.stamps[keys[0]]._state, "running")
         window.schedule_log.setPlainText("\n".join(f"08:00:0{i} 任务 {i}" for i in range(6)))
         events = window.progress_panel.timeline.events
@@ -440,6 +473,7 @@ class ScheduleUiTests(TestCase):
         window._step = None
         window._refresh_run_indicators()
         self.assertFalse(window.stop_all_button.isVisible())
+        self.assertEqual(window._schedule_cards[0].run_button.text(), "立即运行")
         window._nav_buttons_by_key["library"].click()
         self.assertTrue(window.library_page.isVisible())
         self.assertFalse(window.new_plan_button.isVisible())

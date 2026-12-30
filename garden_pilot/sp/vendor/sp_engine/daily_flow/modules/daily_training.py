@@ -1,6 +1,5 @@
 """用当前日常的窗口租约、超时和待核记录执行所选历练。"""
 from dataclasses import dataclass, field
-from sp_engine.daily_flow.menu import TODO_LOCKED
 from sp_engine.daily_flow import battle_mode, consumption_plan as consumption, reward_budget
 from sp_engine.daily_flow.actions import check_task_runtime
 from sp_engine.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -77,6 +76,13 @@ def _charges(rate, budget):
     return consumption.training_auto_charges(budget)
 
 
+def _before_entry(result, error, page):
+    # 目标来源（培养目标或手选）不决定执行结果，只有确认无可用场次才正常跳过。
+    status = (ModuleStatus.SKIPPED_NO_WORK if isinstance(error, training_run.NoTrainingWork)
+              else ModuleStatus.FAILED)
+    return result(status, str(error), home=page == 'world', menu=page == 'menu')
+
+
 class _Training:
     goal = None
 
@@ -136,7 +142,7 @@ class _Training:
             return self.goal.target, message
         self._check(task)
         if not target:
-            raise training_run.TrainingSkip('培养目标里没有可打的副本，未选分类与副本，不回退')
+            raise training_run.NoTrainingWork('培养目标里没有可打的副本，未选分类与副本，不回退')
         self._show(task, '培养目标里没有能打的副本，改打手选副本 · ' + self.original_title)
         task.info_set(training_goal.RESULT, '培养目标里没有可打的副本，改按原设置打')
         return target, run(target, **options)
@@ -217,12 +223,12 @@ class DailyTraining(_Training):
                 if self.receipt.entered:
                     return result(ModuleStatus.FAILED, '已进入历练，未执行自动返回')
                 page = training_return.back(task, native, lease, gateway, self.target,
-                                            keep_menu=keep_menu, home_only=not simple,
+                                            keep_menu=keep_menu and isinstance(error, training_run.NoTrainingWork),
+                                            home_only=not simple,
                                             settings=(lambda: self._check(task)) if self.goal else None)
                 if page not in ('world', 'menu'):
                     return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
-                return result(ModuleStatus.SKIPPED_NO_WORK, f'已跳过历练，{error}',
-                              home=page == 'world', menu=page == 'menu')
+                return _before_entry(result, error, page)
             rounds = self.receipt.rounds
             if gateway.journal.has_pending() or any(r.submitted and not r.verified for r in rounds):
                 return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，未重试')
@@ -352,15 +358,12 @@ class DailyTrainingAll(_Training):
                     # 不论第几组、第几个副本，未入场都要先核实现场并沿已知页面退回：
                     # 上一场结束时的页面不能被沿用来声称此次已回到大世界。
                     page = training_return.back(task, native, lease, gateway, target,
-                                                keep_menu=keep_menu, home_only=False, settings=back_guard)
+                                                keep_menu=keep_menu and isinstance(error, training_run.NoTrainingWork),
+                                                home_only=False, settings=back_guard)
                     if page not in ('world', 'menu'):
                         return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
                     if group_index == 0:
-                        if str(error) == TODO_LOCKED or (self.goal and not self.goal.target):
-                            return result(ModuleStatus.SKIPPED_NO_WORK, str(error),
-                                          home=page == 'world', menu=page == 'menu')
-                        return result(ModuleStatus.COMPLETED, f'本次历练未执行：{error}',
-                                      home=page == 'world', menu=page == 'menu')
+                        return _before_entry(result, error, page)
                     return result(ModuleStatus.PARTIAL,
                                   f'完成前 {group_index} 组后停止：{target}本轮未入场：{error}',
                                   home=page == 'world', menu=page == 'menu')
@@ -485,15 +488,12 @@ class DailyTrainingCount(_Training):
                     # 第一场与后续副本一视同仁：先按新计划核对设置并核实现场/退回，
                     # 只有真正确认回到大世界或主菜单时才在结果里报对应交接；否则停止后续日常。
                     page = training_return.back(task, native, lease, gateway, target,
-                                                keep_menu=keep_menu, home_only=False, settings=back_guard)
+                                                keep_menu=keep_menu and isinstance(error, training_run.NoTrainingWork),
+                                                home_only=False, settings=back_guard)
                     if page not in ('world', 'menu'):
                         return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
                     if len(self.receipts) == 1:
-                        if str(error) == TODO_LOCKED or (self.goal and not self.goal.target):
-                            return result(ModuleStatus.SKIPPED_NO_WORK, str(error),
-                                          home=page == 'world', menu=page == 'menu')
-                        return result(ModuleStatus.COMPLETED, f'本次历练未执行：{error}',
-                                      home=page == 'world', menu=page == 'menu')
+                        return _before_entry(result, error, page)
                     return result(ModuleStatus.PARTIAL,
                                   f'完成前 {len(self.receipts) - 1} 个副本后停止：{target}未入场：{error}',
                                   home=page == 'world', menu=page == 'menu')

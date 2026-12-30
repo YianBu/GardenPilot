@@ -259,6 +259,54 @@ class DailyProgressFlowTests(TestCase):
         )
         self.assertEqual(page.daily_flow_progress(), (3, 3, "09:46"))
 
+    def test_sp_actual_order_and_receipts_match_on_manual_schedule_and_retry(self):
+        from garden_pilot.sp.settings import SpSettings
+        from garden_pilot.sp.ui import SpPage
+        from garden_pilot.orchestration.plan import current_actions
+
+        settings = SpSettings(training_by_goal=True, hotel_mode="off", roam_topup=True,
+                              extra_tasks=["sp_mail", "sp_roam"], claim_reputation=True,
+                              claim_achievement=False)
+        with patch("garden_pilot.sp.ui.daily.load_settings", return_value=settings), \
+                patch("garden_pilot.sp.ui.hotel.load_settings", return_value=settings), \
+                patch("garden_pilot.sp.ui.hotel.save_settings"), \
+                patch("garden_pilot.sp.ui.coffee.load_settings", return_value=settings), \
+                patch("garden_pilot.weekly.weekly_due", return_value=True), \
+                patch("garden_pilot.weekly.weekly_done", return_value=True), \
+                patch("garden_pilot.sp.hotel_state.load_hotel_week_state", return_value={"reached_on": None}):
+            page = SpPage()
+            self.addCleanup(page.deleteLater)
+            board = page.daily
+            self.assertIn("本周重案回顾已完成", board.flow_hint.text())
+            self.assertEqual(board._run_step_keys,
+                             ["sp_training", "sp_mail", "sp_reputation", "sp_coffee", "sp_roam"])
+            page.weekly.hotel_settings.mode.setCurrentText("周常")
+            self.assertIn("旅馆替代", board.flow_hint.text())
+            self.assertEqual(board._run_step_keys[0], "sp_hotel")
+            order = [board._flow_layout.indexOf(board._step_widgets[k]) for k in board._run_step_keys]
+            self.assertEqual(order, sorted(order))
+            page.weekly.hotel_settings.mode.setCurrentText("关闭")
+            board.set_running(True)
+            board.set_status("已完成 0 项")
+            self.assertEqual(board._current_step, "sp_training")
+            board.set_status("已完成")
+            self.assertFalse(self._done("sp"))
+            board.set_running(False)
+            board.set_status("运行失败")
+            board.apply_results([
+                {"key": "sp_daily", "outcome": "success"},
+                {"key": "sp_mail", "outcome": "empty", "evidence": "邮件已领完"},
+                {"key": "sp_reputation", "outcome": "failed", "evidence": "未读到声望等级"},
+                {"key": "sp_coffee", "outcome": "blocked", "evidence": "未确认返回"},
+            ])
+            self.assertEqual(set(self._done("sp")), {"sp_training", "sp_mail"})
+            self.assertIn("未读到声望等级", board._step_widgets["sp_reputation"].detail.text())
+            self.assertIn("未执行", board._step_widgets["sp_coffee"].detail.text())
+            keys = board.selected_keys()
+            pending = ["sp_reputation", "sp_coffee", "sp_roam"]
+            self.assertEqual(board.remaining_daily_keys(keys), pending)
+            self.assertEqual(current_actions(keys, datetime.now().isoformat()), pending)
+
     def test_ap_sp_dna_filter_done_keys(self):
         from garden_pilot.ap.ui.daily import ApDailyRunPage
         from garden_pilot.dna.ui.run import DnaDailyRunPage

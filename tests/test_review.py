@@ -322,6 +322,16 @@ class ReviewTests(unittest.TestCase):
             self.assertFalse(gift.NteGiftTask.run_step(task))
             self.assertIn("上限", task.log_warning.call_args.args[0])
 
+    def test_failed_child_keeps_checkpoint_after_last_sample(self):
+        with patch.multiple(run_reports, REPORT_ROOT=self.root, HISTORY_PATH=self.root / "history.json"):
+            rec = run_reports.RunReportRecorder("每日", ["sp_daily"], ["sp"])
+            rec.location = RunLocation("sp", True)
+            rec.start()
+            rec._evaluate_frame(np.full((100, 100, 3), 50, dtype=np.uint8), self.now.timestamp() - 20)
+            rec.frame(np.full((100, 100, 3), 142, dtype=np.uint8))
+            rec.finish("failed", "领取状态未确认")
+            self.assertEqual(rec.frame_count, 2)
+
     def test_last_preview_time_survives_index_rebuild(self):
         from garden_pilot.report_store import _from_document
 

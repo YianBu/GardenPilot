@@ -232,6 +232,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
 
     def claim(view, key, confirmed, *, overlay=True, watch=None, require_overlay=False, closes=(CLOSE,)):
         receipt = send(view, key, claim=True, closes=closes)
+        counts.actions += 1
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
         def is_result(v):
@@ -254,11 +255,13 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                     return predicate(v)
                 return check_view
             wait_result, wait_confirmed = observed(is_result), observed(confirmed)
+        overlay_closed = False
         try:
             result = (stable(wait_result, budget=230 if key == 'calendar_claim' else 44) if equal is None
                       else stable(wait_result, budget=44, equal=equal))
             if result.page == OVERLAY:
                 send(result, next(k for k in closes if result.target(k)), continuation=receipt.token)
+                overlay_closed = True
                 if watch is not None:
                     watch.closed()
                 result = (stable(wait_confirmed, budget=44) if equal is None
@@ -266,7 +269,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         except UnstableEvidence as error:
             # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
             if require_overlay:
-                raise FlowError('未确认奖励弹窗或领取后的页面') from error
+                raise FlowError('已点击关闭奖励弹窗，未确认领取后的页面' if overlay_closed else '未确认奖励弹窗') from error
             if watch is None:
                 raise
             reason = watch.reason()
@@ -275,6 +278,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         check()
         if key == 'pass_tasks_claim' and weekly_refused(view, result):
             gateway.journal.confirm(receipt.token, '游戏提示已达上限，连续新帧数字未变')
+            counts.actions -= 1  # 已明确拒绝，未产生领取，也没有未决提交。
             return result
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1

@@ -91,6 +91,28 @@ class InstallTaskEntryTest(unittest.TestCase):
 
 
 class LauncherGuardTests(unittest.TestCase):
+    def test_focus_loss_before_mouse_down_rescans_button_without_relaunch(self):
+        event = mock.Mock()
+        event.is_set.return_value = event.wait.return_value = False
+        ready = {"launcher_found": True, "hwnd": 1, "startable": True, "status": "开始游戏"}
+        lost = {"invoked": False, "reason": "click failed: launcher window is not in front"}
+        with (mock.patch.object(launcher, "game_running", return_value=False),
+              mock.patch.object(launcher, "restore", return_value=False),
+              mock.patch.object(launcher, "_launcher_control",
+                                side_effect=[ready, lost, ready, {"invoked": True}]) as control):
+            launcher.start_game(stop_event=event)
+        self.assertEqual(control.call_args_list, [mock.call(), mock.call(invoke=True)] * 2)
+
+    def test_click_with_uncertain_result_is_not_repeated(self):
+        ready = {"launcher_found": True, "hwnd": 1, "startable": True}
+        with (mock.patch.object(launcher, "game_running", return_value=False),
+              mock.patch.object(launcher, "restore", return_value=False),
+              mock.patch.object(launcher, "_launcher_control",
+                                side_effect=[ready, {"reason": "launcher control timed out"}]) as control):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                launcher.start_game()
+        self.assertEqual(control.call_count, 2)
+
     def test_other_session_blocks_launch_without_closing_process(self):
         from garden_pilot.sp import launcher as local
         process = types.SimpleNamespace(info={"name": "SilverPalaceLauncherCN.exe"}, pid=902)

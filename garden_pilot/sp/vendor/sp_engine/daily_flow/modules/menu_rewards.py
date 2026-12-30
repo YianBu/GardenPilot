@@ -201,7 +201,7 @@ def read_reputation(frame, task, hit):
         word = words[0]
     else:
         word = None
-    if not level or not selected or word is None:
+    if not level or word is None:
         _diag(task, f'读数不全 等级={level} 选中={selected} 按钮={[item.text for item in words]} '
                     f'选中区={selected_seen}')
         return Snapshot()
@@ -210,12 +210,18 @@ def read_reputation(frame, task, hit):
         return Snapshot()
     label = word.text
     targets = []
+    side = button_state(frame, 1540, 990)
+    if selected is None:
+        # 弹窗关闭后右侧数字可能读不到。灰色「已领取」可以收尾，但不能据此点领取或切换等级。
+        if label == '已领取' and side == 'grey':
+            return page(REPUTATION, payload=('done', level, None, None))
+        _diag(task, f'未读出选中等级 当前={level} 按钮={label!r} 选中区={selected_seen}')
+        return Snapshot()
     if label == '未达到该等级' and selected > level:
         return page(REPUTATION, payload=('locked', level, selected))
     if selected > level:
         _diag(task, f'选中等级 {selected} 高于当前等级 {level}，按钮={label!r}')
         return Snapshot()
-    side = button_state(frame, 1540, 990)
     if label == '已领取' and side == 'grey':
         state = 'done'
     elif label in ('领取', '一键领取') and side == 'ready':
@@ -361,8 +367,12 @@ class MenuReward(RewardModule):
             wanted = level
 
             def selected(view):
-                return (view.page == REPUTATION and view.payload[1:3] == (level, wanted)
-                        and view.payload[0] in ('ready', 'done'))
+                if view.page != REPUTATION:
+                    return False
+                state, current_level, row = view.payload[:3]
+                return current_level == level and (
+                    (row == wanted and state in ('ready', 'done')) or
+                    (row is None and state == 'done'))
 
             current = move(current, 'rep_entry', selected)
             while True:

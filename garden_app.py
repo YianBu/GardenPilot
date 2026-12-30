@@ -2330,16 +2330,20 @@ class GardenWindow(QMainWindow, StartWindowMixin, ExecutionWindowMixin, Schedule
         self._refresh_child_session_label()
         button = getattr(self, "stop_all_button", None)
         can_stop = active or bool(getattr(self, "_schedule_queue", ()))
-        if button is not None and button.isEnabled() != can_stop:
-            button.setEnabled(can_stop)
-            button.setVisible(can_stop)
-            self.progress_stop.setVisible(can_stop and not self.expand_progress.isHidden())
         marker = self._background_marker if self._background_run_active else ""
+        inline_stop = False
         for card in getattr(self, "_schedule_cards", []):
             try:
-                card.set_running(bool(active and marker and card.row.id == marker))
-            except Exception:
-                pass
+                running = bool(active and marker and card.row.id == marker)
+                card.set_running(running)
+                inline_stop |= running
+            except RuntimeError:
+                continue  # 刷新计划时旧卡片可能已经被 Qt 释放。
+        if button is not None:
+            # 没有关联卡片的手动任务、一次性计划和排队等待仍需停止入口。
+            button.setEnabled(can_stop)
+            button.setVisible(can_stop and not inline_stop)
+            self.progress_stop.setVisible(can_stop and not self.expand_progress.isHidden())
         self._sync_run_hud()
         if hasattr(self, "progress_panel"):
             self._update_progress_panel(active)

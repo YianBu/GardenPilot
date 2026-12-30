@@ -214,17 +214,20 @@ def weekly_review_due(settings: SpSettings | None, moment=None) -> bool:
     return weekly_review_configured(settings) and not weekly_done("sp_weekly_review", moment)
 
 
-def _hotel_state_module():
-    try:
-        from importlib import import_module
-
-        return import_module("garden_pilot.sp.hotel_state")
-    except Exception:  # noqa: BLE001 - 旅馆状态模块未就绪（或导入失败）时不接管
-        return None
+# 保留旧计划入口 sp_daily，日常进度统一使用实际执行的步骤名。
+DAILY_RESULT_KEYS = {"sp_daily": "sp_training"}
 
 
-def _hotel_mode(settings: SpSettings) -> str:
-    return str(getattr(settings, "hotel_mode", "off") or "off").strip().lower()
+def remaining_daily_actions(keys, done) -> list[str]:
+    """手动运行、计划和重试都按同一组游戏日进度去重，保留原始派发 key。"""
+    seen = {DAILY_RESULT_KEYS.get(key, key) for key in done}
+    pending = []
+    for key in keys:
+        step = DAILY_RESULT_KEYS.get(key, key)
+        if step not in seen:
+            pending.append(key)
+            seen.add(step)
+    return pending
 
 
 def daily_actions(settings: SpSettings | None = None, moment=None) -> list[str]:
@@ -232,22 +235,14 @@ def daily_actions(settings: SpSettings | None = None, moment=None) -> list[str]:
 
     - 旅馆替代模式接管日：主任务槽是「sp_hotel」（排最前），不排重案回顾/历练；
     - 其它日子：重案回顾（配置了且本周未完成）→ sp_daily（培养目标/选定分类副本）→
-      附加任务 → 每日免费奖励 → 到期的咖啡工坊；旧版「旅馆每周一随每日检查」只在
-      旅馆未启用替代模式（hotel_mode 为关闭/未接入旅馆状态模块）时追加在末尾。
+      附加任务 → 每日免费奖励 → 到期的咖啡工坊。启用足迹补满时移到最后。
     """
     from ..weekly import weekly_due
+    from .hotel_state import hotel_takes_over
 
     current = settings if settings is not None else load_settings(create_missing=False)
-    module = _hotel_state_module()
-    takeover_fn = getattr(module, "hotel_takes_over", None) if module is not None else None
-    takes_over = False
-    if callable(takeover_fn):
-        try:
-            takes_over = bool(takeover_fn(current, moment))
-        except Exception:  # noqa: BLE001 - 旅馆状态异常时按不接管处理
-            takes_over = False
     keys: list[str] = []
-    if takes_over:
+    if hotel_takes_over(current, moment):
         keys.append("sp_hotel")
     else:
         if weekly_review_due(current, moment):
@@ -262,14 +257,6 @@ def daily_actions(settings: SpSettings | None = None, moment=None) -> list[str]:
         keys.append("sp_achievement")
     if weekly_due("sp_coffee", moment):
         keys.append("sp_coffee")
-    hotel_integrated = callable(takeover_fn)
-    hotel_takeover_mode = hotel_integrated and _hotel_mode(current) in ("weekly", "daily")
-    if (
-        not hotel_takeover_mode
-        and weekly_due("sp_hotel", moment)
-        and bool(getattr(current, "hotel_weekly", False))
-    ):
-        keys.append("sp_hotel")
     if current.roam_topup and "sp_roam" in keys:
         # 先让其他日常自然推进足迹，最后才按实际缺口补做。
         keys.remove("sp_roam")

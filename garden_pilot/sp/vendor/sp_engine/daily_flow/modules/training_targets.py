@@ -57,13 +57,19 @@ def recognize(frame, task, hit, target, *, bright_key=None):
                 return Scene('travel',point)
         return Scene()
 
-    # H 键底板半透明，亮色天空下整块模板会不过线，改比键帽内部。
-    if hit('hud_h',310,25,365,88,.84) or bright_key and bright_key():
+    # 传送后 H 键可能融入背景，此时用左侧 J 和通用主界面识别复核。
+    hud = hit('hud_h',310,25,365,88,.84) or bright_key and bright_key()
+    if hud or hit('hud_j',38,134,108,220,.81):
         # 传送后只允许朝正前方的同名、同分类标记短距离接近。
-        if target == EXERCISE and any(
+        if hud and target == EXERCISE and any(
                 hit('training_'+key,641,221,1055,473,.76)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
             return Scene('gate_walk')
         if words((641,214,1056,464)) == (target, category(target)):
-            return Scene('gate_walk')
+            if hud:
+                return Scene('gate_walk')
+            from sp_engine.daily_flow.modules.training_nav import navigation_scene
+            features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+            if features is not None and navigation_scene(frame, task, features, hit).page == 'world':
+                return Scene('gate_walk')
     return Scene()

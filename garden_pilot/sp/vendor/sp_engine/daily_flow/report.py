@@ -107,6 +107,8 @@ def status_label(result: ModuleResult) -> tuple[str, str]:
     """返回 (分组, 中文状态)。中途状态说明本项被打断，按未完成展示。"""
     if result.status is ModuleStatus.SKIPPED_NO_WORK and TODO_LOCKED in result.note:
         return SKIPPED, '已跳过（未解锁）'
+    if result.status is ModuleStatus.SKIPPED_NO_WORK and result.module_id in ('training', 'weekly_review'):
+        return SKIPPED, '已跳过'
     return _LABELS.get(result.status, (UNFINISHED, '未完成（已中断）'))
 
 
@@ -457,7 +459,7 @@ class DailyReport:
             self.pending_hint = ''
         self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
         self.lock_note += '，其他项目已继续执行' if continued else ''
-        self.notes.append(self.lock_note + '。请在游戏内核对，再到「待核验记录」逐笔归档。')
+        self.notes.append(self.lock_note + '。本轮不重复领取，下次运行按游戏当前画面重新判断。')
 
     @classmethod
     def create(cls) -> 'DailyReport':

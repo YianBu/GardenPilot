@@ -260,7 +260,9 @@ class RewardModule:
             if claim and staged:
                 progress.claims += 1
                 mark(sent=True)
-            counts.actions += 1
+            # PC 的翻页也会写临时记录，由 pc_cycle 在实际领取时单独计数。
+            if claim and not pc:
+                counts.actions += 1
             if key == ESC:
                 exited.add(before.page)
             if pc:

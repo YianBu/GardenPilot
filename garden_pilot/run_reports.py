@@ -706,6 +706,10 @@ class RunReportRecorder:
             self._capture_final()
         if latest is not None and not self._frames:
             self._save_frame(latest, self._latest_frame_at, changed=True)
+        elif (self.outcome == "failed" and latest is not None and self.location and self.location.remote
+              and self._latest_frame_at > self._last_saved_at):
+            # 子会话的末次任务截图与失败结果可能在同一采样间隔抵达。
+            self._evaluate_frame(latest, self._latest_frame_at)
         self._close_capture()
         try:
             self.timing.enter("report_write")

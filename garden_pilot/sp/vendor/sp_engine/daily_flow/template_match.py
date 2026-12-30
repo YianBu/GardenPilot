@@ -13,7 +13,7 @@ def valid_point(point):
             and 0 <= point[0] < 1920 and 0 <= point[1] < 1080)
 
 
-def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0, below=0):
+def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0, below=0, soften=False):
     """Only existing OK FeatureSet; no OCR, image saves, or diagnostic output.
 
     below：上面这么多行被角标盖住时，只比模板余下的部分，返回的仍是整个图标的中心。"""
@@ -27,6 +27,8 @@ def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0, b
     if scale != 1.0:
         template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         options['template'] = template
+    if soften:
+        options['template'] = template = cv2.GaussianBlur(template, (5, 5), 1.25)
     if below:
         below = round(below*scale)
         options['template'] = template = template[below:]

@@ -4,6 +4,7 @@ from unicodedata import normalize
 import numpy as np
 from sp_engine.daily_flow.modules import combat, fight_icon, hotel_door, hotel_special
 from sp_engine.daily_flow.ocr import read_region_words as _read
+from sp_engine.daily_flow.template_match import Feature, unique_hit
 from sp_engine.resolution import source_size
 
 DODGE = 'Shift 闪避（时缓中央提示）'
@@ -29,9 +30,34 @@ def read_dodge(frame, task):
             and 42 <= y <= 122 and 106 <= v <= 190 and 32 <= v-y <= 100)
 
 
+def _room_hit(frame, task, hit):
+    """房间过门时键位随画面偏移，缩放后笔画发虚。只对战斗常驻标记补比柔化模板。"""
+    fighting = None
+
+    def match(name, x, y, r, b, threshold=.90, **kwargs):
+        nonlocal fighting
+        point = hit(name, x, y, r, b, threshold=threshold, **kwargs)
+        if point or name not in ('combat_clock', 'combat_e_key', 'combat_lock_hint', 'combat_shift'):
+            return point
+        if fighting is None:
+            fighting = (fight_icon.visible(frame) and not fight_icon.cleared(frame)
+                        and fight_icon.simple_mode(frame))
+        if not fighting:
+            return None
+        spec = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
+        return unique_hit(frame, task.executor.feature_set, spec, threshold, soften=True)
+
+    match.scaled = getattr(hit, 'scaled', False)
+    return match
+
+
 class RoomPlayer(combat.Player):
     """只打有倒计时的战斗。外层先核实简化模式，Q/E 和追击都交给游戏。"""
     place, quick, frame_limit, gave_up = '旅馆', True, .25, HUD_TIMEOUT
+    key_y_tolerance = 8  # 过门后三张实录的 E 键中心在 (1834, 903)，相对常规位置下移 6 像素。
+
+    def step(self, frame, task, hit, now=None):
+        return super().step(frame, task, _room_hit(frame, task, hit), now)
 
     def __init__(self, boss=None, task=None):
         """boss 核对首领房的目标行。平时只用来认是不是在打；开打时给出 task，才按设置读闪避。"""

@@ -139,19 +139,19 @@ def launch_sp(
     engine_config.ensure_engine_dirs()
     _apply_configured_launcher()
     on_log("正在通过官方启动器启动白银之城…")
+    deadline = time.monotonic() + float(timeout)
     try:
         from sp_engine import launcher as sp_launcher
 
-        sp_launcher.start_game(stop_event=stop_event, timeout=timeout)
+        sp_launcher.start_game(stop_event=stop_event, timeout=timeout, on_status=on_log)
         if stop_event.is_set():
             return False
     except Exception as exc:  # noqa: BLE001 - surfaced to the task log
         on_log(f"启动白银之城失败：{exc}")
         return False
-    on_log("已点击启动器「开始游戏」，等待白银之城窗口出现…")
+    on_log("正在等待白银之城窗口出现…")
 
     game = get_game("sp")
-    deadline = time.monotonic() + max(60.0, float(timeout))
     last_notice = time.monotonic()
     appeared_at: float | None = None
     stable_key = None
@@ -182,7 +182,7 @@ def launch_sp(
             if key != stable_key or adjusted:
                 stable_key = key
                 appeared_at = now
-            elif now - appeared_at >= COLD_START_SETTLE_SECONDS:
+            elif key is not None and now - appeared_at >= COLD_START_SETTLE_SECONDS:
                 global _LAST_LAUNCHED_AT
                 _LAST_LAUNCHED_AT = time.time()
                 on_log("白银之城已启动，等待进入游戏后开始执行任务。")
@@ -195,5 +195,5 @@ def launch_sp(
                 last_notice = now
                 on_log("正在等待白银之城窗口出现…")
         stop_event.wait(0.5)
-    on_log("等待白银之城窗口超时，请确认启动器是否完成登录或更新。")
+    on_log("白银之城窗口尺寸未稳定，启动超时。" if appeared_at is not None else "白银之城启动后未等到游戏窗口。")
     return False

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from sp_engine.daily_flow.reconnect import NetworkTimeout, monotonic
+from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.daily_flow.frame_gate import FrameGate, read_frame
 from sp_engine.daily_flow.modules import training_return
 from sp_engine.daily_flow.modules.training_catalog import category
@@ -32,7 +32,7 @@ SCROLL_CAP = 8   # 每次两格，约一行多
 
 
 class NoGoal(TrainingSkip):
-    """已确认没有能按培养目标打的副本，或已在战斗、副本入口页：改用下拉框里的副本。没看清页面不算。"""
+    """已确认没有能按培养目标打的副本，改用下拉框里的副本。没看清页面不算。"""
 
 
 class ReturnFailed(TrainingSkip):
@@ -137,7 +137,7 @@ def leave(task, native, lease, journal, target):
     return page in ('world', 'menu')
 
 
-def choose(task, native, lease, journal, prepare, skipped=()):
+def choose(task, native, lease, journal, prepare, skipped=(), *, weekly=False):
     """回到历练页，读培养目标列表，返回副本名。没有可打的副本时抛 NoGoal，没看清时抛 TrainingSkip，都不消耗精力。
 
     skipped：本轮已确认不能直达的副本，不再选。"""
@@ -153,9 +153,12 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         pages[:] = [view.page]
         return view
 
-    prepare(task, native, lease, journal, sample, session.guard)
+    if weekly:
+        prepare(task, native, lease, journal, sample, session.guard, weekly_goals=True)
+    else:
+        prepare(task, native, lease, journal, sample, session.guard)
     if pages and pages[0] in ('battle', 'travel', 'difficulty', 'enter'):
-        raise NoGoal('已在战斗或副本入口页')
+        raise TrainingSkip('已在战斗或副本入口页，未读取培养目标')
     gate, features = FrameGate(), task.executor.feature_set
 
     def grab():
@@ -204,7 +207,11 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         raise TrainingSkip(f'没能把游戏里的「{ONLY}」{"打开" if want else "关闭"}')
     seen = []
     for index in range(SCROLL_CAP+1):
-        names = [text for text, _ in current.rows if text not in skipped]
+        if weekly and current.weekly:
+            name = current.weekly[0]
+            task.info_set(RESULT, f'重案回顾 · {name}（培养目标列表优先）')
+            return name
+        names = [text for text, _ in current.rows if not weekly and text not in skipped]
         if names:
             name = names[0]
             task.info_set(RESULT, f'{category(name)} · {name}')
@@ -217,84 +224,20 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         if _same(after, current):
             break  # 已到底
         current = after
+    if weekly:
+        raise NoGoal('培养目标列表没有重案回顾')
     raise NoGoal('培养目标列表里没有能自动打的副本' + (
         f'（{"、".join(skipped)} 还不能快速移动，需先在游戏里走到一次）' if skipped
         else f'（读到：{"、".join(seen)[:80]}）' if seen else ''))
 
 
 def prefer_weekly(task, native, lease, journal, prepare):
-    """GardenPilot：读培养目标列表，返回出现的第一个重案回顾副本名；没有或读不到返回 None。
-
-    只读列表、必要时拨「仅显示当前危情等级所需材料」开关（与 choose 同一流程），不点「前往」；
-    结束时沿已知页面退回大世界或主菜单（不等于确认回到时交给后续周本流程再核对起点）。
-    """
-    def settings():
-        _check(task)
-
-    session = open_session(task, native, lease, target=EXERCISE, settings=settings, navigable=True)
-    pages = []
-    picked = None
-
-    def sample():
-        view = session.sample(leaving=True)
-        pages[:] = [view.page]
-        return view
-
+    """共用普通历练的培养目标分页读取，选定后先退出列表，再由周本流程入场。"""
     try:
-        prepare(task, native, lease, journal, sample, session.guard)
-        if pages and pages[0] in ('battle', 'travel', 'difficulty', 'enter'):
-            raise NoGoal('已在战斗或副本入口页')
-        gate, features = FrameGate(), task.executor.feature_set
-
-        def grab():
-            session.guard()
-            frame = read_frame(gate, task, native, session.guard)
-
-            def hit(name, x, y, r, b, threshold=.90):
-                return unique_hit(frame, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
-            return frame, hit
-
-        def view():
-            frame, hit = grab()
-            return read_goal(frame, task, hit)
-
-        def stable(allowed):
-            until, last = monotonic()+8, None
-            while monotonic() < until:
-                now = view()
-                if not gate.resumed and now.page in allowed and last is not None and _same(now, last):
-                    return now
-                last = now
-                task.sleep(.1)
-            raise TrainingSkip('未读到培养目标列表')
-
-        current = stable({'goal', 'other'})
-        for _ in range(2):
-            if current.page == 'goal':
-                break
-            native.click_client('training_goal', current.point, session.guard)
-            task.sleep(1)
-            current = stable({'goal', 'other'})
-        if current.page != 'goal':
-            raise NoGoal('「培养目标」里没有列表')
-        want = task.config.get(ONLY) is True
-        for _ in range(2):
-            if current.only in (want, None):
-                break
-            native.click_client('training_goal', ONLY_POINT, session.guard)
-            task.sleep(.5)
-            current = stable({'goal'})
-        if current.weekly:
-            picked = current.weekly[0]
-            task.info_set('培养目标', f'重案回顾 · {picked}（培养目标列表优先）')
-    except (NoGoal, TrainingSkip):
+        picked = choose(task, native, lease, journal, prepare, weekly=True)
+    except TrainingSkip as error:
+        task.info_set(RESULT, f'{error}，改打所选重案回顾副本')
         picked = None
-    except NetworkTimeout:
-        raise
-    try:
-        leave(task, native, lease, journal, EXERCISE)
-    except NetworkTimeout:
-        raise
-    except Exception:  # 返回失败由后续周本流程核对起点
-        pass
+    if not leave(task, native, lease, journal, EXERCISE):
+        raise ReturnFailed('读取培养目标后未确认退出历练列表，未进入重案回顾')
     return picked

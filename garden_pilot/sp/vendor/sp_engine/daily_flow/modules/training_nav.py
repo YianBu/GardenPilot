@@ -4,7 +4,7 @@ from sp_engine.daily_flow.reconnect import monotonic
 from sp_engine.daily_flow.menu import TODO_LOCKED
 from sp_engine.daily_flow.modules.pc_ui import read_pc
 from sp_engine.daily_flow.modules.reward_types import HOME, MENU
-from sp_engine.daily_flow.modules.training_entry import TrainingSkip, authorized
+from sp_engine.daily_flow.modules.training_entry import NavigationTimeout, NoTrainingWork, authorized
 from sp_engine.daily_flow.modules.training_vision import Scene
 
 
@@ -17,7 +17,7 @@ def navigation_scene(frame, task, features, hit, bright_key=None):
             return Scene('roam', point)
         return Scene()
     if not (hit('menu_anchor',250,255,475,355,.84) or hit('hud_h',310,25,365,88,.84)
-            or bright_key and bright_key()):
+            or hit('hud_j',38,134,108,220,.81) or bright_key and bright_key()):
         return Scene()
     current = read_pc(frame, task, features, 'roam')
     if current.page == HOME:
@@ -29,12 +29,19 @@ def navigation_scene(frame, task, features, hit, bright_key=None):
     return Scene()
 
 
-def prepare(task, native, lease, journal, sample, guard):
+def prepare(task, native, lease, journal, sample, guard, *, weekly_goals=False):
     def check():
         guard()
         lease.assert_valid()
         journal.assert_clear()
-        if not authorized(task):
+        if weekly_goals:
+            # 仅打开待办和历练列表。周本的入场和领奖仍由周本计划独立核对。
+            from sp_engine.daily_flow import consumption_plan
+            from sp_engine.daily_flow.modules.training_options import GOAL
+            if (not getattr(task, 'weekly_only', False) or task.config.get(GOAL) is not True
+                    or not consumption_plan.weekly_plan(task.config).ok):
+                raise RuntimeError('重案回顾计划或培养目标设置已变化')
+        elif not authorized(task):
             raise RuntimeError('从大世界或主菜单开始需先选择领取倍率并允许消耗精力领奖')
 
     def wait(allowed):
@@ -45,15 +52,15 @@ def prepare(task, native, lease, journal, sample, guard):
             view = sample()
             if view == prior and view.page in allowed:
                 if view.page == 'menu' and view.point is None:
-                    raise TrainingSkip(TODO_LOCKED)
+                    raise NoTrainingWork(TODO_LOCKED)
                 return view
             prior = view
             task.sleep(.1)
-        raise TrainingSkip('未确认历练入口或下一页')
+        raise NavigationTimeout('未确认历练入口或下一页')
 
     view = wait({'world','menu','roam','prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
     from sp_engine.daily_flow import battle_mode
-    if (view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
+    if (not weekly_goals and view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
             and battle_mode.available()):
         check()
         battle_mode.ensure_simple(task, native, lease, journal)

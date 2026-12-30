@@ -1,4 +1,5 @@
-"""跨模块提交记录。结果不明时保留记录，任何模块都不得自动清除。"""
+"""同一轮内的提交与回执。GardenPilot 每次启动任务都从当前游戏画面开始。"""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import fnmatch
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from tempfile import TemporaryDirectory
 import time
 
 from sp_engine.daily_flow.contracts import ActionPlan
@@ -25,6 +27,26 @@ from sp_engine.daily_flow.journal_parse import (BLOCKER, COFFEE, DAILY, HOTEL_FR
 from sp_engine._paths import CONFIGS_DIR as _SP_CONFIGS_DIR
 DEFAULT_PENDING_PATH = _SP_CONFIGS_DIR / 'daily-pending.json'
 LEGACY_ESTATE_PENDING_PATH = _SP_CONFIGS_DIR / 'estate-pending.txt'
+_run_folder = None
+
+
+@contextmanager
+def task_receipts():
+    """引擎入口已串行化。工作线程共用本轮临时目录，结束后不留跨轮锁。"""
+    global _run_folder
+    with TemporaryDirectory(prefix='gp-sp-', ignore_cleanup_errors=True) as folder:
+        previous, _run_folder = _run_folder, Path(folder)
+        try:
+            yield
+        finally:
+            _run_folder = previous
+
+
+def estate_lock_path():
+    return (_run_folder / LEGACY_ESTATE_PENDING_PATH.name
+            if _run_folder else LEGACY_ESTATE_PENDING_PATH)
+
+
 BLOCKER_INFIX = '-blocked-'  # daily-pending-blocked-*.json：归档复核失败后的保护记录（#68）
 GUARD_INFIX = '-archiving-'  # daily-pending-archiving-*.json：移出原记录前写下的归档进行中标记（#68）
 UNLISTABLE = 'unlistable.json'  # 目录列不出时虚拟的保护记录名，不对应真实文件
@@ -82,6 +104,9 @@ class ActionJournal:
                  legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH, *,
                  kind=DAILY):
         self._root = Path(path)
+        if _run_folder and self._root == DEFAULT_PENDING_PATH:
+            self._root = _run_folder / DEFAULT_PENDING_PATH.name
+            legacy_path = estate_lock_path()
         self.kind = kind
         self.path = self._root if kind == DAILY else self._path(kind)
         self.legacy_path = Path(legacy_path)

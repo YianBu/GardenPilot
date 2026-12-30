@@ -778,6 +778,9 @@ class RunnerServer:
             self._send_to(conn, {"event": "launch_update", "job_id": req["job_id"]})
 
         options = {"on_update": launch_update} if game_key in ("nte", "ap") else {}
+        if game_key == "sp":
+            # 600 秒的子会话启动时限内，留出末次 UIA 查询及回传失败原因的时间。
+            options["timeout"] = 570.0
         last_frame, frame_at = None, 0.0
 
         def remember_frame(frame):

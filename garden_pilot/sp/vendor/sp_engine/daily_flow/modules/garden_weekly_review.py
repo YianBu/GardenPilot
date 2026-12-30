@@ -133,20 +133,13 @@ class GardenWeeklyReviewModule:
 
         # 优先看培养目标：列表里有重案回顾行就改打该行的副本；没有/读不到则用下拉所选副本。
         if config.get(training_goal.GOAL) is True and not gateway.expired():
-            picked = None
             try:
                 picked = training_goal.prefer_weekly(task, native, lease, gateway.journal,
                                                      training_nav.prepare)
-            except NetworkTimeout:
-                raise
-            except Exception as error:  # noqa: BLE001 - 读不到列表时退回下拉副本
-                task.info_set(training_goal.RESULT, f'读取培养目标列表失败（{error}），改打所选重案回顾副本')
-                picked = None
-            if picked and picked != dungeon:
+            except training_goal.ReturnFailed as error:
+                return self._result(ModuleStatus.NOT_RETURNED, str(error), home=False)
+            if picked:
                 dungeon = picked
-                self._use_dungeon(task, dungeon)
-                task.info_set(training_goal.RESULT, f'重案回顾 · {dungeon}')
-            elif picked:
                 self._use_dungeon(task, dungeon)
         task.info_set(DUNGEON_KEY, dungeon)
         planned = sum(count for _, count in self.entries)
@@ -162,6 +155,8 @@ class GardenWeeklyReviewModule:
                 progress = f'重案回顾（每周）· {dungeon}：本周可收取次数已为 0/3，本周已完成'
             elif weekly_done:
                 progress = f'重案回顾（每周）· {dungeon}：本周次数已打完（本次核验领取 {completed} 场）'
+            elif status is ModuleStatus.UNCERTAIN:
+                progress = f'重案回顾（每周）· {dungeon}：本次已核验领取 {completed} 场，当前场结果待核验'
             elif completed:
                 progress = f'重案回顾（每周）· {dungeon}：本次核验领取 {completed} 场，本周尚未打完'
             else:

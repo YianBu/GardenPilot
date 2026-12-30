@@ -396,6 +396,7 @@ class ScheduleWindowMixin:
                     large=single,
                 )
                 card.run_requested.connect(self.run_schedule)
+                card.stop_all_requested.connect(self.stop_all)
                 card.edit_requested.connect(self.edit_schedule)
                 card.toggle_requested.connect(self.toggle_schedule)
                 card.delete_requested.connect(self.delete_schedule)
@@ -708,8 +709,7 @@ class ScheduleWindowMixin:
                 hint += " · 接管 " + "、".join(f"{p.game_label} {p.time_text}" for p in slots)
             elif len(remaining) < len(selection.keys):
                 hint += " · 跳过今日已完成"
-            schedule_card.run_button.setToolTip(hint + "\n手动运行不受自动执行开关影响。")
-            schedule_card.run_button.setAccessibleDescription(hint)
+            schedule_card.set_run_hint(hint)
             label = getattr(schedule_card, "selection_hint", None)
             if label is not None:
                 label.setText(label.fontMetrics().elidedText(hint, Qt.ElideRight, 264))
@@ -750,11 +750,14 @@ class ScheduleWindowMixin:
                        or r.get("failure_class") == "uncertain") for r in entry.get("task_results") or ())
                 or any(word in note for word in ("待核验", "结果不明", "未核验"))
             )
-            if uncertain:
+            if uncertain and retry_key and getattr(REGISTRY.get(get_spec(retry_key).game),
+                                                   "retry_from_game_state", False):
+                note = "上次结果未确认，重新运行时将读取游戏当前状态。"
+            elif uncertain:
                 review_key = next(iter(keys)) if len(keys) == 1 else ""
                 retry_key = ""
                 note = "提交结果待核验。请先核对游戏内回执，暂勿重试。"
-            elif retry_key:
+            if retry_key:
                 game_key = get_spec(retry_key).game
                 if any(p.game == game_key and p.date_text == date.today().isoformat()
                        for p in getattr(self, "one_off_plans", ())):

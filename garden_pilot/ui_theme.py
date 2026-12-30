@@ -205,6 +205,9 @@ QWidget#__ROOT__ QPushButton#start:disabled {
 QWidget#__ROOT__ QPushButton#start[running="true"] {
     background: #B45309; border-color: #B45309; color: #FFFFFF;
 }
+QWidget#__ROOT__ QPushButton#start[stopAll="true"] { background: #A33632; border-color: #A33632; }
+QWidget#__ROOT__ QPushButton#start[stopAll="true"]:hover { background: #8F2A27; border-color: #8F2A27; }
+QWidget#__ROOT__ QPushButton#start[stopAll="true"]:pressed { background: #79221F; border-color: #79221F; }
 QWidget#__ROOT__ QPushButton#stop {
     background: #FFFDF8; border: 1px solid #C4B99F; border-radius: 8px;
     padding: 8px 16px; color: #57534E; font-size: 13px; font-weight: 500;
@@ -641,6 +644,11 @@ QPushButton#planMore:focus, QPushButton#planRunLarge:focus,
 QFrame#moduleCard:focus { border-color: #2F7D5B; }
 QPushButton#planStop { background: #FFFDF8; color: #9F1C1C; border-color: #D7B7AE; padding: 6px 11px; }
 QPushButton#planStop:hover { background: #FBEAE8; }
+QPushButton#planRunLarge[stopAll="true"] { background: #A33632; border-color: #A33632; color: #FFFFFF; }
+QPushButton#planRunLarge[stopAll="true"]:hover { background: #8F2A27; border-color: #8F2A27; }
+QPushButton#planRunLarge[stopAll="true"]:pressed { background: #79221F; border-color: #79221F; }
+QPushButton#planRun[stopAll="true"] { color: #9F1C1C; }
+QPushButton#planRun[stopAll="true"]:hover { background: #FBEAE8; }
 QPlainTextEdit#progressLog { background: transparent; color: #21372C; border: none; font-size: 13px; }
 QFrame#oneOffRow { background: #FAF9F3; border: 1px solid #E2E0D4; border-radius: 9px; }
 QFrame#oneOffRow:hover { background: #F1EDE1; border-color: #AFA48A; }

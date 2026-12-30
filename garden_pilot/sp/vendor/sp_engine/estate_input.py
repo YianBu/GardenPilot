@@ -4,7 +4,8 @@ import time
 
 import win32gui
 
-from sp_engine.estate_live import LiveInput, LOCK
+from sp_engine.estate_live import LiveInput
+from sp_engine.daily_flow.journal import estate_lock_path
 from sp_engine.estate_run import BONUS, ESC, INCOME, button
 
 
@@ -26,8 +27,9 @@ class EstateInput(LiveInput):
             self.pending = action
         elif action in (BONUS, INCOME):
             # 必须先取得独占记录。中断、超时、输入失败或异常退出均保留待核验状态。
-            LOCK.parent.mkdir(exist_ok=True)
-            with LOCK.open('x', encoding='utf8') as f:
+            lock = estate_lock_path()
+            lock.parent.mkdir(exist_ok=True)
+            with lock.open('x', encoding='utf8') as f:
                 self.pending = action
                 f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + action)
                 f.flush()
@@ -40,5 +42,5 @@ class EstateInput(LiveInput):
         if self.journal:
             self.journal.confirm(self.token, action)
         else:
-            LOCK.unlink()
+            estate_lock_path().unlink()
         self.pending = None

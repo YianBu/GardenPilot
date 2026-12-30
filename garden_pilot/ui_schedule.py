@@ -953,6 +953,7 @@ class ScheduleCard(QFrame):
     """One local one-stop plan rendered as a project card."""
 
     run_requested = Signal(object)
+    stop_all_requested = Signal()
     edit_requested = Signal(object)
     toggle_requested = Signal(object)
     delete_requested = Signal(object)
@@ -997,11 +998,21 @@ class ScheduleCard(QFrame):
             self.setMinimumHeight(128)
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
             self._build_compact()
-        self.run_button.setToolTip(
-            "按顺序运行已启用的任务，跳过今日已盖章或由一次性计划接管的游戏。\n"
-            "手动运行不受自动执行开关影响。"
-        )
+        self._run_hint = "按顺序运行已启用的任务，跳过今日已盖章或由一次性计划接管的游戏。"
+        self.run_button.clicked.connect(self._run_or_stop)
         self._sync_state()
+
+    def _run_or_stop(self):
+        if self._running:
+            self.stop_all_requested.emit()
+        else:
+            self.run_requested.emit(self.row)
+
+    def set_run_hint(self, hint: str) -> None:
+        self._run_hint = hint
+        description = "停止所有正在运行的任务并清空计划队列" if self._running else hint
+        self.run_button.setAccessibleDescription(description)
+        self.run_button.setToolTip(description if self._running else hint + "\n手动运行不受自动执行开关影响。")
 
     def _make_chip(self, index: int, key: str) -> ModuleChip:
         chip = ModuleChip(
@@ -1074,7 +1085,7 @@ class ScheduleCard(QFrame):
 
         self.run_button = QPushButton()
         self.run_button.setObjectName("planRun")
-        self.run_button.clicked.connect(lambda: self.run_requested.emit(self.row))
+        self.run_button.setCursor(Qt.PointingHandCursor)
         layout.addWidget(self.run_button)
         more = QPushButton("•••")
         more.setObjectName("planMore")
@@ -1142,7 +1153,6 @@ class ScheduleCard(QFrame):
         self.run_button = QPushButton()
         self.run_button.setObjectName("planRunLarge")
         self.run_button.setCursor(Qt.PointingHandCursor)
-        self.run_button.clicked.connect(lambda: self.run_requested.emit(self.row))
         top.addWidget(self.run_button, 0, Qt.AlignVCenter)
         layout.addLayout(top, 1)
 
@@ -1273,13 +1283,13 @@ class ScheduleCard(QFrame):
         set_symbol(self.mark, kind)
         self.status_badge.setText(text)
         set_themed_style(self.status_badge, f"color: {STATE_INK[kind]}; font-size: 13px;")
-        set_symbol(self.run_button, "play", color="#FFFFFF" if self.large else ACCENT_HOVER)
-        self.run_button.setText("重新运行" if kind == "failed" else "立即运行")
-        policy = self.run_button.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.run_button.setSizePolicy(policy)
-        self.run_button.setVisible(not self._running)
-        self.run_button.setEnabled(not self._running)
+        ink = STATE_INK["failed"] if self._running else ACCENT_HOVER
+        set_symbol(self.run_button, "stopped" if self._running else "play",
+                   color="#FFFFFF" if self.large else ink)
+        self.run_button.setText("全部停止" if self._running else "重新运行" if kind == "failed" else "立即运行")
+        self.run_button.setProperty("stopAll", self._running)
+        self.set_run_hint(self._run_hint)
+        _repolish(self.run_button)
         self.setProperty("running", self._running)
         _repolish(self)
 

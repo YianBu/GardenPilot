@@ -253,6 +253,7 @@ def _readable(read):
 class Player:
     """逐帧判断是不是在战斗、有没有提示。玩法自己的规矩写在子类里，把实例交给 run_combat 的 player，公共循环不用改。"""
     place = ''  # 玩法名，只用在提示文字里
+    key_y_tolerance = 5
     quick = False  # 先认目标行的交叉剑，还在就不逐张比长条图；也不读 Q/E 图标
     frame_limit = None  # 两张画面隔得比这久就重新确认，不填按 PROMPT_STALE
     handoff = None  # 外层会复核的玩法改成 handoff(frame, task)：认出战后页面就返回说明，否则返回 None
@@ -433,7 +434,7 @@ class Player:
         if not key:
             return unknown('E 键')
         dx, dy = key[0]-1768, key[1]-897
-        if min(abs(dx), abs(dx-60)) > 8 or abs(dy) > 5:
+        if min(abs(dx), abs(dx-60)) > 8 or abs(dy) > self.key_y_tolerance:
             return unknown('E 键位置')
         layout = 0 if abs(dx) <= 8 else 60
         if bridged and layout != bridge:

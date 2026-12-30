@@ -21,12 +21,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...ui_art import LogView
+from ...ui_art import LogView, set_symbol
 from ...ui_common import append_log_line, option_row
 from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ...ui_theme import page_qss
 from ..settings import (
     CORE_TASK_KEYS,
+    DAILY_RESULT_KEYS,
     DAILY_TASK_KEYS,
     DAILY_TASK_LABELS,
     EXTRA_TASK_KEYS,
@@ -41,7 +42,10 @@ from ..settings import (
     WEEKLY_TASK_KEYS,
     SpSettings,
     load_settings,
+    remaining_daily_actions,
     save_settings,
+    training_selected,
+    weekly_review_configured,
 )
 
 _TONE_COLORS = {
@@ -467,14 +471,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.start_button = QPushButton("运行任务")
         self.start_button.setObjectName("start")
         self.start_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.start_button.clicked.connect(lambda: self.run_requested.emit(self))
+        self.start_button.clicked.connect(self._run_or_stop)
         action_layout.addWidget(self.start_button)
-        self.stop_button = QPushButton("停止")
-        self.stop_button.setObjectName("stop")
-        self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stop_button.setEnabled(False)
-        self.stop_button.clicked.connect(lambda: self.stop_requested.emit(self))
-        action_layout.addWidget(self.stop_button)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -503,13 +501,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_title = QLabel("执行流程")
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
-        flow_hint = QLabel("先执行主任务，再按勾选顺序运行附加任务并领取奖励。默认不保存执行报告。")
-        flow_hint.setToolTip(
-            "每日主任务先跑重案回顾（每周最多 3 次，本周打完后每日跳过；勾了培养目标时优先打培养目标列表里的重案回顾本），"
-            "再跑培养目标 / 所选分类副本；之后按勾选顺序执行附加任务：城市地产、邮件、城中漫游/足迹、侦探行令，"
-            "随后领取免费声望与成就奖励，并在对应周常日加入咖啡工坊；旅馆设为「周常 / 周常+日常」时，"
-            "达标前由旅馆替代重案回顾与历练（达标后按模式恢复或继续保持，重案回顾日除外）。默认不保存执行报告。"
-        )
+        self.flow_hint = flow_hint = QLabel()
         flow_hint.setObjectName("daMuted")
         flow_hint.setWordWrap(True)
         flow_titles.addWidget(flow_hint)
@@ -519,6 +511,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_head.addWidget(self.flow_count, 0, Qt.AlignmentFlag.AlignTop)
         flow_layout.addLayout(flow_head)
         flow_layout.addSpacing(12)
+        self._flow_layout = flow_layout
+        self._first_row = flow_layout.count()
         for key in (*DAILY_TASK_KEYS, *FREE_REWARD_KEYS, *WEEKLY_TASK_KEYS):
             row = StepRow()
             flow_layout.addWidget(row)
@@ -598,10 +592,6 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.elapsed_label.setVisible(False)
         status_row.addWidget(self.elapsed_label)
 
-        self.pending_button = QPushButton("待核验记录")
-        self.pending_button.setObjectName("paperLink")
-        self.pending_button.clicked.connect(self._open_pending)
-        status_row.addWidget(self.pending_button)
         log_layout.addLayout(status_row)
         self.log_view = LogView()
         self.log_view.setObjectName("log")
@@ -625,24 +615,9 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._refresh_elapsed)
         self._apply_tone("idle")
-        self._reset_flow_to_config()
         self._refresh_config_summary()
 
     # ------------------------------------------------------------ 配置面板
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._refresh_pending_count()
-
-    def _open_pending(self):
-        from .pending import open_pending
-        open_pending(self)
-        self._refresh_pending_count()
-
-    def _refresh_pending_count(self):
-        from .pending import pending_count
-        count = pending_count()
-        self.pending_button.setText("待核验记录" if count is None else f"待核验记录 {count}")
-
     def _on_config_changed(self) -> None:
         self._refresh_config_summary()
 
@@ -682,11 +657,33 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
 
     def remaining_daily_keys(self, keys) -> list[str]:
         """今日已完成的步骤不再派发（历练对应 sp_daily）。"""
-        done = self._daily_done()
-        return [
-            key for key in keys
-            if self.result_keys.get(key, key) not in done
-        ]
+        return remaining_daily_actions(keys, self._daily_done())
+
+    def _load_flow(self) -> None:
+        self._outcome_details = {}
+        keys = [self.result_keys.get(key, key) for key in self.selected_keys()]
+        self._run_step_keys = keys
+        self._step_states = self._restore_daily_states(keys)
+        # 编号、进度条和实际控件顺序必须一致，包括旅馆接管与足迹补满。
+        for index, key in enumerate(keys, self._first_row):
+            row = self._step_widgets[key]
+            if self._flow_layout.indexOf(row) != index:
+                self._flow_layout.removeWidget(row)
+                self._flow_layout.insertWidget(index, row)
+        current = self.options.settings
+        if "sp_hotel" in keys:
+            hint = "今天由旅馆替代重案回顾和历练。"
+            if current.hotel_mode == "weekly" and training_selected(current):
+                hint += "周常达标后，精力足够时在旅馆步骤内补跑历练。"
+        elif "sp_weekly_review" in keys:
+            hint = "先核对重案回顾剩余次数。" if "sp_training" not in keys else "先跑重案回顾，再用剩余精力历练。"
+        elif weekly_review_configured(current):
+            hint = "本周重案回顾已完成。"
+        else:
+            hint = ""
+        if current.roam_topup and "sp_roam" in keys:
+            hint += "最后补足迹至 100。"
+        self.flow_hint.setText(hint + "已完成的步骤会自动跳过。")
 
     # ------------------------------------------------------------ 执行流程
     def _reset_flow_to_config(self) -> None:
@@ -694,30 +691,49 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self._flow_finished = False
         self._current_step = None
         self._live_detail = None
-        self._run_step_keys = [self.result_keys.get(key, key) for key in self.selected_keys()]
-        self._step_states = self._restore_daily_states(self._run_step_keys)
+        self._load_flow()
         self._render_flow()
 
     def _render_flow(self) -> None:
         keys = self._run_step_keys
         for key in keys:
             state = self._step_states.get(key, "pending")
-            detail = ""
+            detail = self._outcome_details.get(key, "")
             if state == "running":
                 detail = (
                     self._live_detail
                     if key == self._current_step and self._live_detail
                     else _STEP_DETAILS.get(key, "进行中…")
                 )
-            elif state in ("failed", "stopped"):
-                detail = _STEP_DETAILS.get(key, "")
+            elif not detail and state in ("failed", "stopped"):
+                detail = "执行失败" if state == "failed" else "已停止"
             self._step_widgets[key].update_step(
                 DAILY_TASK_LABELS.get(key, key), state, detail
             )
         self._refresh_timeline()
 
     daily_entry_key = "sp_daily"
-    result_keys = {"sp_daily": "sp_training"}
+    result_keys = DAILY_RESULT_KEYS
+
+    def _accept_live_progress(self):
+        # 子任务内部也会上报「已完成」。仅 apply_results 收到的逐项结果可写入今日进度。
+        return False
+
+    def apply_results(self, rows):
+        rows = list(rows)
+        for row in rows:
+            key = self.result_keys.get(row["key"], row["key"])
+            if key not in self._run_step_keys:
+                continue
+            reason = str(row.get("evidence") or "").splitlines()
+            if row["outcome"] in ("blocked", "unstarted", "deferred"):
+                detail = "未执行，等待重试" if not reason else "未执行 · " + reason[0]
+            elif row["outcome"] in ("failed", "uncertain", "empty", "stopped") and reason:
+                detail = reason[0]
+            else:
+                continue
+            self._outcome_details[key] = detail if len(detail) <= 85 else detail[:84] + "…"
+        super().apply_results(rows)
 
     def _apply_tone(self, tone: str) -> None:
         if tone == self._tone:
@@ -782,11 +798,11 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
                 self._live_detail = title
                 self._render_flow()
                 return
-        if tone == "done":
+        if text in ("已完成", "完成"):
             # 每个独立任务结束都会报「已完成」，只收尾当前步骤，
             # 等整个任务队列结束后再由 set_running(False) 后的状态统一收尾。
             self._complete_current()
-        elif tone == "failed":
+        elif text.startswith("失败："):
             self._fail_current()
         elif tone == "stopped":
             return
@@ -802,13 +818,19 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
     def show_frame(self, frame) -> None:
         self.last_frame = frame
 
+    def _run_or_stop(self):
+        if self._running:
+            self.stop_requested.emit(self)
+        else:
+            self.run_requested.emit(self)
+
     def set_running(self, running: bool) -> None:
         running = bool(running)
-        self.start_button.setEnabled(not running)
-        self.start_button.setText("运行中…" if running else "运行任务")
-        self.start_button.setProperty("running", running)
+        self.start_button.setText("全部停止" if running else "运行任务")
+        self.start_button.setToolTip("停止所有正在运行的任务并清空计划队列" if running else "")
+        self.start_button.setProperty("stopAll", running)
+        set_symbol(self.start_button, "stopped" if running else "play", color="#FFFFFF")
         repolish(self.start_button)
-        self.stop_button.setEnabled(running)
         if running:
             if self._editing:
                 self._toggle_editor()
@@ -816,8 +838,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             self._started_at = time.monotonic()
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
-            self._run_step_keys = [self.result_keys.get(key, key) for key in self.selected_keys()]
-            self._step_states = self._restore_daily_states(self._run_step_keys)
+            self._load_flow()
             self._current_step = None
             self._live_detail = None
             self._flow_started = True
@@ -833,7 +854,6 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             return
         if self._running:
             self._running = False
-            self._refresh_pending_count()
             self._timer.stop()
             if self._started_at is not None:
                 self.elapsed_label.setText(

@@ -1436,7 +1436,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if target == 'combat':
             if not prepared:
                 mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current))
-                if not mode or mode[0] != 'in_combat':
+                # 同一帧已由 RoomPlayer 核对倒计时、目标、E 键和右栏。Shift 被特效遮住时
+                # 仍可用「简化模式」图标确认，不覆盖明确识别到的菜单或设置页。
+                if not (mode and mode[0] == 'in_combat' or
+                        mode is None and battle == 'on' and fight_icon.simple_mode(current)):
                     missing_mode = True
                     task.sleep(.12)
                     continue

@@ -10,6 +10,14 @@ class TrainingSkip(RuntimeError):
     """尚未进入战斗。仅在已确认的页面允许有界返回。"""
 
 
+class NoTrainingWork(TrainingSkip):
+    """已确认没有可执行场次。识别失败和配置错误不能用这个状态。"""
+
+
+class NavigationTimeout(TrainingSkip):
+    """入场前未能确认目标页面，退回后仍需报告历练未完成。"""
+
+
 def _new_plan_active(config):
     from sp_engine.daily_flow import consumption_plan as consumption
     from sp_engine.daily_flow.modules import training_options
