@@ -1,18 +1,10 @@
-"""白银之城（SP）· 内置引擎配置与任务目录。
-
-上游项目基于脚本框架；GardenPilot 把完整上游源码放在
-``garden_pilot/sp/vendor/sp_engine`` 并以重命名后的 ``gpcore`` 运行时启动。
-"""
+"""白银之城（SP）· 内置引擎配置与任务目录。"""
 
 from __future__ import annotations
 
-import sys
-import threading
-from pathlib import Path
-
-from ..engine_scope import preparing_imports
+from ..engine_scope import prepare_runtime as prepare_paths
 from ..paths import CONFIG_DIR, LOG_DIR
-from .assets import ASSETS_DIR, VENDOR_DIR
+from .assets import ASSETS_DIR, I18N_DIR
 
 ENGINE_DIR = CONFIG_DIR / "sp" / "engine"
 CONFIGS_DIR = ENGINE_DIR / "configs"
@@ -20,74 +12,73 @@ SCREENSHOTS_DIR = ENGINE_DIR / "screenshots"
 CACHE_DIR = ENGINE_DIR / "cache"
 ENGINE_LOG = LOG_DIR / "sp_engine.log"
 ENGINE_ERROR_LOG = LOG_DIR / "sp_engine_error.log"
-RUNTIME_DIR = Path(__file__).resolve().parents[1] / "runtime"
 
-# GardenPilot 任务 key → (vendor 模块, 类名, 显示名, 运行模式)
+# GardenPilot 任务 key → (引擎模块, 类名, 显示名, 运行模式)
 # 运行模式：daily 是计划展开后的历练步骤；module:<id> 是独立功能模块；
 # coffee = 咖啡工坊独立活动任务。
 TASK_CLASSES: dict[str, tuple[str, str, str, str]] = {
     "sp_daily": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "历练",
         "daily",
     ),
     "sp_estate": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "城市地产",
         "module:estate",
     ),
     "sp_mail": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "邮件",
         "module:mail",
     ),
     "sp_training": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "历练",
         "module:training",
     ),
     "sp_roam": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "城中漫游/足迹",
         "module:roam",
     ),
     "sp_detective": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "侦探行令",
         "module:detective",
     ),
     "sp_coffee": (
-        "sp_engine.tasks.ActivityTask",
+        "garden_pilot.sp.engine.tasks.ActivityTask",
         "CoffeeTask",
         "咖啡工坊",
         "coffee",
     ),
     "sp_reputation": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "声望奖励",
         "module:reputation",
     ),
     "sp_achievement": (
-        "sp_engine.tasks.DailyUnifiedTask",
+        "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
         "DailyUnifiedTask",
         "成就奖励",
         "module:achievement",
     ),
     "sp_hotel": (
-        "sp_engine.tasks.HotelTask",
+        "garden_pilot.sp.engine.tasks.HotelTask",
         "HotelTask",
         "希尔伯特旅馆",
         "hotel",
     ),
     "sp_weekly_review": (
-        "sp_engine.tasks.WeeklyReviewTask",
+        "garden_pilot.sp.engine.tasks.WeeklyReviewTask",
         "WeeklyReviewTask",
         "重案回顾（每周）",
         "weekly_review",
@@ -95,34 +86,14 @@ TASK_CLASSES: dict[str, tuple[str, str, str, str]] = {
 }
 
 ONETIME_TASKS: tuple[tuple[str, str], ...] = (
-    ("sp_engine.tasks.DailyUnifiedTask", "DailyUnifiedTask"),
-    ("sp_engine.tasks.ActivityTask", "CoffeeTask"),
-    ("sp_engine.tasks.HotelTask", "HotelTask"),
-    ("sp_engine.tasks.WeeklyReviewTask", "WeeklyReviewTask"),
-    ("sp_engine.tasks.TrainingTask", "TrainingTask"),
-    ("sp_engine.tasks.StreetHuntTask", "StreetHuntTask"),
-    ("sp_engine.tasks.ActivityTask", "CoffeeIdleTask"),
+    ("garden_pilot.sp.engine.tasks.DailyUnifiedTask", "DailyUnifiedTask"),
+    ("garden_pilot.sp.engine.tasks.ActivityTask", "CoffeeTask"),
+    ("garden_pilot.sp.engine.tasks.HotelTask", "HotelTask"),
+    ("garden_pilot.sp.engine.tasks.WeeklyReviewTask", "WeeklyReviewTask"),
+    ("garden_pilot.sp.engine.tasks.TrainingTask", "TrainingTask"),
+    ("garden_pilot.sp.engine.tasks.StreetHuntTask", "StreetHuntTask"),
+    ("garden_pilot.sp.engine.tasks.ActivityTask", "CoffeeIdleTask"),
 )
-
-_PREPARE_LOCK = threading.Lock()
-
-
-def prepare_paths() -> None:
-    """Make ``gpcore`` and the vendored ``sp_engine`` importable."""
-    with preparing_imports(), _PREPARE_LOCK:
-        for path in (str(RUNTIME_DIR), str(VENDOR_DIR)):
-            while path in sys.path:
-                sys.path.remove(path)
-            sys.path.insert(0, path)
-        for name in list(sys.modules):
-            module = sys.modules.get(name)
-            loader = getattr(getattr(module, "__spec__", None), "loader", None)
-            if type(loader).__name__ == "_ExternalAliasLoader" and name.split(".", 1)[0] in (
-                "src",
-                "ok",
-            ):
-                sys.modules.pop(name, None)
-
 
 def ensure_engine_dirs() -> None:
     for folder in (
@@ -151,11 +122,11 @@ def task_mode(task_key: str) -> str:
 
 
 def build_engine_config() -> dict:
-    """Return the headless gpcore configuration for the vendored engine."""
+    """Return the headless gpcore configuration for the built-in engine."""
     prepare_paths()
     ensure_engine_dirs()
-    import sp_engine.config as sp_config
-    from sp_engine import windows as sp_windows
+    import garden_pilot.sp.engine.config as sp_config
+    from garden_pilot.sp.engine import windows as sp_windows
 
     config = sp_config.build_config(sp_config.GAME_EXE, sp_config.GAME_CLASS)
     config.pop("gui", None)
@@ -168,6 +139,7 @@ def build_engine_config() -> dict:
             "custom_tasks": False,
             "disable_console_log": True,
             "locale": "zh_CN",
+            "i18n_dir": str(I18N_DIR),
             "config_folder": str(CONFIGS_DIR),
             "screenshots_folder": str(SCREENSHOTS_DIR),
             "log_file": str(ENGINE_LOG),
@@ -189,7 +161,7 @@ def build_engine_config() -> dict:
                 "require_bg": False,
                 "interaction": [sp_windows.地产前台键鼠],
             },
-            "my_app": ["sp_engine.preview", "Preview"],
+            "my_app": ["garden_pilot.sp.engine.preview", "Preview"],
         }
     )
     try:

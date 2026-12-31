@@ -163,9 +163,16 @@ class DesktopViews(unittest.TestCase):
         self.assertEqual(bar.value(), bar.maximum())
 
     def test_single_result_survives_worker_teardown(self):
-        page = self.display(SingleTestPage(test_center.specs_by_game()))
-        self.assertFalse(page.search_edit.isVisible())
-        self.assertFalse(page.game_combo.isVisible())
+        specs = test_center.specs_by_game()
+        page = self.display(SingleTestPage(specs))
+        # 有两个游戏声明测试项（蓝色星原解锁难度 + 白银之城历练），搜索与游戏筛选可见；
+        # 只有一个游戏时两者隐藏。
+        self.assertTrue(page.search_edit.isVisible())
+        self.assertTrue(page.game_combo.isVisible())
+        single = [group for group in specs if group[0] == "sp"]
+        single_page = SingleTestPage(single)
+        self.assertFalse(single_page.search_edit.isVisible())
+        self.assertFalse(single_page.game_combo.isVisible())
         row = page.rows["sp_training_preview"]
         self.assertTrue(row.isVisible())
         page.clips_check.setChecked(False)
@@ -208,20 +215,22 @@ class DesktopViews(unittest.TestCase):
         QTest.keyClick(row, Qt.Key_Space)
         self.assertEqual(events, ["task"])
 
-    def test_weekly_empty_page_links_only_switch_tabs(self):
+    def test_weekly_page_lists_independent_tasks(self):
         from garden_pilot.ap.ui.page import ApPage
 
         with isolated_daily_progress():
             page = self.display(ApPage())
             runs = []
             page.weekly.run_requested.connect(runs.append)
-            for label, target in (("日常任务", page.daily), ("前往家园", page.home)):
-                page.show_tab(page.stack.indexOf(page.weekly))
-                button = next(b for b in page.weekly.findChildren(QPushButton) if b.text() == label)
-                QTest.mouseClick(button, Qt.LeftButton)
-                self.assertIs(page.stack.currentWidget(), target)
-                self.assertTrue(page.tab_buttons[page.current_index()].isChecked())
-            self.assertEqual(runs, [])
+            page.show_tab(page.stack.indexOf(page.weekly))
+            self.assertEqual(set(page.weekly.rows), {"ap_weekly_wange", "ap_weekly_crisis"})
+            labels = [button.text() for button in page.weekly.findChildren(QPushButton)]
+            self.assertNotIn("前往家园", labels)
+            page.weekly.rows["ap_weekly_crisis"].play.click()
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(page.weekly.selected_keys(), ["ap_weekly_crisis"])
+            self.assertIs(page.stack.currentWidget(), page.weekly)
+            self.assertTrue(page.tab_buttons[page.current_index()].isChecked())
 
     def test_tall_daily_editor_opens_at_top_and_weekly_fits(self):
         from garden_pilot.sp.ui.page import SpPage

@@ -407,10 +407,12 @@ class NteTask(PilotTask):
                 elif time.time() - stable_since >= stable_seconds:
                     self.log_info(f"游戏画面分辨率已稳定：{size[0]}x{size[1]}")
                     return size
+            else:
+                last = None
             self.sleep(0.3)
         if last is not None:
             self.log_warning(f"游戏画面分辨率仍在变化，当前 {last[0]}x{last[1]}")
-        return last
+        return None
 
     def refresh_quiet(self) -> bool:
         """Grab a frame without logging every failed attempt."""
@@ -467,18 +469,50 @@ class NteTask(PilotTask):
     def safe_to_continue(self) -> bool:
         return self.refresh_quiet() and self.frame_ready() and self.confirm_world()
 
-    def confirm_world(self) -> bool:
-        """Require two team-bar reads and reject a title/loading frame between."""
-        if not self.is_in_team():
+    def confirm_world(self, *, fast_only=False) -> bool:
+        """热切换时连续三帧强匹配可提前返回；冷登录和弱匹配保留原观察窗口。"""
+        score = self.team_match_score()
+        if score < .50:
             return False
         if self.is_login_screen() or self.is_startup_screen():
             return False
-        self.sleep(1.2)
+        if fast_only and (self._phone_menu_visible() or self.find("reward_popup", threshold=.72) is not None):
+            return False
+        size = self.width, self.height
+        delay = 1.2
+        if not self._login_active and score >= .70:
+            for _ in range(2):
+                self.sleep(.25)
+                delay -= .25
+                previous = self.frame
+                if fast_only:
+                    if not self.refresh_quiet() or self.frame is previous:
+                        return False
+                else:
+                    self.next_frame()
+                if ((self.width, self.height) != size or not self.frame_ready()
+                        or self.is_login_screen() or self.is_startup_screen()
+                        or self._phone_menu_visible() or self.find("reward_popup", threshold=.72) is not None):
+                    return False
+                score = self.team_match_score()
+                if score < .50:
+                    return False
+                if score < .70:
+                    break
+            else:
+                return True
+        if fast_only:
+            return False
+        self.sleep(delay)
         self.next_frame()
         return (
-            self.is_in_team()
+            (self.width, self.height) == size
+            and self.frame_ready()
+            and self.is_in_team()
             and not self.is_login_screen()
             and not self.is_startup_screen()
+            and not self._phone_menu_visible()
+            and self.find("reward_popup", threshold=.72) is None
         )
 
     def handle_monthly_card(self) -> bool:
@@ -619,13 +653,11 @@ class NteTask(PilotTask):
         raise RuntimeError("自动登录超时，请检查异环客户端是否停在登录界面")
 
     def is_in_team(self) -> bool:
-        for threshold in (0.70, 0.58, 0.50):
-            if self.find("health_bar_slash", threshold=threshold, box=TEAM_BAR_BOX) is not None:
-                return True
-        return False
+        # 同一区域只需匹配一次，取最大分数与原来允许的最低分比较。
+        return self.team_match_score() >= .50
 
     def team_match_score(self) -> float:
-        """Best available health-bar score, for diagnostics only."""
+        """Best available health-bar score within the team HUD."""
         found = self.find("health_bar_slash", threshold=0.0, box=TEAM_BAR_BOX)
         return float(found.confidence) if found is not None else 0.0
 
@@ -675,8 +707,19 @@ class NteTask(PilotTask):
 
     def ensure_main(self, time_out: float = 600.0) -> None:
         tick = time.monotonic()
+        previous_size = self.__dict__.pop("_verified_world_size", None)
         try:
+            # 同一任务内再次回到世界，只有尺寸未变、三张独立画面都通过强匹配才跳过尺寸等待。
+            if previous_size and not self._login_active and time_out >= .5:
+                self.check_stop()
+                previous = self.frame
+                if (self.refresh_quiet() and self.frame is not previous
+                        and (self.width, self.height) == previous_size and self.frame_ready()
+                        and self.confirm_world(fast_only=True)):
+                    self._verified_world_size = previous_size
+                    return
             self._wait_for_world(time_out)
+            self._verified_world_size = self.width, self.height
         finally:
             self.__dict__.setdefault("timings", []).append({
                 "phase": "等待大世界", "ms": round((time.monotonic() - tick) * 1000, 3),
@@ -690,7 +733,10 @@ class NteTask(PilotTask):
         Escape is only used once the login screen is gone so it cannot open a
         settings dialog over the login button.
         """
-        self.wait_for_stable_resolution()
+        # 冷启动可能迟于原来的 20 秒尺寸检查，仍保留调用方提供的加载预算。
+        size = self.wait_for_stable_resolution(time_out=max(20.0, time_out))
+        if size is None:
+            raise RuntimeError("异环窗口尺寸未稳定，已停止等待大世界")
         self.status("等待回到大世界")
         deadline = time.time() + max(2.0, time_out)
         # Give the client a few seconds to render the login screen or finish
@@ -701,6 +747,7 @@ class NteTask(PilotTask):
         esc_pause_logged = False
         menu_closes = 0
         next_menu_check = 0.0
+        suspect_menu = False
         while time.time() < deadline:
             self.check_stop()
             if not self.refresh_quiet() or not self.frame_ready():
@@ -710,10 +757,15 @@ class NteTask(PilotTask):
                     last_notice = now
                 self.sleep(1.0)
                 continue
+            if (self.width, self.height) != size:
+                size = self.wait_for_stable_resolution(time_out=min(20, max(0, deadline - time.time())))
+                if size is None:
+                    raise RuntimeError("异环窗口尺寸变化后未稳定，未发送输入")
+                continue
             if self.dismiss_obtained_popup():
                 continue
             now = time.time()
-            if (esc_attempts or self._login_active) and now >= next_menu_check:
+            if (esc_attempts or self._login_active or suspect_menu) and now >= next_menu_check:
                 next_menu_check = now + 2.0
                 if self._phone_menu_visible() and not self.is_startup_screen() and not self.is_login_screen():
                     if menu_closes < 2 and now - last_esc >= 1.5:
@@ -727,6 +779,14 @@ class NteTask(PilotTask):
                     self.sleep(1.5)
                     continue
             if self.is_in_team():
+                if self.confirm_world():
+                    if self._login_active:
+                        self._login_active = False
+                        self.log_info("异环自动登录完成，已进入大世界")
+                    return
+                suspect_menu = True
+                if (self.width, self.height) != size:
+                    continue
                 if self.is_startup_screen() or self.is_login_screen():
                     # A cold launch can briefly match the health bar on the
                     # title artwork.  Keep waiting (and press the login button
@@ -739,11 +799,6 @@ class NteTask(PilotTask):
                         self.log_info("正在等待异环登录与资源校验完成…")
                     self.sleep(1.0)
                     continue
-                if self.confirm_world() and not self._phone_menu_visible():
-                    if self._login_active:
-                        self._login_active = False
-                        self.log_info("异环自动登录完成，已进入大世界")
-                    return
                 continue
             if self.handle_login_prompt():
                 continue

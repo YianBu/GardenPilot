@@ -17,13 +17,13 @@ from garden_pilot.sp import engine_config
 
 engine_config.prepare_paths()
 
-import sp_engine.title_readonly as title_entry  # noqa: E402
+import garden_pilot.sp.engine.title_readonly as title_entry  # noqa: E402
 from gpcore.task.TaskExecutor import TaskExecutor  # noqa: E402
-from sp_engine import launcher  # noqa: E402
+from garden_pilot.sp.engine import launcher  # noqa: E402
 
 
 def _daily_task():
-    task = type("DailyUnifiedTask", (), {"__module__": "sp_engine.tasks.DailyUnifiedTask"})()
+    task = type("DailyUnifiedTask", (), {"__module__": "garden_pilot.sp.engine.tasks.DailyUnifiedTask"})()
     task.log_info = mock.Mock()
     return task
 
@@ -73,7 +73,7 @@ class InstallTaskEntryTest(unittest.TestCase):
 
         TaskExecutor._prepare_task_for_run = original
         with mock.patch.object(launcher, "enter_game") as enter_game, \
-                mock.patch("sp_engine.estate_live._request_focus") as focus:
+                mock.patch("garden_pilot.sp.engine.estate_live._request_focus") as focus:
             launcher.install_task_entry(already_running=True)
             installed = TaskExecutor._prepare_task_for_run
             self.assertIsNot(installed, original)
@@ -84,9 +84,9 @@ class InstallTaskEntryTest(unittest.TestCase):
             self.assertEqual(calls, [(executor, False)])
 
     def test_weekly_review_task_needs_title_entry(self):
-        from sp_engine.child_title import _task_needs_title_entry
+        from garden_pilot.sp.engine.child_title import _task_needs_title_entry
 
-        task = type("WeeklyReviewTask", (), {"__module__": "sp_engine.tasks.WeeklyReviewTask"})()
+        task = type("WeeklyReviewTask", (), {"__module__": "garden_pilot.sp.engine.tasks.WeeklyReviewTask"})()
         self.assertTrue(_task_needs_title_entry(task))
 
 

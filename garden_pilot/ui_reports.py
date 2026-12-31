@@ -427,7 +427,11 @@ class ReportsPage(QWidget):
 
     def _cleanup_reports(self) -> None:
         before = len(load_history())
-        prune_reports()
+        try:
+            prune_reports()
+        except OSError as exc:
+            QMessageBox.warning(self, "运行报告", f"无法清理旧报告：{exc}")
+            return
         after = len(load_history())
         self.refresh()
         QMessageBox.information(

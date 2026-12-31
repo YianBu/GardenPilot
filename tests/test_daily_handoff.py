@@ -69,6 +69,6 @@ class WeeklyHandoff(unittest.TestCase):
             self.assertEqual(_install_roots(game, ("azurpromilia",)), [game])
 
     def test_client_boundary(self):
-        self.assertTrue(continues_same_game(["ap_daily"], [("worker", ["ap_home_order"])]))
+        self.assertTrue(continues_same_game(["ap_daily"], [("worker", ["ap_home_production"])]))
         self.assertFalse(continues_same_game(["ap_daily"], [("worker", ["sp_daily"])]))
         self.assertFalse(continues_same_game(["sp_daily"], []))

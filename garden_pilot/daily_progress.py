@@ -110,6 +110,12 @@ def apply_changes(game_key, changes, *, hour, now):
             _save(data)
 
 
+# 旧版任务 key 并入新任务后，读取当天进度时沿用原来的完成记录。
+_LEGACY_STEP_ALIASES: dict[str, dict[str, str]] = {
+    "ap": {"ap_home_order": "ap_home_production"},
+}
+
+
 def _steps_for_day(data: dict, game_key: str, day: str) -> dict[str, str]:
     entry = data.get(game_key)
     if not isinstance(entry, dict) or entry.get("day") != day:
@@ -117,11 +123,15 @@ def _steps_for_day(data: dict, game_key: str, day: str) -> dict[str, str]:
     steps = entry.get("steps")
     if not isinstance(steps, dict):
         return {}
-    return {
+    result = {
         str(key): str(value)
         for key, value in steps.items()
         if key and isinstance(value, str) and value
     }
+    for old_key, new_key in _LEGACY_STEP_ALIASES.get(game_key, {}).items():
+        if old_key in result:
+            result.setdefault(new_key, result.pop(old_key))
+    return result
 
 
 def done_steps(

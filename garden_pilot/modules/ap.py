@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..games import AP
 from ..task_spec import TaskSpec
+from ..test_spec import TestSpec
 from .base import BaseGameModule, RunContext
 
 
@@ -14,7 +15,24 @@ AP_DAILY_KEYS: frozenset[str] = frozenset(
         "ap_home_daily",
         "ap_commission_daily",
         "ap_claim_daily",
-        "ap_home_order",
+        "ap_home_production",
+    }
+)
+
+# 家园大模块页对应的任务：运行时切到「家园」页显示日志。
+AP_HOME_KEYS: frozenset[str] = frozenset(
+    {
+        "ap_home_daily",
+        "ap_home_production",
+        "ap_shiny_treasure",
+    }
+)
+
+# 周常独立任务：暂不接入每日/计划流程，只在「周常任务」页手动运行。
+AP_WEEKLY_KEYS: frozenset[str] = frozenset(
+    {
+        "ap_weekly_wange",
+        "ap_weekly_crisis",
     }
 )
 
@@ -24,7 +42,7 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         key="ap_daily",
         name="蓝色星原每日",
         description=(
-            "一键日常：先执行委托每日，完成后按勾选依次执行家园每日、每日收菜与一键家园订单附加任务。"
+            "一键日常：先执行委托每日，完成后按勾选依次执行家园每日、每日收菜与制作出售附加任务。"
         ),
         badge="日常",
         group="每日任务",
@@ -37,7 +55,7 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         key="ap_home_daily",
         name="家园每日",
         description=(
-            "收取家园产出；可在「家园」页开启自动买种子、自动添加种子与闪亮奇珍。"
+            "先收取家园产出，再按「家园」页设置买种子、调整耕作小屋、提交家园订单并登记制作与出售清单。"
         ),
         badge="家园",
         group="每日任务",
@@ -49,7 +67,7 @@ AP_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
         key="ap_commission_daily",
         name="委托每日",
-        description="按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止；可勾选使用游戏内自动战斗。",
+        description="按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止；内置自动战斗完成挑战。",
         badge="体力",
         group="每日任务",
         requires_ocr=False,
@@ -69,17 +87,83 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         factory="garden_pilot.ap.tasks:ApClaimDailyTask",
     ),
     TaskSpec(
-        key="ap_home_order",
-        name="一键家园订单",
+        key="ap_home_production",
+        name="制作出售",
         description=(
-            "提交可交付的家园订单，缺少的物品加入家园终端；可在「家园」页配置自动制作与元素石炉转换。"
+            "只做不领：按家园每日的制作清单安排开工，不等新批次完工；成品留到下次家园每日收菜时顺带领取，"
+            "已完工的出售清单与到点的定时出售也在这里处理。"
         ),
         badge="家园",
         group="每日任务",
         requires_ocr=False,
         requires_foreground=False,
         game="ap",
-        factory="garden_pilot.ap.tasks:ApHomeOrderTask",
+        factory="garden_pilot.ap.tasks:ApHomeProductionTask",
+    ),
+    TaskSpec(
+        key="ap_shiny_treasure",
+        name="闪亮奇珍",
+        description="按最大数量购买角色养成和奇波养成的折扣商品，星结卡只买幻彩。",
+        badge="家园",
+        group="每日任务",
+        requires_ocr=False,
+        requires_foreground=False,
+        game="ap",
+        factory="garden_pilot.ap.tasks:ApShinyTreasureTask",
+    ),
+    TaskSpec(
+        key="ap_weekly_wange",
+        name="蓝色星原-往厄残影",
+        description=(
+            "周常独立任务：委托 → 地区委托 → 往厄残影，选择暗焰兽 / 双翼之舞 / 灾陨者之一，"
+            "按配置的 I～VI 难度与本周剩余次数消耗体力挑战，领取倍率同委托每日（最多 3 倍）。"
+            "暂不接入每日流程。"
+        ),
+        badge="周常",
+        group="周常任务",
+        requires_ocr=False,
+        requires_foreground=False,
+        game="ap",
+        weekly=True,
+        weekly_day=None,
+        factory="garden_pilot.ap.tasks:ApWeeklyWangeTask",
+    ),
+    TaskSpec(
+        key="ap_weekly_crisis",
+        name="蓝色星原-危机讨伐",
+        description=(
+            "周常独立任务：先领取周常活跃宝箱，再进入委托 → 星协集会 → 危机讨伐；"
+            "晶钥石 ≥3 时对常驻目标以 3 倍领取并重复，蓝石限时本按配置各打一次（3 倍与 2 倍）。"
+            "暂不接入每日流程。"
+        ),
+        badge="周常",
+        group="周常任务",
+        requires_ocr=False,
+        requires_foreground=False,
+        game="ap",
+        weekly=True,
+        weekly_day=None,
+        factory="garden_pilot.ap.tasks:ApWeeklyCrisisTask",
+    ),
+)
+
+
+# 测试页单项：一次性把往厄残影三个副本的难度逐档解锁到 VI（每场打完选不领取结算）。
+AP_TEST_SPECS: tuple[TestSpec, ...] = (
+    TestSpec(
+        key="ap_weekly_wange_unlock",
+        game="ap",
+        name="往厄残影 · 解锁难度（不领取结算）",
+        description=(
+            "一次性：依次对暗焰兽 / 双翼之舞 / 灾陨者，从各副本当前锁定档位的上一档开打；"
+            "每场打完在奖励领取界面选「不领取结算」并返回，再选更高一档，直到三个副本都解锁并选中 VI。"
+            "已全部解锁的副本直接选到 VI。"
+        ),
+        resource="不消耗体力",
+        task_key="ap_weekly_wange_unlock",
+        runner="garden_pilot.test_center:run_ap_engine_test",
+        expect="日志出现「测试模式（解锁难度）」结算，三个副本均已到达 VI 且体力/本周剩余次数未减少",
+        order=10,
     ),
 )
 
@@ -96,12 +180,15 @@ class ApModule(BaseGameModule):
     def task_specs(self) -> tuple[TaskSpec, ...]:
         return AP_TASKS
 
+    def test_specs(self) -> tuple[TestSpec, ...]:
+        return AP_TEST_SPECS
+
     def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (
             (
                 "ap_daily",
                 "蓝色星原每日",
-                "蓝色星原每日：一键日常委托每日，之后按勾选执行家园每日、每日收菜、一键家园订单附加任务。",
+                "蓝色星原每日：一键日常委托每日，之后按勾选执行家园每日、每日收菜、制作出售附加任务。",
             ),
         )
 
@@ -176,9 +263,11 @@ class ApModule(BaseGameModule):
         panels = getattr(page, "panels", None)
         if not panels:
             return self.primary_board(page)
+        if any(key in keys for key in AP_WEEKLY_KEYS):
+            return panels[1] if len(panels) > 1 else panels[0]
         if "ap_daily" in keys:
             return panels[0]
-        if "ap_home_daily" in keys or "ap_home_order" in keys:
+        if "ap_home_daily" in keys or "ap_home_production" in keys or "ap_shiny_treasure" in keys:
             return panels[2] if len(panels) > 2 else panels[0]
         return panels[0]
 
@@ -196,7 +285,7 @@ class ApModule(BaseGameModule):
 
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
-        from ..ap.assets import ASSETS_DIR, VENDOR_ENGINE_DIR, ap_assets_ready
+        from ..ap.assets import ASSETS_DIR, ENGINE_SOURCE_DIR, ap_assets_ready
         from ..paths import LOG_DIR
 
         old = [path.name for path in self.legacy_screenshot_files(LOG_DIR)]
@@ -207,7 +296,7 @@ class ApModule(BaseGameModule):
                 CheckResult(
                     "蓝色星原引擎",
                     "ok",
-                    f"{VENDOR_ENGINE_DIR} · 模板 {count} 张",
+                    f"{ENGINE_SOURCE_DIR} · 模板 {count} 张",
                 )
             ]
         return notes + [
@@ -219,7 +308,10 @@ class ApModule(BaseGameModule):
         ]
 
     def bundle_dirs(self) -> tuple[tuple[str, str], ...]:
-        return (("ap/vendor", "garden_pilot/ap/vendor"),)
+        return tuple(
+            (f"ap/{folder}", f"garden_pilot/ap/{folder}")
+            for folder in ("engine", "assets", "i18n/zh_CN", "licenses")
+        )
 
     def bundle_hidden_imports(self) -> tuple[str, ...]:
         return ("scipy.optimize", "scipy.sparse")

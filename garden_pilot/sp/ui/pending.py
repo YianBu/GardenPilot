@@ -15,7 +15,7 @@ def pending_count():
         with engine_scope(lambda: False) as acquired:
             if acquired:
                 engine_config.prepare_paths()
-                from sp_engine.daily_flow import journal
+                from garden_pilot.sp.engine.daily_flow import journal
 
                 return len(journal.list_pending_records())
     except (ImportError, OSError, RuntimeError, ValueError):
@@ -29,7 +29,7 @@ def open_pending(parent):
             if not acquired:
                 raise RuntimeError("引擎正忙，请在任务结束后查看。")
             engine_config.prepare_paths()
-            from sp_engine.daily_flow import journal
+            from garden_pilot.sp.engine.daily_flow import journal
         dialog = PendingDialog(parent, journal)
         try:
             dialog.exec()

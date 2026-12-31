@@ -191,14 +191,14 @@ def _partial(root):
     # 本周工坊已完成，正常每日清单不再派发。
     from .ap.settings import ApSettings
     from .sp.settings import SpSettings, TRAINING_OFF
-    ap = ApSettings(daily_tasks=[], extra_tasks=["ap_home_order"])
+    ap = ApSettings(daily_tasks=[], extra_tasks=["ap_home_production"])
     sp = SpSettings(training_target=TRAINING_OFF, extra_tasks=["sp_mail"],
                     weekly_review_enabled=False,
                     claim_reputation=False, claim_achievement=False)
     with (patch("garden_pilot.ap.settings.load_settings", return_value=ap),
           patch("garden_pilot.sp.settings.load_settings", return_value=sp)):
         assert build_plan_groups(["ap_daily", "sp_daily"]) == [
-            ("worker", ["ap_home_order"]), ("worker", ["sp_mail"])]
+            ("worker", ["ap_home_production"]), ("worker", ["sp_mail"])]
         assert report_keys(["sp_mail"], ["sp_daily"]) == ["sp_daily", "sp_mail"]
         assert report_keys(["sp_mail"]) == ["sp_mail"]
         ap.extra_tasks = sp.extra_tasks = []

@@ -1,7 +1,6 @@
 from gpcore import Logger
 from gpcore.task.exceptions import WaitFailedException
 from src.task.BaseCombatTask import BaseCombatTask, NotInCombatException, CharRevivedException
-from src.task.BaseWWTask import RECHALLENGE_TEXT
 from src.task.WWOneTimeTask import WWOneTimeTask
 
 logger = Logger.get_logger(__name__)
@@ -84,7 +83,9 @@ class DomainTask(WWOneTimeTask, BaseCombatTask):
             self.pick_f()
             try:
                 self.combat_once()
-                self.sleep(3)
+                # 看不到宝箱时保留完整等待，再由原寻路流程搜索并核对交互提示。
+                self.wait_until(lambda: self.in_team_and_world() and self.find_treasure_icon(),
+                                time_out=3, settle_time=.35, raise_if_not_found=False)
                 self.walk_to_treasure()
                 self.pick_f(handle_claim=False)
             except NotInCombatException as error:
@@ -99,8 +100,8 @@ class DomainTask(WWOneTimeTask, BaseCombatTask):
             can_continue, used = self.use_stamina(once=self.stamina_once, must_use=must_use)
             self.info_incr('used stamina', used)
             must_use -= used
-            self.sleep(4)
             if not can_continue:
+                self.sleep(4)
                 self.log_info(self.tr('used all stamina'))
                 break
             try:
@@ -114,12 +115,8 @@ class DomainTask(WWOneTimeTask, BaseCombatTask):
         return True, must_use
 
     def rechallenge_domain(self):
-        buttons = self.wait_ocr(0.54, 0.79, 0.82, 0.92, match=RECHALLENGE_TEXT,
-                                time_out=2, raise_if_not_found=False)
-        if buttons:
-            self.click(buttons[0], after_sleep=1)
-        else:
-            self.click(0.68, 0.84, after_sleep=1)
+        button = self.wait_rechallenge_button((0.54, 0.79, 0.82, 0.92), time_out=6)
+        self.click(button, after_sleep=1)
         confirm_features = ['confirm_btn_hcenter_vcenter', 'confirm_btn_highlight_hcenter_vcenter']
         if confirm := self.wait_feature(confirm_features, threshold=0.6, time_out=2, raise_if_not_found=False):
             self.click(0.49, 0.55, after_sleep=0.5)  # 点击不再提醒

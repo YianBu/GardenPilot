@@ -5,6 +5,7 @@
 """
 
 import re
+import time
 
 import cv2
 
@@ -26,14 +27,7 @@ AUTO_ROUNDS_ATTEMPTS = len(AUTO_ROUNDS_CLICK_DX)
 
 class AutoRoundsMixin:
 
-    def refresh_auto_rounds_frame(self):
-        """取一帧新画面；拿旧帧判断开关状态会把已经关掉的开关又点开。"""
-        try:
-            self.next_frame()
-        except Exception as e:
-            self.log_info(f"取新帧失败（{e}），继续用当前帧")
-
-    def find_auto_rounds(self):
+    def find_auto_rounds(self, frame):
         """返回 (是不是开着, 标题框)。
 
         只看标题行右侧开关的白色把手位置：把手在右 = 开，在左 = 关。
@@ -41,17 +35,15 @@ class AutoRoundsMixin:
         """
         label_box = self.screen_box('LETTER_AUTO_ROUNDS_LABEL')
         self.draw_boxes('letter_auto_rounds_label', label_box, 'blue')
-        label = self.ocr(box=label_box, match=AUTO_ROUNDS_LABEL_RE)
-        lb = label[0] if label else None
-        if lb is None:
-            return False, None
-        return self._auto_rounds_switch_on(lb), lb
+        label = self.ocr(frame=frame, box=label_box, match=AUTO_ROUNDS_LABEL_RE)
+        if not label or len(label) != 1:
+            return None, None
+        return self._auto_rounds_switch_on(label[0], frame), label[0]
 
-    def _auto_rounds_switch_on(self, label_box):
+    def _auto_rounds_switch_on(self, label_box, frame):
         """按滑块把手位置判断开/关：右侧比左侧亮 = 开。"""
-        frame = self.frame
         if frame is None:
-            return False
+            return None
         screen_w = self.width or 1600
         screen_h = self.height or 900
         cx = int(screen_w * AUTO_ROUNDS_SWITCH_X / 1600.0)
@@ -63,13 +55,35 @@ class AutoRoundsMixin:
         y0 = max(0, cy - half_h)
         y1 = min(frame.shape[0], cy + half_h)
         if x1 - x0 < 8 or y1 - y0 < 6:
-            return False
+            return None
         gray = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
         mid = (x1 - x0) // 2
         left_mean = float(gray[:, :mid].mean())
         right_mean = float(gray[:, mid:].mean())
-        # 把手是白色；右半边明显更亮才是开着。差值不明确时按关闭处理，避免误点。
+        # 遮挡或过渡画面不能证明开关已关闭。
+        if abs(right_mean - left_mean) <= 12:
+            return None
         return right_mean > left_mean + 12
+
+    def _stable_auto_rounds(self, *, retry_after=0):
+        previous = last_frame = None
+        # 点击后可以提前确认关闭。即使动画中仍显示开启，也要等满原保护窗口再重新取两帧。
+        for attempt in range(12 if retry_after else 6):
+            if attempt:
+                self.sleep(.2)
+            frame = self.next_frame()
+            if frame is None or frame is last_frame:
+                previous = None
+                continue
+            last_frame = frame
+            on, label = self.find_auto_rounds(frame)
+            if on is None or (on and time.monotonic() < retry_after):
+                previous = None
+                continue
+            if previous and previous[0] == on and abs(previous[1] - label.y) <= self.height * .01:
+                return on, label
+            previous = on, label.y
+        return None, None
 
     def ensure_auto_rounds_off(self, attempts=AUTO_ROUNDS_ATTEMPTS):
         """把「自动轮次」关掉：返回 True 表示现在是关的（本来就关、或这次关掉了）。
@@ -79,22 +93,24 @@ class AutoRoundsMixin:
         不再拿标题 OCR 框宽度去乘 —— 宽度抖一点就会点到面板外。
         每次点完都取新帧再确认；没关掉才换一个横向位置重试。
         """
-        self.refresh_auto_rounds_frame()
-        on, _ = self.find_auto_rounds()
-        if not on:
-            return True
         # 单测/未连接设备时 width 可能是 0，按基准分辨率兜底
         screen_w = self.width or 1600
         screen_h = self.height or 900
         switch_x = int(screen_w * AUTO_ROUNDS_SWITCH_X / 1600.0)
-        for attempt in range(attempts):
-            self.refresh_auto_rounds_frame()
-            on, lb = self.find_auto_rounds()
-            if not on:
-                self.log_info("已关闭「自动轮次」")
+        retry_after = 0
+        for attempt in range(attempts + 1):
+            on, lb = self._stable_auto_rounds(retry_after=retry_after)
+            if on is False:
+                if attempt:
+                    self.log_info("已关闭「自动轮次」")
                 return True
-            if lb is None:
-                self.log_info("「自动轮次」开着，但没读到标题位置，跳过")
+            if on is None:
+                self.log_info("未确认「自动轮次」开关状态，停止选择")
+                return False
+            if attempt == attempts:
+                break
+            if (self.width or 1600, self.height or 900) != (screen_w, screen_h):
+                self.log_info("分辨率已变化，停止切换自动轮次")
                 return False
             dx = AUTO_ROUNDS_CLICK_DX[attempt % len(AUTO_ROUNDS_CLICK_DX)]
             dy = AUTO_ROUNDS_CLICK_DY[attempt % len(AUTO_ROUNDS_CLICK_DY)]
@@ -109,12 +125,8 @@ class AutoRoundsMixin:
             self.draw_boxes(switch.name, switch, 'green')
             self.log_info(f"检测到「自动轮次」开着，点开关关掉（第 {attempt + 1} 次，"
                           f"标题 x={lb.x} w={lb.width} y={lb.y} -> 点 ({cx},{cy})）")
-            self.click_box_random(switch, down_time=0.05, after_sleep=1.0)
-            # 点完再等半秒让 UI 动画走完；下一轮会先取新帧再判断
+            self.click_box_random(switch, down_time=0.05, after_sleep=0)
+            retry_after = time.monotonic() + 1.3
             self.sleep(0.3)
-        self.refresh_auto_rounds_frame()
-        if not self.find_auto_rounds()[0]:
-            self.log_info("已关闭「自动轮次」")
-            return True
         self.log_info("「自动轮次」没关掉（开关位置可能不对）")
         return False

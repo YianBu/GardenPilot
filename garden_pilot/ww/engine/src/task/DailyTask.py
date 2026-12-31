@@ -3,6 +3,7 @@ import time
 from datetime import datetime
 
 from garden_pilot.results import confirm_weekly, result, UNRESOLVED
+from garden_pilot.run_timing import TaskTiming
 from garden_pilot.weekly import week_key, weekly_due
 
 
@@ -14,7 +15,7 @@ from src.task.FarmEchoTask import FarmEchoTask
 from src.task.ForgeryTask import ForgeryTask
 from src.task.GardenTask import GardenTask
 from src.task.MergeEchoTask import MergeEchoTask
-from src.task.TacetTask import TacetTask
+from src.task.TacetTask import TacetTask, tacet_phase
 from src.task.SimulationTask import SimulationTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.BaseCombatTask import BaseCombatTask
@@ -151,8 +152,18 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             if weekly:
                 confirm_weekly(row)
             return
+        timing = TaskTiming()
         try:
-            evidence = fn()
+            if key == "farm":
+                token = tacet_phase.set(timing.enter)
+                try:
+                    timing.enter("体力任务准备")
+                    evidence = fn()
+                finally:
+                    tacet_phase.reset(token)
+                    timing.enter()
+            else:
+                evidence = fn()
             if evidence is False:
                 raise RuntimeError(f"{name}页面或奖励未确认")
         except TaskDisabledException:
@@ -160,6 +171,8 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
         except Exception as exc:
             row = result(key, name, "uncertain", str(exc), game="wuthering",
                          started=started, safe=False, weekly=weekly, seconds=time.monotonic() - tick)
+            if len(timing.samples) > 1:
+                row["timings"] = timing.samples
             self.step_results.append(row)
             self.log_warning(f"{name}未完成：{exc}")
             self.ensure_main(time_out=30)
@@ -172,6 +185,8 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             return
         row = result(key, name, "success", evidence if isinstance(evidence, str) else "流程完成",
                      game="wuthering", started=started, weekly=weekly, seconds=time.monotonic() - tick)
+        if len(timing.samples) > 1:
+            row["timings"] = timing.samples
         self.step_results.append(row)
         if weekly:
             confirm_weekly(row)

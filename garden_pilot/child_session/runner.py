@@ -777,7 +777,7 @@ class RunnerServer:
         def launch_update():
             self._send_to(conn, {"event": "launch_update", "job_id": req["job_id"]})
 
-        options = {"on_update": launch_update} if game_key in ("nte", "ap") else {}
+        options = {}
         if game_key == "sp":
             # 600 秒的子会话启动时限内，留出末次 UIA 查询及回传失败原因的时间。
             options["timeout"] = 570.0
@@ -787,7 +787,8 @@ class RunnerServer:
             nonlocal last_frame, frame_at
             last_frame, frame_at = frame, time.time()
 
-        if game_key in ("ap", "nte"):
+        if game_key in ("ap", "nte", "wuthering"):
+            options["on_update"] = launch_update
             options["on_frame"] = remember_frame
         ok = False
         try:

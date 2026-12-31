@@ -1,6 +1,6 @@
 """白银之城（SP）· 通过官方启动器启动游戏。
 
-上游兼容区自带普通桌面启动链路（``sp_engine.launcher``）：只允许官方
+内置引擎提供普通桌面启动链路（``garden_pilot.sp.engine.launcher``）：只允许官方
 Launcher.exe，先用 UIAutomation 核对唯一的前台启动器窗口及「开始游戏」
 按钮后再点击；游戏客户端需要启动器下发的短时 token，不能直接执行 exe。
 """
@@ -141,7 +141,7 @@ def launch_sp(
     on_log("正在通过官方启动器启动白银之城…")
     deadline = time.monotonic() + float(timeout)
     try:
-        from sp_engine import launcher as sp_launcher
+        from garden_pilot.sp.engine import launcher as sp_launcher
 
         sp_launcher.start_game(stop_event=stop_event, timeout=timeout, on_status=on_log)
         if stop_event.is_set():

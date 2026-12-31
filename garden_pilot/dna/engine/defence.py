@@ -94,9 +94,20 @@ class Auto65ArtifactTask_Fast(CharacterRotationMixin, DungeonFlowMixin, DungeonA
         判图用 DungeonActionLogic 里的 track_point；一张都没命中就照它的规则回落到该副本
         的默认图（扼守直走）。判出来的图不在「地图选择」里就抛 MapDetectionError 重来。
         """
-        self.sleep(delay)
+        early_map = None
+        if delay > 0:
+            def ready():
+                if not self.in_team() or self.find_esc_menu():
+                    return False
+                return self.detect_current_map(MODE_DEFENCE)
+
+            # 有明确的地图标记才提前结束加载等待。移动前仍按原路径复核地图和配置。
+            early_map = self.wait_until(ready, time_out=delay, settle_time=.4, raise_if_not_found=False)
+            self.next_frame()
         map_selection = self.config.get("地图选择", [])
         current_map = self.detect_current_map_stable(MODE_DEFENCE)
+        if early_map and (current_map != early_map or not self.in_team() or self.find_esc_menu()):
+            raise MapDetectionError("加载后的地图或局内状态与预判不一致，未开始移动")
         if current_map is None:
             current_map = default_map_for_mode(MODE_DEFENCE)
             self.log_info(f"未识别到地图，先按默认「{current_map}」走；"

@@ -29,7 +29,7 @@ class LaunchEvidenceTests(unittest.TestCase):
         from garden_pilot.child_session.executors import ChildLaunchExecutor
 
         frame = np.full((20, 32, 3), 100, dtype=np.uint8)
-        for game, has_frame in (("ap", True), ("ap", False), ("nte", True), ("nte", False)):
+        for game, has_frame in (("ap", True), ("ap", False), ("nte", True), ("nte", False), ("wuthering", True)):
             def launch(log, stop, **options):
                 options["on_update"]()
                 log("已确认更新")
@@ -50,8 +50,10 @@ class LaunchEvidenceTests(unittest.TestCase):
             launcher = ChildLaunchExecutor(None, game, [game + "_daily"])
             launcher.location = child_session.RunLocation(game, True)
             qt = QApplication.instance() or QApplication([])
+            entry = ("garden_pilot.ww.launcher_start.launch_ww_via_launcher" if game == "wuthering"
+                     else f"garden_pilot.{game}.launcher.launch_{game}")
             with patch.object(child_session, "get_manager", return_value=SimpleNamespace(run_step=run_step)), \
-                    patch(f"garden_pilot.{game}.launcher.launch_{game}", launch):
+                    patch(entry, launch):
                 launcher.start()
                 deadline = time.monotonic() + 5
                 while launcher.thread is not None and time.monotonic() < deadline:
@@ -84,7 +86,7 @@ class PendingTests(unittest.TestCase):
         with engine_scope(lambda: False) as acquired:
             assert acquired
             engine_config.prepare_paths()
-            from sp_engine.daily_flow import journal
+            from garden_pilot.sp.engine.daily_flow import journal
             cls.api = journal
 
     def setUp(self):

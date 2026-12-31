@@ -10,8 +10,8 @@
   - 鸣潮：引擎在 `garden_pilot/ww/engine/`（登录、月卡、体力副本、声骸与战斗循环）；页面、设置、运行控制和桥接在 `garden_pilot/ww/`；`garden_pilot/daily_bridge.py` 仅为兼容转发入口。
   - 异环：引擎与任务在 `garden_pilot/nte/`；模板在 `assets/templates/nte/`，可调参数在 `config/nte.json`。
   - 二重螺旋：引擎、任务、设置与运行控制在 `garden_pilot/dna/`。
-  - 蓝色星原：引擎源码与素材在 `garden_pilot/ap/vendor/`（上游源码重命名为 `ap_engine`），桥接、任务与页面在 `garden_pilot/ap/`，通过共享 `garden_pilot/vendor_engine.py` 无窗口运行；每日任务为一键日常的家园每日、委托每日、每日收菜与一键家园订单，家园大模块单独成页；设置 `config/ap.json`；详情见 `docs/ap-module.md`。
-  - 白银之城：引擎源码与素材在 `garden_pilot/sp/vendor/`（上游源码重命名为 `sp_engine`），桥接、任务与页面在 `garden_pilot/sp/`；每日任务为一键日常的城市地产、邮件、历练、城中漫游/足迹与侦探行令（不保存执行报告），咖啡工坊为每周一执行的周常任务（无独立页，在周常任务页设置与运行）；设置 `config/sp.json`；详情见 `docs/sp-module.md`。
+  - 蓝色星原：引擎源码在 `garden_pilot/ap/engine/`，素材、简中翻译、许可证分别放在同级 assets、i18n、licenses 目录，桥接、任务与页面在 `garden_pilot/ap/`，通过共享 `garden_pilot/headless_engine.py` 无窗口运行；每日任务为一键日常的家园每日、委托每日、每日收菜与一键家园订单，家园大模块单独成页；设置 `config/ap.json`；详情见 `docs/ap-module.md`。
+  - 白银之城：引擎源码在 `garden_pilot/sp/engine/`，素材、简中翻译、许可证分别放在同级 assets、i18n、licenses 目录，桥接、任务与页面在 `garden_pilot/sp/`；每日任务为一键日常的城市地产、邮件、历练、城中漫游/足迹与侦探行令（不保存执行报告），咖啡工坊为每周一执行的周常任务（无独立页，在周常任务页设置与运行）；设置 `config/sp.json`；详情见 `docs/sp-module.md`。
 - **运行编排**：`garden_pilot/orchestration/` 承载运行编排：`plan.py`（任务 key → 计划步骤）、`summary.py`（运行摘要与失败原因）、`hud.py`（悬浮窗快照）、`state.py`（并行轨道状态）、`executor.py`（`Worker` 与模板缓存）、`steps.py`（统一执行器 `StepExecutor` / `WorkerStepExecutor`）、`schedule.py`（定时计划快照与队列）、`serial.py`（步骤状态与运行锁）、`runtime.py`（PlanRuntime 与关闭计数）、`dispatch.py`（位置和启动交接约束）、`coordinator.py`（无 Qt 的单队列运行周期与终态提交）、`sequence.py`（单轨自动序列的 Qt 适配）、`lanes.py`（旧并行实现，仅供历史兼容测试，不接入计划调度）。`garden_app.py` 的 `GardenWindow` 用单一 `self._step` 执行器承载单次运行（任务线程 / 模块引擎 / 启动器），对外保留 `worker` / `ww_engine_worker` / `nte_launch_worker` 等只读属性；`garden_pilot/window_start.py` 负责启动与执行器交接，`garden_pilot/window_execution.py` 负责兼容状态属性、任务和引擎的报告收尾。引擎和启动器的实现分别在 `ww/runtime.py`（`WwEngineExecutor`）与 `nte/runtime.py`（`NteLaunchExecutor`），由模块的 `engine_executor()` / `launch_executor()` 返回，共享层不按游戏分支。`garden_pilot/runner.py` 仍是鸣潮周常乐园的旧兼容入口，不要与编排包混淆。
 - **Windows 子会话**：`garden_pilot/child_session/` 把游戏自动化（鸣潮 / 异环 / 蓝色星原 / 白银之城与二重螺旋云游戏）放到 Windows 子会话运行，做法：宿主机内嵌本地回环 RDP 控件（`rdp.py`/`view.py`，`ConnectToChildSession`）登录子会话，用会话令牌 / 一次性 SYSTEM 任务 / UAC 助手把 `child_session/runner.py` 启动进子会话；运行器在子会话里执行 `run_worker`（复用 `orchestration.executor.Worker`，运行前调用模块 `prepare_run`；二重螺旋的引擎辅助进程与 Playwright Edge 也因此落在子会话里）、`run_engine`（`ww.bridge.run_engine`）、`launch`（各游戏启动器）与 `close_session`，宿主机只转发日志、状态、停止与结果并按原流程写报告/计划。逐游戏开关在「游戏库」页各游戏卡片右下角的「运行位置」下拉框（「主桌面 / 子会话」，是否提供「子会话」由模块 `supports_child_session` 决定，选择立即写入 `config/child_session.json`，默认主桌面），启用/全局选项/密码/预览在设置页「子会话」分段，密码存 Windows 凭据管理器（失败退回 DPAPI 文件），预览默认只读。新增引擎或启动、关闭路径时沿用 `RunLocation` 绑定和 `route_close` / `run_engine_remote` 路由，禁止重新读取配置切换桌面或从宿主机兜底采集子会话画面；详情见 `docs/child-session.md`。
 - **计划与调度**：
@@ -42,10 +42,10 @@
 1. **代码标识**：新代码的模块名、类名、函数名、变量名、日志器、配置键、任务 key 不得使用上游命名——包括以 ok 开头且紧跟 `w`、`-`、`_`、`.` 的标识（如上游项目名、`ok-*` 任务与插件、`ok.*` 命名空间）；统一使用 garden_pilot、pilot、gp 等自有前缀。`garden_pilot/ww/engine`、`garden_pilot/runtime` 内部为兼容保留的旧名称不得泄漏到界面、日志、配置文件名或打包产品名。
 2. **用户可见内容**：窗口标题、按钮、标签、提示、错误信息、托盘名、打包产品名、README、日志和截图文件名不得出现上游品牌；改用 GardenPilot、任务本身的中文名或中性描述（如“活动关卡”“每日任务”）。
 3. **资源与文件**：新增目录、文件名、图标、模板前缀不得携带上游标识；不要复制上游 logo、图标或产品名。
-4. **已有例外**：以下内容按原样保留，不属于需要清洗的新增内容——第三方许可证原文（`assets/THIRD_PARTY_LICENSE.txt`，其中的版权声明与项目名不得删改）、社区工坊等指向上游服务的外部 URL（如 `garden_pilot/nte/character_center.py` 与 vendor 内的目录源）、随附的 `garden_pilot/nte/combat_vendor/` 与 `garden_pilot/nte/app_home/` 资产、`garden_pilot/ap/vendor/` 与 `garden_pilot/sp/vendor/` 随附引擎源码与素材，以及 `docs/` 里的历史记录与本文件的自检模式。除这些兼容区外，代码、界面与文档不得新增上游名称。
+4. **已有例外**：以下内容按原样保留，不属于需要清洗的新增内容——第三方许可证原文（`assets/THIRD_PARTY_LICENSE.txt`，其中的版权声明与项目名不得删改）、社区工坊等指向上游服务的外部 URL（如 `garden_pilot/nte/character_center.py` 与引擎内的目录源）、随附的 `garden_pilot/nte/combat_vendor/` 与 `garden_pilot/nte/app_home/` 资产、`garden_pilot/ap/` 与 `garden_pilot/sp/` 下的原有引擎兼容接口、素材、翻译和许可原文，以及 `docs/` 里的历史记录与本文件的自检模式。除这些兼容区外，代码、界面与文档不得新增上游名称。
 5. **提交前自检**（在仓库根目录、PowerShell 中执行；两条 `rg` 的输出都应为空）：
 
-       rg -n -i "\bok[w\-_.]" . --glob "!**/garden_pilot/ww/engine/**" --glob "!**/garden_pilot/runtime/**" --glob "!**/garden_pilot/nte/combat_vendor/**" --glob "!**/garden_pilot/nte/app_home/**" --glob "!**/garden_pilot/ap/vendor/**" --glob "!**/garden_pilot/sp/vendor/**" --glob "!**/garden_pilot/nte/character_center.py" --glob "!**/docs/**" --glob "!**/config/**" --glob "!**/cache/**" --glob "!**/logs/**" --glob "!**/tools/**" --glob "!**/build/**" --glob "!**/dist/**" --glob "!**/.venv/**" --glob "!**/__pycache__/**" --glob "!**/THIRD_PARTY_LICENSE.txt" --glob "!AGENTS.md"
+       rg -n -i "\bok[w\-_.]" . --glob "!**/garden_pilot/ww/engine/**" --glob "!**/garden_pilot/runtime/**" --glob "!**/garden_pilot/nte/combat_vendor/**" --glob "!**/garden_pilot/nte/app_home/**" --glob "!**/garden_pilot/ap/engine/**" --glob "!**/garden_pilot/ap/assets/**" --glob "!**/garden_pilot/ap/i18n/**" --glob "!**/garden_pilot/ap/licenses/**" --glob "!**/garden_pilot/sp/engine/**" --glob "!**/garden_pilot/sp/assets/**" --glob "!**/garden_pilot/sp/i18n/**" --glob "!**/garden_pilot/sp/licenses/**" --glob "!**/garden_pilot/nte/character_center.py" --glob "!**/docs/**" --glob "!**/config/**" --glob "!**/cache/**" --glob "!**/logs/**" --glob "!**/tools/**" --glob "!**/build/**" --glob "!**/dist/**" --glob "!**/.venv/**" --glob "!**/__pycache__/**" --glob "!**/THIRD_PARTY_LICENSE.txt" --glob "!AGENTS.md"
        rg -n -i "ok-ww|ok-script|ok-wuthering" garden_pilot/ww/engine garden_pilot/runtime --glob "!**/assets/**" --glob "!**/__pycache__/**"
 
    第一条只扫描自有源码：上面排除的是兼容区与随附资产、历史文档、运行数据（`config/`、`cache/`、`logs/`）和构建产物；在排除范围之外命中，就必须清洗。第二条确认引擎与共享运行时内部也已脱钩（`assets/` 模板与模型除外）。本机没有 `rg` 时，用 Python 或编辑器按同一模式与排除列表扫描即可。
@@ -82,7 +82,7 @@
 - **鸣潮**：页面、设置、运行控制与桥接在 `garden_pilot/ww/`，引擎在 `garden_pilot/ww/engine/`；细节见 `docs/ww-module.md`。
 - **异环**：界面在 `garden_pilot/nte/ui/`（`NtePage`、每日 / 周常 / 赠礼 / 角色中心页面与 `NteConfigPageMixin`），启动器后台线程与运行辅助在 `garden_pilot/nte/runtime.py`；`garden_pilot/nte/character_center_ui.py` 保留为角色中心兼容入口。异环-钓鱼、异环-排球之星和异环-排球清活力直接调度 `garden_pilot/nte/combat_vendor/nte_combat/tasks/` 下的完整原版任务，模板在 `garden_pilot/nte/combat_assets/templates/`；不要用简化循环替代，引擎不可用时明确报错。细节见 `docs/nte-module.md`。
 - **二重螺旋**：界面在 `garden_pilot/dna/ui/`（`DnaPage`、`DnaDailyRunPage`、每日选项与设置页）；选项行、状态配色与帧转换复用 `ui_common.py` 的 `option_row`、`status_color`、`frame_to_pixmap`。细节见 `docs/dna-module.md`、`docs/dna-daily-requirements.md`、`docs/nte-volleyball-energy.md`。
-- **蓝色星原 / 白银之城**：界面在 `garden_pilot/ap/ui/` 与 `garden_pilot/sp/ui/`（每日运行台、周常页与家园大模块页）；引擎在各自 `vendor/` 兼容区并由 `garden_pilot/vendor_engine.py` 驱动无头 `gpcore`。细节见 `docs/ap-module.md`、`docs/sp-module.md`。
+- **蓝色星原 / 白银之城**：界面在 `garden_pilot/ap/ui/` 与 `garden_pilot/sp/ui/`（每日运行台、周常页与家园大模块页）；引擎在各自 `engine/` 包并由 `garden_pilot/headless_engine.py` 驱动无头 `gpcore`。细节见 `docs/ap-module.md`、`docs/sp-module.md`。
 
 ## 版本与发布
 
@@ -95,3 +95,4 @@
 ## 打包约定
 
 - 不要主动打包 exe 或运行 PyInstaller；只有用户明确要求时才打包。
+- 主许可证 `LICENSE`、统一许可说明 `docs/licenses.md`（见 `docs/licenses.md` 的「发布前核对清单」）随程序放入 `_internal/`，第三方许可原文在 `assets/THIRD_PARTY_LICENSE.txt` 与各游戏的 `licenses/`；发布时不要精简或删除这些文件，也不要移除框架署名与上游链接。

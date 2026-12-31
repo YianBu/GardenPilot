@@ -12,10 +12,10 @@ from garden_pilot.sp import engine_config, hotel_state, runtime
 from garden_pilot.sp.settings import SpSettings, daily_actions
 
 engine_config.prepare_paths()
-from sp_engine.daily_flow import failure
-from sp_engine.daily_observation import Balance
-from sp_engine.daily_flow.modules import hotel_bail, hotel_door, hotel_free, hotel_progress, hotel_walk
-from sp_engine.daily_flow.modules import hotel_reward as reward
+from garden_pilot.sp.engine.daily_flow import failure
+from garden_pilot.sp.engine.daily_observation import Balance
+from garden_pilot.sp.engine.daily_flow.modules import hotel_bail, hotel_door, hotel_free, hotel_progress, hotel_walk
+from garden_pilot.sp.engine.daily_flow.modules import hotel_reward as reward
 
 
 class FakeJournal:
@@ -65,7 +65,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
 
     def _entry_fixture(self, label, readings):
         import numpy as np
-        from sp_engine.daily_flow.modules import hotel
+        from garden_pilot.sp.engine.daily_flow.modules import hotel
 
         task, native = Mock(config={"总超时（秒）": 1800}, info={}), Mock()
         self.lease = Mock(spec=["assert_valid"])
@@ -90,8 +90,8 @@ class HotelEntryEnergyTests(unittest.TestCase):
         return task, native
 
     def test_short_before_renewal_returns_home_without_entering_or_training(self):
-        from sp_engine.daily_flow import stop_outcome
-        from sp_engine.tasks.HotelTask import HotelTask
+        from garden_pilot.sp.engine.daily_flow import stop_outcome
+        from garden_pilot.sp.engine.tasks.HotelTask import HotelTask
         from garden_pilot.sp import tasks
 
         task, native = self._entry_fixture("续订客房", [0, 0])
@@ -120,7 +120,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
         runner._run_follow_up_training.assert_not_called()
 
     def test_short_before_registration_never_clicks(self):
-        from sp_engine.daily_flow.modules import hotel
+        from garden_pilot.sp.engine.daily_flow.modules import hotel
 
         task, native = self._entry_fixture("登记入住难度IV", [59, 59])
         receipt = hotel_progress.HotelRound()
@@ -130,7 +130,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
         native.click_client.assert_not_called()
 
     def test_recovery_to_60_allows_registration(self):
-        from sp_engine.daily_flow.modules import hotel
+        from garden_pilot.sp.engine.daily_flow.modules import hotel
 
         task, native = self._entry_fixture("登记入住难度IV", [59, 60])
         native.click_client.side_effect = StopIteration("确认派发")
@@ -140,7 +140,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
         self.assertNotIn("旅馆跳过", task.info)
 
     def test_unreadable_balance_does_not_mean_zero(self):
-        from sp_engine.daily_flow.modules import hotel
+        from garden_pilot.sp.engine.daily_flow.modules import hotel
 
         task, native = self._entry_fixture("登记入住难度IV", [None] * 4)
         native.click_client.side_effect = StopIteration("确认派发")
@@ -149,7 +149,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
         self.assertIn("未读到稳定", task.info["旅馆入场精力"])
 
     def test_reconnect_invalidates_first_low_reading(self):
-        from sp_engine.daily_flow.modules import hotel
+        from garden_pilot.sp.engine.daily_flow.modules import hotel
 
         task, native = self._entry_fixture("登记入住难度IV", [59, 59, 60])
         native.click_client.side_effect = StopIteration("确认派发")
@@ -159,7 +159,7 @@ class HotelEntryEnergyTests(unittest.TestCase):
         self.assertIn("60/240", task.info["旅馆入场精力"])
 
     def test_return_home_failure_cannot_be_treated_as_a_safe_skip(self):
-        from sp_engine.tasks.HotelTask import HotelTask
+        from garden_pilot.sp.engine.tasks.HotelTask import HotelTask
 
         task = Mock(info={})
         task.info_set.side_effect = task.info.__setitem__
@@ -502,7 +502,7 @@ class StateAndConfigTests(unittest.TestCase):
         self.assertNotIn(runtime.TRAINING_MIN_ENTRY_KEY, runtime.daily_unified_config(settings, "daily"))
         reached = runtime.daily_unified_config(settings, "daily", min_entry_energy=60)
         self.assertEqual(reached[runtime.TRAINING_MIN_ENTRY_KEY], 60)
-        from sp_engine.daily_flow.modules import training_run
+        from garden_pilot.sp.engine.daily_flow.modules import training_run
 
         self.assertEqual(training_run.MIN_ENTRY, runtime.TRAINING_MIN_ENTRY_KEY)
         self.assertEqual(training_run.minimum_entry(SimpleNamespace(config={})), 0)
@@ -510,7 +510,7 @@ class StateAndConfigTests(unittest.TestCase):
             config={training_run.MIN_ENTRY: 60})), 60)
 
     def test_engine_fallback_states_match_runtime(self):
-        from sp_engine.daily_flow.modules import hotel
+        from garden_pilot.sp.engine.daily_flow.modules import hotel
 
         self.assertEqual(
             (hotel.FALLBACK_SAVED, hotel.FALLBACK_HOME),

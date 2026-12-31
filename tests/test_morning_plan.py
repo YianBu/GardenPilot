@@ -338,7 +338,7 @@ class DisplayTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
-    def simulate(self, detections, visible=True):
+    def simulate(self, detections, visible=True, on_update=None):
         stop = threading.Event()
         log, preview = Mock(), Mock()
         clock = [100.0]
@@ -347,7 +347,7 @@ class LauncherTests(unittest.TestCase):
             clock[0] += seconds
 
         stop.wait = advance
-        window = SimpleNamespace(valid=True, title="库洛游戏")
+        window = SimpleNamespace(valid=True, title="库洛游戏", hwnd=10)
         with (patch.object(ww, "find_wuthering_kuro_launcher", return_value="launcher.exe"),
               patch.object(ww, "find_game_window", return_value=None),
               patch.object(ww, "find_launcher_window", return_value=window),
@@ -359,13 +359,37 @@ class LauncherTests(unittest.TestCase):
               patch.object(ww, "time") as timer):
             timer.monotonic.side_effect = lambda: clock[0]
             timer.sleep.side_effect = advance
-            ocr.return_value.detections.return_value = detections
-            self.assertFalse(ww.launch_ww_via_launcher(log, stop, timeout=110, on_frame=preview))
+            if callable(detections):
+                ocr.return_value.detections.side_effect = lambda _: detections(clock[0])
+            else:
+                ocr.return_value.detections.return_value = detections
+            self.assertFalse(ww.launch_ww_via_launcher(log, stop, timeout=110, on_frame=preview,
+                                                       on_update=on_update))
         return wake.call_count, click.call_count, preview.call_count, log.call_args.args[0]
 
     def test_empty_window_wakes_once(self):
         self.assertEqual(self.simulate([])[:3], (1, 0, 2))
         self.assertEqual(self.simulate([], False)[:3], (1, 0, 0))
+
+    def test_update_once_then_start_after_normal_deadline(self):
+        update = Mock()
+        def buttons(now):
+            text = "更新" if now < 115 else "校验中" if now < 215 else "进入游戏"
+            return [(text, 1600, 950, 160, 44)]
+        with patch.object(ww, "UPDATE_WAIT_SECONDS", 150):
+            wake, clicks, frames, message = self.simulate(buttons, on_update=update)
+        update.assert_called_once()
+        self.assertEqual((wake, clicks), (0, 2))
+        self.assertGreater(frames, 0)
+        self.assertIn("点击进入游戏", message)
+
+    def test_update_needs_unique_stable_button(self):
+        button = ("更新", 1600, 950, 160, 44)
+        with patch.object(ww, "UPDATE_WAIT_SECONDS", 120):
+            for detections in ([button, button], [("更新公告", *button[1:])],
+                               [button, ("正在下载", 1200, 960, 100, 30)],
+                               lambda now: [button] if now == 100 else []):
+                self.assertEqual(self.simulate(detections)[1], 0)
 
     def test_no_reopen_during_update_login_or_game_start(self):
         for label in ("正在更新", "账号登录", "进入游戏"):

@@ -14,12 +14,13 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QWidget
 
 import garden_app
 from garden_pilot import updates, version
 from garden_pilot.modules import REGISTRY
-from garden_pilot.ui_about import AFDIAN_URL, GITHUB_URL, AboutPage
+from garden_pilot.ui_about import AFDIAN_URL, GITHUB_URL, LICENSE_GUIDE_PATH, AboutPage
 
 
 class _Reply(io.BytesIO):
@@ -148,6 +149,7 @@ class AboutPageTests(unittest.TestCase):
         texts = " ".join(label.text() for label in page.findChildren(QLabel))
         self.assertIn("免费开源", texts)
         self.assertIn(AFDIAN_URL, texts)
+        self.assertIn("许可与来源", texts)
         for module in REGISTRY.modules:
             self.assertIn(module.profile.name, texts)
         self.assertTrue(page.afdian_button.text().startswith("爱发电"))
@@ -160,6 +162,21 @@ class AboutPageTests(unittest.TestCase):
             page.afdian_button.click()
         self.assertEqual(opened, [GITHUB_URL, AFDIAN_URL])
         self.assertEqual(AFDIAN_URL, "https://afdian.com/a/yianbu")
+
+    def test_license_button_opens_bundled_guide_and_falls_back(self):
+        from garden_pilot import ui_about
+
+        page = self.make_page()
+        self.assertTrue(LICENSE_GUIDE_PATH.is_file())
+        opened = []
+        with patch.object(AboutPage, "_open", side_effect=opened.append):
+            page.license_button.click()
+        self.assertEqual(opened, [QUrl.fromLocalFile(str(LICENSE_GUIDE_PATH)).toString()])
+        opened.clear()
+        with patch.object(ui_about, "LICENSE_GUIDE_PATH", Path("missing-licenses.md")), \
+                patch.object(AboutPage, "_open", side_effect=opened.append):
+            page.license_button.click()
+        self.assertEqual(opened, [f"{GITHUB_URL}/blob/main/docs/licenses.md"])
 
     def test_available_update_shows_release_link_and_notes(self):
         page = self.make_page()

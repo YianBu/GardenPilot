@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import re
 import sys
 from contextlib import chdir, redirect_stdout
@@ -21,6 +20,7 @@ from mcp.types import ToolAnnotations
 from PIL import Image as PillowImage
 
 from garden_pilot import plans
+from garden_pilot.diagnostic_text import read_log_tail, redact
 from garden_pilot.report_store import ReportIndex
 from garden_pilot.child_session import dispatch_games as games_enabled
 from garden_pilot.modules import REGISTRY
@@ -40,14 +40,10 @@ LOGS = {
     "daily": "daily_engine.log",
     "nte": "nte_tasks.log",
 }
-SECRET = re.compile(
-    r"(?i)(?:https?://\S+|(?:SCT|SCU)\w{12,}|(?:authorization|bearer|api[_-]?key|"
-    r"sendkey|token|password|passwd|cookie|secret|密码|密钥|令牌)[\"']?\s*[:=： ]\s*.*)"
-)
 
 
 def _text(value, limit=480):
-    return SECRET.sub("[已隐藏]", str(value or "").replace("\n", " ").replace("\r", " "))[:limit]
+    return redact(str(value or "").replace("\n", " ").replace("\r", " "), "[已隐藏]")[:limit]
 
 
 def _fields(item, keys):
@@ -149,6 +145,8 @@ def _summary(row):
     failure = row.get("failure")
     if isinstance(failure, dict):
         result["failure"] = _fields(failure, ("source", "category", "message", "next_step"))
+        if not failure.get("next_step") and failure.get("recovery"):
+            result["failure"]["next_step"] = _text(failure["recovery"])
     return result
 
 
@@ -202,17 +200,11 @@ def read_log(source: Literal["runtime", "schedule", "child", "daily", "nte"] = "
         path = LOG_DIR / LOGS[source]
     if not _inside(path, LOG_DIR) or not path.is_file():
         raise ValueError("该日志不存在或不可访问。")
-    with path.open("rb") as handle:
-        size = handle.seek(0, os.SEEK_END)
-        start = max(0, size - 256 * 1024)
-        handle.seek(start)
-        data = handle.read(256 * 1024)
-    if start:
-        data = data.partition(b"\n")[2]
-    tail = [_text(line) for line in data.decode("utf-8", "replace").splitlines() if line]
+    data, truncated = read_log_tail(path)
+    tail = [_text(line) for line in data if line]
     needle = contains.casefold()
     filtered = [line for line in tail if needle in line.casefold()]
-    return {"source": run_id or source, "tail_only": bool(start), "lines": filtered[-max(1, min(lines, 100)):]}
+    return {"source": run_id or source, "tail_only": truncated, "lines": filtered[-max(1, min(lines, 100)):]}
 
 
 @server.tool(annotations=READ_ONLY, structured_output=False)

@@ -7,11 +7,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from garden_pilot.sp import engine_config, runtime, settings
+from garden_pilot.failure_policy import engine_step_rows
+from garden_pilot.results import resolve_completion
 
 engine_config.prepare_paths()
-from sp_engine.daily_flow import roam_runner as runner, roam_topup as top, extras
-from sp_engine.daily_flow.contracts import ModuleStatus
-from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+from garden_pilot.sp.engine.daily_flow import roam_runner as runner, roam_topup as top, extras
+from garden_pilot.sp.engine.daily_flow.contracts import ModuleStatus
+from garden_pilot.sp.engine.tasks.DailyUnifiedTask import DailyUnifiedTask
 
 
 def options(**kwargs):
@@ -73,6 +75,8 @@ class TopupTests(unittest.TestCase):
             with self.subTest(stop=stop):
                 config = runtime.daily_unified_config(options(roam_idle=True), 'module:roam')
                 daily = Mock(config=config.copy(), shared_budget=None, _started_extras=set())
+                info = {}
+                daily.info_set.side_effect = info.__setitem__
                 daily.executor.onetime_tasks = []
                 gateway = Mock()
                 gateway.expired.return_value = stop == 'expired'
@@ -86,8 +90,17 @@ class TopupTests(unittest.TestCase):
                 if stop == 'withdraw':
                     daily.config[top.ENABLED_KEY] = False
                 if stop == 'complete':
-                    daily.claim_again.side_effect = lambda *a, **kw: setattr(job, 'total', 100)
+                    daily.claim_again.side_effect = lambda *a, **kw: job.inspect(100, None)
                 job.run(report)
+                info.update({"结果 · 城中漫游/足迹": "已完成", "分项执行状态": {
+                    "status": "completed", "states": {"城中漫游/足迹": "completed"},
+                    "home": True, "menu": False, "stopped": False, "actions": 1, "verified": 1,
+                }})
+                result = runtime._daily_outcome(dict(ok=True, info=info), "城中漫游/足迹")
+                rows = engine_step_rows("sp_roam", "城中漫游/足迹", "sp", info)
+                self.assertEqual(result["ok"], stop == "complete")
+                self.assertEqual(resolve_completion("success", rows).outcome,
+                                 "success" if stop == "complete" else "failed")
                 if stop in ('pending', 'withdraw', 'expired'):
                     job.extra.assert_not_called()
                 else:
@@ -95,6 +108,17 @@ class TopupTests(unittest.TestCase):
                     self.assertEqual(job.extra.call_args.args[1], top.WOLF)
                     daily.claim_again.assert_called_once()
                     self.assertIn('没有变化' if stop == 'stalled' else '80 → 100', report.notes[-1])
+
+    def test_incomplete_receipt_cannot_confirm_an_action(self):
+        receipt = dict(status="completed", states={"邮件": "completed"}, home=True, menu=False,
+                       stopped=False, actions=1, verified=1)
+        for changes in ({"actions": None}, {"verified": True}, {"states": []}, {"home": "false"}):
+            info = {"结果 · 邮件": "已完成", "任务结果": "一键日常 · 完成 · 返回主界面 是",
+                    "分项执行状态": {**receipt, **changes}}
+            result = runtime._daily_outcome(dict(ok=True, info=info), "邮件")
+            self.assertFalse(result["ok"])
+            self.assertTrue(info["待核验"])
+            self.assertFalse(info["已安全返回"])
 
     def test_controls_save_and_hide(self):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

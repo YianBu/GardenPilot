@@ -14,23 +14,24 @@ from ..selftest_kit import qt_app as _qt_app
 
 
 def check_sp_assets() -> None:
-    from garden_pilot.sp.assets import ASSETS_DIR, VENDOR_DIR, VENDOR_ENGINE_DIR, sp_assets_ready
+    from garden_pilot.sp.assets import ASSETS_DIR, ENGINE_SOURCE_DIR, I18N_DIR, LICENSES_DIR, sp_assets_ready
 
     assert sp_assets_ready()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "DailyUnifiedTask.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "ActivityTask.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "HotelTask.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "WeeklyReviewTask.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "coffee.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "hotel.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "weekly_review_runner.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "menu_rewards.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "training_run.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "garden_weekly_review.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "monthly_card.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "mode_prompt.py").is_file()
-    assert (VENDOR_DIR / "LICENSE").is_file()
-    assert (VENDOR_DIR / "licenses").is_dir()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "DailyUnifiedTask.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "ActivityTask.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "HotelTask.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "WeeklyReviewTask.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "coffee.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "hotel.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "weekly_review_runner.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "menu_rewards.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "training_run.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "garden_weekly_review.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "monthly_card.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "mode_prompt.py").is_file()
+    assert (I18N_DIR / "zh_CN" / "LC_MESSAGES" / "gardenpilot.mo").is_file()
+    assert (LICENSES_DIR / "LICENSE").is_file()
+    assert (LICENSES_DIR / "THIRD_PARTY.md").is_file()
     assert (ASSETS_DIR / "features.json").is_file()
     assert len(list((ASSETS_DIR / "templates").glob("*.png"))) >= 300
     assert (ASSETS_DIR / "chars").is_dir()
@@ -467,7 +468,7 @@ def check_sp_runtime_mapping() -> None:
     from garden_pilot.sp import engine_config
 
     engine_config.prepare_paths()
-    from sp_engine.daily_flow.modules import training_run
+    from garden_pilot.sp.engine.daily_flow.modules import training_run
 
     assert training_run.MIN_ENTRY == runtime.TRAINING_MIN_ENTRY_KEY
     assert training_run.minimum_entry(__import__("types").SimpleNamespace(config={})) == 0
@@ -499,11 +500,11 @@ def check_sp_runtime_mapping() -> None:
     from garden_pilot.sp import engine_config
 
     engine_config.prepare_paths()
-    from sp_engine.daily_flow.modules import hotel_difficulty, hotel_policy, hotel_special
+    from garden_pilot.sp.engine.daily_flow.modules import hotel_difficulty, hotel_policy, hotel_special
     from garden_pilot.sp.settings import (
         HOTEL_DIFFICULTIES, HOTEL_LEVELS, HOTEL_MODE_LABELS, HOTEL_MODES, HOTEL_POLICIES,
     )
-    from sp_engine.daily_flow.modules import weekly_review_runner
+    from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
     assert tuple(HOTEL_LEVELS) == hotel_difficulty.LEVELS
     assert set(HOTEL_DIFFICULTIES) <= set(hotel_difficulty.OPTIONS)
@@ -511,7 +512,7 @@ def check_sp_runtime_mapping() -> None:
     assert tuple(HOTEL_MODES) == ("off", "weekly", "daily")
     assert HOTEL_MODE_LABELS == {"off": "关闭", "weekly": "周常", "daily": "周常+日常"}
     assert WEEKLY_REVIEW_STAGE == weekly_review_runner.STAGE == "最高已解锁"
-    from sp_engine.daily_flow.modules.training_catalog import GROUPS
+    from garden_pilot.sp.engine.daily_flow.modules.training_catalog import GROUPS
     from garden_pilot.sp.settings import TRAINING_DUNGEONS
 
     assert TRAINING_CATEGORIES == tuple(k for k in GROUPS if k != "重案回顾")
@@ -526,7 +527,7 @@ def check_sp_runtime_mapping() -> None:
     assert hotel["接管策略"] == "关闭" and hotel["完成后返回大世界"] is False
     assert hotel["每周报酬目标"] == 3000 and hotel["本周已达标"] is False
     # 自动按实时精力选择住宿激励倍率：≥120 双倍 120、60~119 单倍 60、<60 放弃。
-    from sp_engine.daily_flow.modules import hotel_reward
+    from garden_pilot.sp.engine.daily_flow.modules import hotel_reward
 
     assert hotel_reward.AUTO_MULT == "自动（按实时精力）"
     assert hotel_reward.MIN_COST == 60
@@ -536,7 +537,7 @@ def check_sp_runtime_mapping() -> None:
     assert hotel_reward.choose_multiple(60) == "单倍领取"
     assert hotel_reward.choose_multiple(59) is None
     # 12/12 首领房：「进度」被大字「首领战斗」盖住，只剩裸 12/12 也要认出来。
-    from sp_engine.daily_flow.modules import hotel_door
+    from garden_pilot.sp.engine.daily_flow.modules import hotel_door
 
     assert hotel_door.parse_progress(("进关领战斗", "12/12", "1060", "辉煌岁月层级难度IV")) == (12, 12)
     assert hotel_door.parse_progress(("进度", "5/12", "辉煌岁月层级难度IV")) == (5, 12)
@@ -717,7 +718,7 @@ def check_sp_engine() -> None:
     assert config["windows"]["hwnd_class"] == "UnrealWindow"
     assert config["windows"]["start_exe"] is False
     assert len(config["onetime_tasks"]) == 7
-    assert config["my_app"] == ["sp_engine.preview", "Preview"]
+    assert config["my_app"] == ["garden_pilot.sp.engine.preview", "Preview"]
     for key in engine_config.TASK_CLASSES:
         assert engine_config.load_task_class(key) is not None
     assert engine_config.task_mode("sp_coffee") == "coffee"
@@ -730,10 +731,10 @@ def check_sp_engine() -> None:
     # 上游任务默认配置包含一键日常的所有模块与咖啡工坊设置。
     import inspect
 
-    import sp_engine.tasks.ActivityTask as activity_module
-    import sp_engine.tasks.DailyUnifiedTask as daily_module
+    import garden_pilot.sp.engine.tasks.ActivityTask as activity_module
+    import garden_pilot.sp.engine.tasks.DailyUnifiedTask as daily_module
 
-    import sp_engine.daily_flow.modules.training_run as training_run_module
+    import garden_pilot.sp.engine.daily_flow.modules.training_run as training_run_module
 
     daily_src = inspect.getsource(daily_module)
     for key in ("城市地产", "邮件", "城中漫游/足迹", "侦探行令", "保存执行报告"):
@@ -744,13 +745,13 @@ def check_sp_engine() -> None:
     # 上游 DailyUnifiedTask 支持「保存执行报告」键（GardenPilot 固定设为 False）。
     assert "保存执行报告" in daily_src
     # GardenPilot 兼容区：历练实时自动倍率与咖啡自动领取哨兵。
-    from sp_engine.daily_flow import reward_budget
+    from garden_pilot.sp.engine.daily_flow import reward_budget
 
     from garden_pilot.sp.settings import COFFEE_AUTO_CLAIMS, TRAINING_AUTO_RATE
 
     # 上游 v0.0.39+：历练改为「消耗计划」（次数消耗 / 全部消耗），一键日常用全部消耗 = 自动倍率。
-    from sp_engine.daily_flow import consumption_plan as consumption
-    from sp_engine.daily_flow.modules import training_options
+    from garden_pilot.sp.engine.daily_flow import consumption_plan as consumption
+    from garden_pilot.sp.engine.daily_flow.modules import training_options
 
     assert training_options.AUTO == "自动历练"
     assert consumption.TRAIN_MODE_KEY == "历练精力消耗"
@@ -762,13 +763,13 @@ def check_sp_engine() -> None:
     assert issubclass(training_run_module.TrainingPreview, RuntimeError)
     assert training_run_module.NEAR_SECONDS == 60
     assert training_run_module.ENERGY_REGEN_MAX == 2
-    from sp_engine.daily_flow.modules import training_reward_vision
+    from garden_pilot.sp.engine.daily_flow.modules import training_reward_vision
 
     assert callable(training_reward_vision.glow_marker)
     assert callable(training_reward_vision.key_inside)
     # 2026-12-25 移植上游 v0.0.37：战斗/历练识别、漫游到账、咖啡领奖重读与按培养目标选副本。
-    from garden_pilot.sp.assets import ASSETS_DIR, VENDOR_ENGINE_DIR
-    from sp_engine.daily_flow.modules import combat, fight_icon, finisher, qte, training_goal, daily_training
+    from garden_pilot.sp.assets import ASSETS_DIR, ENGINE_SOURCE_DIR
+    from garden_pilot.sp.engine.daily_flow.modules import combat, fight_icon, finisher, qte, training_goal, daily_training
 
     assert training_run_module.ENTRANCE_WAIT == 5
     assert callable(training_run_module.regenerated)
@@ -776,7 +777,7 @@ def check_sp_engine() -> None:
     assert training_run_module.regenerated(30, 33) is False
     assert training_run_module.regenerated(30, 29) is False
     # 不使用体力药：GardenPilot 固定把「体力药上限（每次运行，0不用）」传 0。
-    assert (VENDOR_ENGINE_DIR / "daily_flow" / "modules" / "energy_refill.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "daily_flow" / "modules" / "energy_refill.py").is_file()
     assert combat.PROMPT_SOLID == .90 and 0 < combat.SECOND_LOOK < 1
     assert combat.FINISH == "红圈 F 追击"
     assert callable(getattr(combat, "any_ultimate", None))
@@ -791,12 +792,12 @@ def check_sp_engine() -> None:
     assert callable(training_goal.Selection.run)
     assert callable(daily_training.DailyTrainingAll.use_goal)
     # GardenPilot 兼容区：重案回顾（每周）每周最多 3 次、一次只打一种本；培养目标重案回顾行识别与优先选本。
-    from sp_engine.daily_flow.modules import garden_weekly_review, weekly_plan_runner
+    from garden_pilot.sp.engine.daily_flow.modules import garden_weekly_review, weekly_plan_runner
 
     assert callable(garden_weekly_review.GardenWeeklyReviewModule)
     assert garden_weekly_review.WEEKLY_MAX == 3 and garden_weekly_review.WEEKLY_COST == 60
     assert weekly_plan_runner.WeeklyPlanModule is not None
-    import sp_engine.tasks.WeeklyReviewTask as weekly_task_module
+    import garden_pilot.sp.engine.tasks.WeeklyReviewTask as weekly_task_module
 
     assert "GardenWeeklyReviewModule" in inspect.getsource(weekly_task_module.WeeklyReviewTask.build_modules)
     # GardenPilot 回归：WeeklyReviewTask 新增的 default_config 选项必须归类进 task_settings.arrange，
@@ -823,8 +824,8 @@ def check_sp_engine() -> None:
     # 旅馆与重案回顾模板随上游 v0.0.39 包提供。
     assert list(templates.glob("sp_auto_hotel_*_1920x1080_*.png"))
     assert (ASSETS_DIR / "models" / "yolox_nano.onnx").is_file()
-    from sp_engine.daily_flow.modules import roam, coffee_reward
-    from sp_engine import estate_live, config as sp_config
+    from garden_pilot.sp.engine.daily_flow.modules import roam, coffee_reward
+    from garden_pilot.sp.engine import estate_live, config as sp_config
 
     assert callable(roam.Arrival) and roam.SWEPT == "swept"
     assert coffee_reward.REREADS == 6 and callable(coffee_reward._claimable)
@@ -836,7 +837,7 @@ def check_sp_engine() -> None:
         assert callable(getattr(estate_live.LiveInput, name, None)), name
     assert sp_config.host_input_ready(None) is True
     # 上游 v0.0.35 的战斗统一：闪避选项改名，提示复发重装甲与遮挡复核。
-    from sp_engine.daily_flow.modules import combat
+    from garden_pilot.sp.engine.daily_flow.modules import combat
 
     assert combat.OPTIONAL["dodge"] == "Shift 闪避（时缓中央闪避提示）"
     assert combat.OPTIONAL["parry"] == "右键格挡（时缓中央化解提示）"
@@ -844,14 +845,14 @@ def check_sp_engine() -> None:
     assert combat.PROMPT_REARM < combat.PROMPT_RENEW
     assert callable(getattr(combat.Player, "_dim_objective", None))
     # 上游 v0.0.35 的地产与城中漫游改动。
-    from sp_engine import estate_run
+    from garden_pilot.sp.engine import estate_run
 
     for name in ("_accrual_ok", "_grown", "_bonus_paid"):
         assert callable(getattr(estate_run, name, None)), name
-    from sp_engine.daily_flow.modules import roam_paging
+    from garden_pilot.sp.engine.daily_flow.modules import roam_paging
 
     assert roam_paging.SCROLL_ENABLED is False
-    from sp_engine import resolution
+    from garden_pilot.sp.engine import resolution
 
     assert callable(resolution.scale_point) and callable(resolution.source_size)
     assert resolution.scale_point((960, 540), (1920, 1080)) == (960, 540)
@@ -859,34 +860,34 @@ def check_sp_engine() -> None:
     assert reward_budget.AUTO_IDLE_MAX_CLAIMS == 75
     assert reward_budget.claim_allowed({"领取次数": COFFEE_AUTO_CLAIMS}, 20, 20, max_count=75) is True
     assert reward_budget.claim_allowed({"领取次数": COFFEE_AUTO_CLAIMS}, 0, 20) is False
-    from sp_engine.daily_flow.modules import coffee_reward
+    from garden_pilot.sp.engine.daily_flow.modules import coffee_reward
 
     assert "auto_count" in inspect.getsource(
-        __import__("sp_engine.daily_flow.activities", fromlist=["_play"])._play
+        __import__("garden_pilot.sp.engine.daily_flow.activities", fromlist=["_play"])._play
     )
     # 新功能模板/模块：声望与成就奖励、模式切换弹窗、月卡弹窗、旅馆与重案回顾。
-    from sp_engine.daily_flow import mode_prompt
-    from sp_engine import monthly_card
-    from sp_engine.daily_flow.modules import menu_rewards, hotel, weekly_review_runner, weekly_plan_runner, hotel_difficulty
+    from garden_pilot.sp.engine.daily_flow import mode_prompt
+    from garden_pilot.sp.engine import monthly_card
+    from garden_pilot.sp.engine.daily_flow.modules import menu_rewards, hotel, weekly_review_runner, weekly_plan_runner, hotel_difficulty
 
     assert callable(mode_prompt.next_frame) and callable(monthly_card.MonthlyCard)
     assert hasattr(menu_rewards, "ReputationModule") and hasattr(menu_rewards, "AchievementModule")
     assert callable(hotel.run_hotel) and callable(weekly_review_runner.WeeklyReviewModule)
     assert callable(weekly_plan_runner.WeeklyPlanModule)
     assert hotel_difficulty.LEVELS == ("辉煌岁月", "窃语与秘辛", "摩登时代")
-    from sp_engine.daily_flow.modules import training_reward_walk, marker_walk
-    from sp_engine.daily_flow import turn_rate, key_vision
+    from garden_pilot.sp.engine.daily_flow.modules import training_reward_walk, marker_walk
+    from garden_pilot.sp.engine.daily_flow import turn_rate, key_vision
     assert callable(training_reward_walk.walk_reward) and hasattr(turn_rate, "TURN")
     assert callable(getattr(marker_walk, "walk_to", None)) and hasattr(key_vision, "hud_key")
-    from sp_engine.daily_flow.modules import training_reward_vision
+    from garden_pilot.sp.engine.daily_flow.modules import training_reward_vision
 
     assert callable(training_reward_vision.take_label)
     assert (training_reward_vision.GLOW_BOX[3], training_reward_vision.SIDE_BOX[3]) == (690, 585)
 
     # GardenPilot 兼容区：后台键鼠（参考异环）。失焦不再中止读帧与窗口消息点击；
     # 真实键鼠仍要求前台；点击走 WM_ACTIVATE/WM_MOUSEMOVE/按下/抬起，Esc 投递窗口消息。
-    from sp_engine import estate_live
-    from sp_engine.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+    from garden_pilot.sp.engine import estate_live
+    from garden_pilot.sp.engine.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
 
     assert hasattr(estate_live, "MANUAL_KEYS")
     native = object.__new__(estate_live.LiveInput)
@@ -996,11 +997,11 @@ def check_sp_engine() -> None:
 
 def check_sp_menu_esc_retry() -> None:
     """主菜单转场期间 Esc 被游戏忽略时：城市地产与国服奖励流程会补按 Esc 返回大世界。"""
-    from sp_engine import estate_run
-    from sp_engine.estate import HOME, MENU, View
-    from sp_engine.daily_flow.modules import pc_cycle
-    from sp_engine.daily_flow.modules.reward_cycle import UnstableEvidence
-    from sp_engine.daily_flow.modules.reward_ui import ESC, Snapshot, Target
+    from garden_pilot.sp.engine import estate_run
+    from garden_pilot.sp.engine.estate import HOME, MENU, View
+    from garden_pilot.sp.engine.daily_flow.modules import pc_cycle
+    from garden_pilot.sp.engine.daily_flow.modules.reward_cycle import UnstableEvidence
+    from garden_pilot.sp.engine.daily_flow.modules.reward_ui import ESC, Snapshot, Target
 
     # 城市地产返回：主菜单上首按 Esc 被忽略，到时仍在主菜单则补按，随后确认主界面。
     flow = estate_run.EstateRun(0.0, stop_uncertain=True, income_status_only=True)
@@ -1469,7 +1470,7 @@ def check_sp_module_specs() -> None:
 
 def check_sp_training_entry_energy() -> None:
     """历练入场精力：宽幅读取防首位截断、自然恢复容差与入场补读判定。"""
-    from sp_engine.daily_flow.modules import training_run, training_vision
+    from garden_pilot.sp.engine.daily_flow.modules import training_run, training_vision
 
     ok = training_run._entry_energy_ok
     # 正常同值、自然恢复 +1~2、OCR ±2 抖动都放行。
@@ -1503,7 +1504,7 @@ def check_sp_training_entry_energy() -> None:
     # 目标页识别与入场页识别都改用宽幅优先读数。
     import inspect
 
-    from sp_engine.daily_flow.modules import training_targets
+    from garden_pilot.sp.engine.daily_flow.modules import training_targets
 
     assert "_list_balance(" in inspect.getsource(training_targets.recognize)
     assert "_entry_balance(" in inspect.getsource(training_run._difficulty)
@@ -1515,8 +1516,8 @@ def check_sp_estate_reaccrual() -> None:
     from garden_pilot.sp import engine_config
 
     engine_config.prepare_paths()
-    from sp_engine import estate_run
-    from sp_engine.estate import ESTATE, View
+    from garden_pilot.sp.engine import estate_run
+    from garden_pilot.sp.engine.estate import ESTATE, View
 
     rates = (300, 20)
     balance_before = (551917, 355720)

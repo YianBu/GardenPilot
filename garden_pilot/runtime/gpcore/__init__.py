@@ -598,8 +598,11 @@ class HeadlessApp(_OverlayConfigMixin):
             locale_name = self.locale.name()
             try:
                 from gpcore.core.translation import get_translations
-                self.po_translation = get_translations(locale_name)
-                self.po_translation.install()
+                directory = self.config.get("i18n_dir")
+                loader = self.config.get("translation_loader")
+                self.po_translation = loader() if loader else get_translations(locale_name, directory)
+                if not directory and not loader:
+                    self.po_translation.install()
                 logger.info(f'headless translation installed for {locale_name}')
             except:
                 logger.error(f'install headless translations error for {locale_name}')

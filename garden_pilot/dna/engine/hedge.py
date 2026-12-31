@@ -210,7 +210,14 @@ class AutoHedge(CharacterRotationMixin, DNAOneTimeTask, CommissionsTask, BaseCom
             else:
                 self.log_info("战斗开始")
         else:
-            self.sleep(2)
+            # 不使用跨帧缓存的 last_ocr_result 作为开战证据，也不改变移动或轮次。
+            def ready():
+                if not self.in_team() or self.find_esc_menu():
+                    return False
+                return self.ocr(box=self.screen_box('HEDGE_PROCESS_INFO'),
+                                match=re.compile(r"^\s*\d{1,2}\s*[％%]\s*$"))
+
+            self.wait_until(ready, time_out=2, settle_time=.35, raise_if_not_found=False)
             self.log_info_notify("任务开始")
             self.soundBeep()
 

@@ -10,6 +10,7 @@ import threading
 import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from .paths import LOG_DIR
 
@@ -70,6 +71,30 @@ def _from_document(folder):
     return row
 
 
+class _DamagedHistory(OSError):
+    """仍可读取的旧版行会保留在重建结果中。"""
+
+    def __init__(self, rows=()):
+        super().__init__("报告索引格式损坏，请使用运行报告页的修复功能。")
+        self.rows = list(rows)
+
+
+def _valid_row(row):
+    if not isinstance(row, dict):
+        return False
+    for key in ("task_keys", "game_keys", "issues", "task_results"):
+        items = row.get(key)
+        if items is None:
+            continue
+        if not isinstance(items, list):
+            return False
+        if key in ("task_keys", "game_keys") and not all(isinstance(k, str) for k in items):
+            return False
+        if key == "task_results" and not all(isinstance(r, dict) for r in items):
+            return False
+    return True
+
+
 class ReportIndex:
     """仅查询现有历史，不创建目录，也不尝试修复。"""
 
@@ -79,29 +104,41 @@ class ReportIndex:
         self._cache = {"key": None, "entries": []}
         self._lock = threading.RLock()
 
-    def load(self) -> list[dict]:
+    def load(self, *, strict=False) -> list[dict]:
+        """只读界面可降级展示。读改写必须区分首次运行、暂时不可读和索引损坏。"""
         with self._lock:
             try:
-                stat = self.path.stat()
+                return self._read()
+            except _DamagedHistory as exc:
+                if strict:
+                    raise
+                return exc.rows
             except OSError:
-                self._cache["key"] = None
-                self._cache["entries"] = []
+                if strict:
+                    raise
                 return []
-            key = (str(self.path), stat.st_mtime_ns, stat.st_size)
-            if self._cache["key"] == key:
-                return list(self._cache["entries"])
-            try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return []
-            entries = raw.get("reports") if isinstance(raw, dict) else raw
-            if not isinstance(entries, list):
-                return []
-            cleaned = [entry for entry in entries if isinstance(entry, dict)]
-            self._cache["key"] = key
-            self._cache["entries"] = cleaned
-            return list(cleaned)
 
+    def _read(self):
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            self._cache.update(key=None, entries=[])
+            return []
+        key = (str(self.path), stat.st_mtime_ns, stat.st_size)
+        if self._cache["key"] == key:
+            return list(self._cache["entries"])
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (ValueError, RecursionError) as exc:
+            raise _DamagedHistory() from exc
+        entries = raw.get("reports") if isinstance(raw, dict) else raw
+        if not isinstance(entries, list):
+            raise _DamagedHistory()
+        cleaned = [entry for entry in entries if _valid_row(entry)]
+        if len(cleaned) != len(entries):
+            raise _DamagedHistory(cleaned)
+        self._cache.update(key=key, entries=cleaned)
+        return list(cleaned)
 
     def recent(self):
         return sorted(self.load(), key=lambda row: str(row.get("started_at")), reverse=True)
@@ -124,7 +161,12 @@ class ReportStore(ReportIndex):
 
     def append(self, row: dict):
         with self._lock:
-            entries = [item for item in self.load() if item.get("id") != row["id"]]
+            try:
+                current = self.load(strict=True)
+            except _DamagedHistory:
+                self.check(repair=True)
+                current = self.load(strict=True)
+            entries = [item for item in current if item.get("id") != row["id"]]
             entries.append(row)
             entries.sort(key=lambda item: str(item.get("started_at", "")))
             self.save(entries)
@@ -135,11 +177,14 @@ class ReportStore(ReportIndex):
             tmp = self.path.with_name(
                 f"history-{os.getpid()}-{threading.get_ident()}.tmp"
             )
-            tmp.write_text(
-                json.dumps({"reports": entries}, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            tmp.replace(self.path)
+            try:
+                tmp.write_text(
+                    json.dumps({"reports": entries}, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                tmp.replace(self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
             try:
                 stat = self.path.stat()
                 self._cache["key"] = (str(self.path), stat.st_mtime_ns, stat.st_size)
@@ -176,6 +221,8 @@ class ReportStore(ReportIndex):
                     damaged += 1
                     continue
                 row = _from_document(folder)
+                if not _valid_row(row):
+                    raise ValueError("报告字段格式无效")
                 if row["id"] in found:
                     raise ValueError("报告编号重复")
                 found[row["id"]] = row
@@ -183,11 +230,19 @@ class ReportStore(ReportIndex):
                 damaged += 1
                 problems.append({"folder": folder.name, "reason": "文件无法读取或报告格式损坏"})
         with self._lock:
-            entries = self.load()
+            damaged_index = False
+            try:
+                entries = self.load(strict=True)
+            except _DamagedHistory as exc:
+                damaged_index = True
+                entries = exc.rows
+                if repair:
+                    backup = self.path.with_name(f"history-damaged-{uuid4().hex}.bak")
+                    shutil.copyfile(self.path, backup)
             valid = {str(row.get("id")) for row in entries
                      if Path(str(row.get("report_path") or "")).is_file()}
             missing = {key: row for key, row in found.items() if key not in valid}
-            if repair and missing:
+            if repair and (missing or damaged_index):
                 entries = [row for row in entries if str(row.get("id")) not in missing]
                 entries.extend(missing.values())
                 entries.sort(key=lambda item: str(item.get("started_at", "")))
@@ -208,7 +263,7 @@ class ReportStore(ReportIndex):
                 obsolete.setdefault(str(entry.get("id")), []).append(entry)
         # 目录检查可能很慢。只提交仍与扫描时完全一致的旧行，保留新增及修复项。
         with self._lock:
-            latest = self.load()
+            latest = self.load(strict=True)
             active = {rec.folder.resolve() for rec in self._active}
             kept = [row for row in latest if row not in obsolete.get(str(row.get("id")), ())]
             if kept != latest:

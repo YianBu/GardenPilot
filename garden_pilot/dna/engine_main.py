@@ -324,6 +324,7 @@ def main() -> int:
             entry = task
             for target_mode in target_modes:
                 started, tick = datetime.now(), time.monotonic()
+                battle_timing = TaskTiming()
                 completed = False
                 rounds = 0
                 counted = False
@@ -336,6 +337,7 @@ def main() -> int:
                     entry.recovering = attempt > 1
                     task_holder["task"] = entry
                     label = "避险" if target_mode == MODE_HEDGE else "扼守"
+                    battle_timing.enter(f"{label}入口")
                     set_state(f"每日入口 {label} {attempt}/5")
                     try:
                         _run_task_keep_runtime(app, entry, stop_file, done)
@@ -361,6 +363,7 @@ def main() -> int:
                     if mode == MODE_DEFENCE:
                         combat.config["轮次"] = 3
                     task_holder["task"] = combat
+                    battle_timing.enter(f"{label}战斗与结算")
                     set_state(f"每日战斗 {label} {attempt}/5")
                     watchdog_stop = threading.Event()
 
@@ -395,8 +398,10 @@ def main() -> int:
                     rounds = max(rounds, int(getattr(combat, "daily_rounds", 0)))
                     counted = getattr(combat, "_daily_settlement_counted", False)
                     if getattr(combat, "daily_done", False) and not (combat_error or _task_error(combat)):
-                        rows.append(result("battle", label, "success", "已完成 3 轮", game="dna", attempts=attempt,
-                                           started=started, seconds=time.monotonic() - tick))
+                        battle_timing.enter()
+                        rows.append(dict(result("battle", label, "success", "已完成 3 轮", game="dna", attempts=attempt,
+                                                started=started, seconds=time.monotonic() - tick),
+                                         timings=battle_timing.samples))
                         completed = True
                         break
                     print(f"每日战斗第 {attempt} 次未打满 3 轮，重试", flush=True)
@@ -406,8 +411,10 @@ def main() -> int:
                         pass
 
                 if not completed:
-                    rows.append(result("battle", label, "failed", "重试后未确认 3 轮", game="dna", attempts=5,
-                                       started=started, seconds=time.monotonic() - tick))
+                    battle_timing.enter()
+                    rows.append(dict(result("battle", label, "failed", "重试后未确认 3 轮", game="dna", attempts=5,
+                                            started=started, seconds=time.monotonic() - tick),
+                                     timings=battle_timing.samples))
                     raise RuntimeError(f"每日{label}重试 5 次仍未完成")
 
             claims_pending = [

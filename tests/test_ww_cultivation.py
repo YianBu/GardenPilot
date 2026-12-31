@@ -205,6 +205,17 @@ class CultivationTests(unittest.TestCase):
             self.assertEqual(task.center_camera.call_count, int(not visible))
             task.enter_challenge.assert_not_called()
 
+    def test_tacet_timing_only_belongs_to_current_daily_farm(self):
+        from src.task.DailyTask import DailyTask
+        from src.task.TacetTask import TacetTask, tacet_phase
+
+        task = Mock(step_results=[], _skip_steps=())
+        previous = tacet_phase.get()
+        DailyTask._run_step(task, "farm", "体力副本", lambda: TacetTask.clear_tacet_and_reach_reward(task))
+        self.assertIs(tacet_phase.get(), previous)
+        self.assertEqual([s["phase"] for s in task.step_results[0]["timings"]],
+                         ["体力任务准备", "副本战斗", "接近并核对奖励"])
+
     def test_failed_farm_requires_world_before_daily_book(self):
         from src.task.DailyTask import DailyTask
 

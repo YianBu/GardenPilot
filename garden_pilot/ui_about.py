@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from . import updates
 from .background_task import BackgroundTask
 from .modules import REGISTRY
+from .paths import RESOURCE_DIR
 from .ui_art import ScenicStrip, set_symbol
 from .ui_library import signal_dot_pixmap
 from .ui_theme import ACCENT, BORDER, SURFACE_ALT, game_signal
@@ -29,13 +30,15 @@ from .version import VERSION, version_tag
 
 AFDIAN_URL = "https://afdian.com/a/yianbu"
 GITHUB_URL = updates.REPO_URL
+LICENSE_GUIDE_REL = "docs/licenses.md"
+LICENSE_GUIDE_PATH = RESOURCE_DIR / LICENSE_GUIDE_REL
 
 GAME_SUPPORT = {
     "wuthering": "每日登录、月卡、体力副本、日常奖励、邮件与战令；周常乐园；融合声骸与 4C 声骸刷取。",
     "nte": "异象巡礼、异象界域、异象追猎、每日领取、一咖舍、商店购买、影院约会与羁遇赠礼；"
-           "周常钓鱼、排球之星、排球清活力；角色中心自动匹配方案。",
+           "周常钓鱼、排球之星、排球清活力与轨外之境；角色中心自动匹配方案。",
     "dna": "云游戏运行；夜航手册、今日行程、吟游诗集与协会；周常迷津。",
-    "ap": "委托每日、家园每日、每日收菜、一键家园订单与家园生产规划。",
+    "ap": "委托每日、家园每日、每日收菜、制作出售与家园生产规划。",
     "sp": "重案回顾（每周）、历练、希尔伯特旅馆、咖啡工坊、城市地产、邮件、城中漫游/足迹、"
           "侦探行令、声望奖励与成就奖励。",
 }
@@ -257,6 +260,25 @@ class AboutPage(QWidget):
             grid.addWidget(body, index, 1)
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
+        rule = QFrame()
+        rule.setObjectName("paperRule")
+        rule.setFixedHeight(1)
+        layout.addWidget(rule)
+        license_row = QHBoxLayout()
+        license_row.setSpacing(10)
+        license_title = QLabel("许可与来源")
+        license_title.setObjectName("settingTitle")
+        license_row.addWidget(license_title)
+        license_hint = QLabel("主许可证 AGPL-3.0；第三方组件与游戏素材归各自权利人。")
+        license_hint.setObjectName("hint")
+        license_hint.setWordWrap(True)
+        license_row.addWidget(license_hint, 1)
+        self.license_button = QPushButton("查看许可说明")
+        self.license_button.setObjectName("ghost")
+        self.license_button.setToolTip("打开随程序分发的许可与来源说明")
+        self.license_button.clicked.connect(self._open_license_guide)
+        license_row.addWidget(self.license_button)
+        layout.addLayout(license_row)
         return card
 
     @staticmethod
@@ -286,6 +308,14 @@ class AboutPage(QWidget):
     @staticmethod
     def _open(url: str) -> None:
         QDesktopServices.openUrl(QUrl(url))
+
+    def _open_license_guide(self) -> None:
+        """优先打开随程序分发的许可说明；文件缺失时退回仓库页面。"""
+        path = LICENSE_GUIDE_PATH
+        if path.is_file():
+            self._open(QUrl.fromLocalFile(str(path)).toString())
+        else:
+            self._open(f"{GITHUB_URL}/blob/main/{LICENSE_GUIDE_REL}")
 
     def _open_release(self) -> None:
         url = updates.RELEASES_URL

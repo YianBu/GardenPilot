@@ -14,7 +14,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .. import vendor_engine
+from .. import headless_engine
 from ..engine_scope import engine_entry
 from ..games import get_game
 from ..orchestration.steps import LauncherStepExecutor
@@ -299,7 +299,7 @@ def _bind_game_window(on_log: Callable[[str], None]) -> None:
         _, pid = win32process.GetWindowThreadProcessId(window.hwnd)
         pid = int(pid or window.pid or 0)
         path = psutil.Process(pid).exe() if pid else ""
-        from sp_engine import estate_live
+        from garden_pilot.sp.engine import estate_live
 
         estate_live.bind(window.hwnd, title, path, pid)
     except Exception as exc:  # noqa: BLE001 - tasks report their own binding error
@@ -350,14 +350,31 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
     pending = bool(info.get("上轮操作待核验"))
     rows = _daily_rows(info, target)
     # 新报告传递引擎状态。旧报告只读动作计数、锁定对象和目标行，不以整轮标题推断本项。
-    data = info.get("分项执行状态") or {}
+    data = info.get("分项执行状态", {})
+    if "分项执行状态" in info and not (
+        isinstance(data, dict) and isinstance(data.get("states"), dict)
+        and isinstance(data.get("status"), str) and data["status"]
+        and all(type(data.get(k)) is int and data[k] >= 0 for k in ("actions", "verified"))
+        and all(type(data.get(k)) is bool for k in ("home", "menu", "stopped"))
+        and all(isinstance(v, str) for v in data["states"].values())
+        and isinstance(data.get("locks", []), list)
+    ):
+        info.update(已安全返回=False, 待核验=True)
+        info.pop("只锁定本项", None)
+        result.update(ok=False, info=info, error="分项执行回执不完整，结果待核验。")
+        return result
     states = data.get("states", {})
     if target:
         info["本项结果行"] = [name for name, _ in rows]
         if target == _DAILY_TARGETS["roam"]:
             info["本项结果行"].append("足迹补满")
-    info["待核验分项"] = [name for name, state in states.items()
-                         if state in ("uncertain", "unconfirmed", "skipped_pending")]
+    # 引擎的逐项状态优先于展示文案。足迹补满是额外的读回结果，不在模块列表中。
+    outcomes = {"completed": "success", "skipped_no_work": "empty", "skipped_cooldown": "empty",
+                "uncertain": "uncertain", "unconfirmed": "uncertain", "skipped_pending": "uncertain"}
+    info["分项结果"] = {name: outcomes.get(state, "failed") for name, state in states.items()}
+    topup = target == _DAILY_TARGETS["roam"] and "结果 · 足迹补满" in info
+    if topup and (data or "足迹补满已核验" in info):
+        info["分项结果"]["足迹补满"] = "success" if info.get("足迹补满已核验") == "是" else "failed"
     actions, verified = data.get("actions"), data.get("verified")
     if not data and (counts := re.search(r"动作 (\d+) / 已核验 (\d+)", summary)):
         actions, verified = map(int, counts.groups())
@@ -377,7 +394,7 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
         for name, text in rows
     )
     settled = bool(rows) and all(
-        states[name] in ("completed", "skipped_no_work", "skipped_cooldown") if name in states else
+        states.get(name) in ("completed", "skipped_no_work", "skipped_cooldown") if data else
         text.startswith(_DAILY_ROW_DONE) and not text.startswith(("已跳过：", "已跳过（未授权", "已跳过（缺少适配"))
         for name, text in rows
     )
@@ -404,6 +421,10 @@ def _daily_outcome(result: dict, target: str = "") -> dict:
         if details:
             info["任务结果"] = message
         result.update(ok=False, error=message)
+    elif info["分项结果"].get("足迹补满") == "failed":
+        info["待核验"] = data.get("status") in ("uncertain", "unconfirmed") or "待核验" in str(info["结果 · 足迹补满"])
+        info["分项结果"]["足迹补满"] = "uncertain" if info["待核验"] else "failed"
+        result.update(ok=False, error=f"足迹补满未完成：{info['结果 · 足迹补满']}")
     elif (settled and info["另有待核验记录"] and returned and actions is not None and actions == verified
           and (data or "其他项目已继续执行" in headline)):
         info.update(已安全返回=True, 待核验=False, 任务结果=summary.replace("结果待核验", "完成", 1))
@@ -547,7 +568,7 @@ class _StopAdapter:
         return self.is_set()
 
 
-@engine_entry(rejected=vendor_engine.rejected_task)
+@engine_entry(rejected=headless_engine.rejected_task)
 def run_sp_task(
     task_key: str,
     settings: SpSettings | None = None,
@@ -561,7 +582,7 @@ def run_sp_task(
     min_entry_energy: int = 0,
     weekly_started: datetime | None = None,
 ) -> dict:
-    """Run one vendored 白银之城 task headlessly; returns a result dict."""
+    """Run one built-in 白银之城 task headlessly; returns a result dict."""
     if task_key not in engine_config.TASK_CLASSES:
         on_log(f"未知的白银之城任务：{task_key}")
         return {"ok": False, "stopped": False, "error": f"未知任务 {task_key}", "info": {}}
@@ -633,14 +654,14 @@ def run_sp_task(
         nonlocal previous_prepare
         engine_config.apply_task_config(app, configs)
         target = engine_config.TASK_CLASSES[task_key][1]
-        vendor_engine.require_task_config(task, target, configs[target])
+        headless_engine.require_task_config(task, target, configs[target])
         task._garden_preview_only = test_mode
         if mode == "weekly_review":
             task._garden_review_week = week_key(weekly_started)
         try:
             # 复用上游命令行入口：首个任务开始前确认标题页并点击进入大世界/主菜单。
             from gpcore.task.TaskExecutor import TaskExecutor
-            from sp_engine.launcher import install_task_entry
+            from garden_pilot.sp.engine.launcher import install_task_entry
 
             previous_prepare = TaskExecutor._prepare_task_for_run
             install_task_entry(already_running=already_running)
@@ -651,11 +672,11 @@ def run_sp_task(
                 # 冷启动停在标题画面：初始化失败必须明确失败，不能继续执行任务操作。
                 raise RuntimeError(message) from exc
 
-    from sp_engine.daily_flow.journal import task_receipts
+    from garden_pilot.sp.engine.daily_flow.journal import task_receipts
 
     try:
         with task_receipts():
-            result = vendor_engine.run_headless_task(
+            result = headless_engine.run_headless_task(
                 label=f"白银之城-{_label}",
                 task_class=task_class,
                 config=config,

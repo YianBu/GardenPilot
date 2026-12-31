@@ -75,6 +75,12 @@ class Reports(unittest.TestCase):
         self.assertNotIn("hidden", str(result))
         self.assertEqual(len(gp.read_log(run_id=self.run, lines=1)["lines"]), 1)
 
+    def test_bare_sendkeys_and_structured_recovery(self):
+        for secret in ("scx-123-" + "A" * 24, "sctp123tExample_123", "SCT123TExample123"):
+            self.assertNotIn(secret, gp._text("通知失败 " + secret))
+        self.assertEqual(gp._summary({"failure": {"recovery": "请核对余额"}})["failure"]["next_step"],
+                         "请核对余额")
+
     def test_timeline_checks_report_identity_and_trims_old_events(self):
         source = self.folder / "report.json"
         payload = {"id": "wrong", "timeline": [{"text": f"{i} token=hidden"} for i in range(35)]}

@@ -80,6 +80,18 @@ NTE_TASKS: tuple[TaskSpec, ...] = (
         factory="garden_pilot.nte.tasks:NteVolleyballEnergyTask",
     ),
     TaskSpec(
+        key="nte_trackless",
+        name="异环-轨外之境",
+        description="F1 探索指南进入轨外之境，从最低未满星站开始连续挑战并自动战斗。",
+        badge="周常",
+        group="其他",
+        requires_ocr=True,
+        requires_foreground=False,
+        game="nte",
+        weekly=True,
+        factory="garden_pilot.nte.tasks:NteTracklessTask",
+    ),
+    TaskSpec(
         key="nte_fish_frenzy",
         name="异环-渔获大作战",
         description="在渔获大作战 NPC 旁启动，自动交互并持续刷取等级，不自动卖鱼。",

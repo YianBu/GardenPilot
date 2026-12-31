@@ -1,18 +1,11 @@
-"""蓝色星原（AP）· 内置引擎配置与任务目录。
-
-上游项目基于脚本框架；GardenPilot 把完整上游源码放在
-``garden_pilot/ap/vendor/ap_engine`` 并以重命名后的 ``gpcore`` 运行时启动。
-"""
+"""蓝色星原（AP）· 内置引擎配置与任务目录。"""
 
 from __future__ import annotations
 
-import sys
-import threading
-from pathlib import Path
-
-from ..engine_scope import preparing_imports
+from ..engine_scope import prepare_runtime as prepare_paths
 from ..paths import CONFIG_DIR, LOG_DIR
-from .assets import ASSETS_DIR, VENDOR_DIR, VENDOR_ENGINE_DIR
+from .assets import ASSETS_DIR, I18N_DIR
+from .translations import load_catalog
 
 ENGINE_DIR = CONFIG_DIR / "ap" / "engine"
 CONFIGS_DIR = ENGINE_DIR / "configs"
@@ -20,75 +13,67 @@ SCREENSHOTS_DIR = ENGINE_DIR / "screenshots"
 USER_DATA_DIR = ENGINE_DIR / "user_data"
 ENGINE_LOG = LOG_DIR / "ap_engine.log"
 ENGINE_ERROR_LOG = LOG_DIR / "ap_engine_error.log"
-RUNTIME_DIR = Path(__file__).resolve().parents[1] / "runtime"
-SHIMS_DIR = VENDOR_DIR / "_shims"
 
-# GardenPilot 任务 key → (vendor 模块, 类名, 日志用显示名)
+# GardenPilot 任务 key → (引擎模块, 类名, 日志用显示名)
 TASK_CLASSES: dict[str, tuple[str, str, str]] = {
-    "ap_daily": ("ap_engine.tasks.onetime.daily_task", "DailyTask", "一键日常"),
+    "ap_daily": ("garden_pilot.ap.engine.tasks.onetime.daily_task", "DailyTask", "一键日常"),
     "ap_home_daily": (
-        "ap_engine.tasks.onetime.home_daily_task",
+        "garden_pilot.ap.engine.tasks.onetime.home_daily_task",
         "HomeDailyTask",
         "家园每日",
     ),
     "ap_commission_daily": (
-        "ap_engine.tasks.onetime.commission_daily_task",
+        "garden_pilot.ap.engine.tasks.onetime.commission_daily_task",
         "CommissionDailyTask",
         "委托每日",
     ),
     "ap_claim_daily": (
-        "ap_engine.tasks.onetime.claim_daily_task",
+        "garden_pilot.ap.engine.tasks.onetime.claim_daily_task",
         "ClaimDailyTask",
         "每日收菜",
     ),
-    "ap_home_order": (
-        "ap_engine.tasks.onetime.home_order_task",
-        "HomeOrderTask",
-        "一键家园订单",
+    "ap_home_production": (
+        "garden_pilot.ap.engine.tasks.onetime.home_inventory_task",
+        "HomeProductionTask",
+        "制作出售",
+    ),
+    "ap_shiny_treasure": (
+        "garden_pilot.ap.engine.tasks.onetime.shiny_treasure_task",
+        "ShinyTreasureTask",
+        "闪亮奇珍",
+    ),
+    "ap_weekly_wange": (
+        "garden_pilot.ap.engine.tasks.onetime.weekly_task",
+        "WeeklyWangeTask",
+        "往厄残影",
+    ),
+    "ap_weekly_crisis": (
+        "garden_pilot.ap.engine.tasks.onetime.weekly_task",
+        "WeeklyCrisisTask",
+        "危机讨伐",
+    ),
+    "ap_weekly_wange_unlock": (
+        "garden_pilot.ap.engine.tasks.onetime.weekly_task",
+        "WeeklyWangeUnlockTask",
+        "往厄残影解锁难度",
     ),
 }
 
 # 一次性任务注册表（上游 config.onetime_tasks 的精简版）。
 ONETIME_TASKS: tuple[tuple[str, str], ...] = (
-    ("ap_engine.tasks.onetime.daily_task", "DailyTask"),
-    ("ap_engine.tasks.onetime.home_daily_task", "HomeDailyTask"),
-    ("ap_engine.tasks.onetime.home_hatch_task", "HomeHatchTask"),
-    ("ap_engine.tasks.onetime.home_incubate_task", "HomeIncubateTask"),
-    ("ap_engine.tasks.onetime.commission_daily_task", "CommissionDailyTask"),
-    ("ap_engine.tasks.onetime.claim_daily_task", "ClaimDailyTask"),
-    ("ap_engine.tasks.onetime.home_order_task", "HomeOrderTask"),
-    ("ap_engine.tasks.onetime.seed_shop_task", "SeedShopTask"),
-    ("ap_engine.tasks.onetime.home_inventory_task", "HomeProductionTask"),
-    ("ap_engine.tasks.onetime.home_inventory_task", "HomeInventoryTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.daily_task", "DailyTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.home_daily_task", "HomeDailyTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.home_hatch_task", "HomeHatchTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.home_incubate_task", "HomeIncubateTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.commission_daily_task", "CommissionDailyTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.claim_daily_task", "ClaimDailyTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.shiny_treasure_task", "ShinyTreasureTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.home_inventory_task", "HomeProductionTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.home_inventory_task", "HomeInventoryTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.weekly_task", "WeeklyWangeTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.weekly_task", "WeeklyCrisisTask"),
+    ("garden_pilot.ap.engine.tasks.onetime.weekly_task", "WeeklyWangeUnlockTask"),
 )
-
-_PREPARE_LOCK = threading.Lock()
-_PREPARED = False
-
-
-def prepare_paths() -> None:
-    """Make ``gpcore`` and the vendored ``ap_engine`` importable."""
-    global _PREPARED
-    with preparing_imports(), _PREPARE_LOCK:
-        for path in (str(RUNTIME_DIR), str(VENDOR_DIR)):
-            while path in sys.path:
-                sys.path.remove(path)
-            sys.path.insert(0, path)
-        shims = str(SHIMS_DIR)
-        if shims in sys.path:
-            sys.path.remove(shims)
-        sys.path.append(shims)
-        # 清理可能与另一个随附脚本运行时冲突的顶层别名。
-        for name in list(sys.modules):
-            module = sys.modules.get(name)
-            loader = getattr(getattr(module, "__spec__", None), "loader", None)
-            if type(loader).__name__ == "_ExternalAliasLoader" and name.split(".", 1)[0] in (
-                "src",
-                "ok",
-            ):
-                sys.modules.pop(name, None)
-        _PREPARED = True
-
 
 def ensure_engine_dirs() -> None:
     for folder in (
@@ -118,10 +103,10 @@ def load_task_class(task_key: str):
 
 
 def build_engine_config() -> dict:
-    """Return the headless gpcore configuration for the vendored engine."""
+    """Return the headless gpcore configuration for the built-in engine."""
     prepare_paths()
     ensure_engine_dirs()
-    import ap_engine.config as ap_config
+    import garden_pilot.ap.engine.config as ap_config
 
     config = dict(ap_config.config)
     config.pop("gui", None)
@@ -134,6 +119,8 @@ def build_engine_config() -> dict:
             "custom_tasks": False,
             "disable_console_log": True,
             "locale": "zh_CN",
+            "i18n_dir": str(I18N_DIR),
+            "translation_loader": load_catalog,
             "config_folder": str(CONFIGS_DIR),
             "screenshots_folder": str(SCREENSHOTS_DIR),
             "log_file": str(ENGINE_LOG),
@@ -158,7 +145,7 @@ def build_engine_config() -> dict:
         }
     )
     config["windows"] = windows
-    config["my_app"] = ["ap_engine.globals", "Globals"]
+    config["my_app"] = ["garden_pilot.ap.engine.globals", "Globals"]
     return config
 
 

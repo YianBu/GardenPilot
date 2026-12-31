@@ -37,6 +37,11 @@ class NteWeeklyPage(WeeklyTasksPage):
             "进入新秀赛事「热身时间 01」，反复比赛清空右上角活力。",
         ),
         (
+            "nte_trackless",
+            "异环-轨外之境",
+            "从大世界进入轨外之境环线，按预设编队连续挑战未满星站点。",
+        ),
+        (
             "nte_fish_frenzy",
             "异环-渔获大作战",
             "在渔获大作战 NPC 旁启动，只刷等级不自动卖鱼，运行到手动停止。",
@@ -46,7 +51,8 @@ class NteWeeklyPage(WeeklyTasksPage):
         "nte_fishing": 0,
         "nte_volleyball": 1,
         "nte_volleyball_energy": 2,
-        "nte_fish_frenzy": 3,
+        "nte_trackless": 3,
+        "nte_fish_frenzy": 4,
     }
 
     def _build_settings_page(self, key: str) -> QWidget:
@@ -54,6 +60,7 @@ class NteWeeklyPage(WeeklyTasksPage):
             "nte_fishing": self._build_fishing_page,
             "nte_volleyball": self._build_volleyball_page,
             "nte_volleyball_energy": self._build_volleyball_energy_page,
+            "nte_trackless": self._build_trackless_page,
             "nte_fish_frenzy": self._build_fish_frenzy_page,
         }
         return builders[key]()
@@ -200,6 +207,101 @@ class NteWeeklyPage(WeeklyTasksPage):
         layout.addStretch(1)
         return page
 
+    def _build_trackless_page(self) -> QWidget:
+        settings = load_nte_settings()
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        self.trackless_route = QComboBox()
+        self.trackless_route.addItem("限时环线", "限时环线")
+        self.trackless_route.addItem("节理环线", "节理环线")
+        self.trackless_route.setCurrentIndex(
+            max(0, self.trackless_route.findData(settings.trackless_route))
+        )
+        layout.addWidget(
+            self._setting_row(
+                "目标路线",
+                "默认限时环线；尚未解锁时请选择节理环线（全日路线）。",
+                self.trackless_route,
+            )
+        )
+
+        self.trackless_auto_start = QCheckBox()
+        self.trackless_auto_start.setChecked(bool(settings.trackless_auto_start))
+        layout.addWidget(
+            self._setting_row(
+                "从最低未满星站开始",
+                "开启时忽略起始站序，从第一个未满三星的站点开始挑战。",
+                self.trackless_auto_start,
+            )
+        )
+
+        self.trackless_start_station = QSpinBox()
+        self.trackless_start_station.setRange(1, 12)
+        self.trackless_start_station.setValue(int(settings.trackless_start_station))
+        layout.addWidget(
+            self._setting_row(
+                "起始站序",
+                "关闭自动选站时从第几站开始（1 为始发站）。",
+                self.trackless_start_station,
+            )
+        )
+
+        self.trackless_station_count = QSpinBox()
+        self.trackless_station_count.setRange(1, 12)
+        self.trackless_station_count.setValue(int(settings.trackless_station_count))
+        layout.addWidget(
+            self._setting_row(
+                "连打站数",
+                "从起始站开始连续挑战的站数（12 为打到最后一站）。",
+                self.trackless_station_count,
+            )
+        )
+
+        self.trackless_upper_team = QSpinBox()
+        self.trackless_upper_team.setRange(1, 4)
+        self.trackless_upper_team.setValue(int(settings.trackless_upper_team))
+        layout.addWidget(
+            self._setting_row(
+                "上行线预设队伍",
+                "游戏内「预设编队」列表从上到下第 1–4 项。",
+                self.trackless_upper_team,
+            )
+        )
+
+        self.trackless_lower_team = QSpinBox()
+        self.trackless_lower_team.setRange(1, 4)
+        self.trackless_lower_team.setValue(int(settings.trackless_lower_team))
+        layout.addWidget(
+            self._setting_row(
+                "下行线预设队伍",
+                "游戏内「预设编队」列表从上到下第 1–4 项。",
+                self.trackless_lower_team,
+            )
+        )
+
+        self.trackless_claim_reward = QCheckBox()
+        self.trackless_claim_reward.setChecked(bool(settings.trackless_claim_reward))
+        layout.addWidget(
+            self._setting_row(
+                "满星后自动领取奖励",
+                "路线满星时在路线图自动打开累计奖励面板并逐项领取。",
+                self.trackless_claim_reward,
+            )
+        )
+        layout.addStretch(1)
+
+        self.trackless_route.currentIndexChanged.connect(self._save)
+        self.trackless_auto_start.toggled.connect(self._save)
+        self.trackless_start_station.valueChanged.connect(self._save)
+        self.trackless_station_count.valueChanged.connect(self._save)
+        self.trackless_upper_team.valueChanged.connect(self._save)
+        self.trackless_lower_team.valueChanged.connect(self._save)
+        self.trackless_claim_reward.toggled.connect(self._save)
+        return page
+
     def _build_fish_frenzy_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -227,6 +329,13 @@ class NteWeeklyPage(WeeklyTasksPage):
         settings.volleyball_mode = self.volleyball_mode.currentData()
         settings.volleyball_minutes = float(self.volleyball_minutes.value())
         settings.volleyball_auto_chase = self.volleyball_auto_chase.isChecked()
+        settings.trackless_route = self.trackless_route.currentData() or "限时环线"
+        settings.trackless_auto_start = self.trackless_auto_start.isChecked()
+        settings.trackless_start_station = int(self.trackless_start_station.value())
+        settings.trackless_station_count = int(self.trackless_station_count.value())
+        settings.trackless_upper_team = int(self.trackless_upper_team.value())
+        settings.trackless_lower_team = int(self.trackless_lower_team.value())
+        settings.trackless_claim_reward = self.trackless_claim_reward.isChecked()
         try:
             save_nte_settings(settings)
         except (OSError, ValueError) as exc:
@@ -247,6 +356,16 @@ class NteWeeklyPage(WeeklyTasksPage):
             )
             self.volleyball_minutes.setValue(float(defaults.volleyball_minutes))
             self.volleyball_auto_chase.setChecked(bool(defaults.volleyball_auto_chase))
+        elif key == "nte_trackless":
+            self.trackless_route.setCurrentIndex(
+                max(0, self.trackless_route.findData(defaults.trackless_route))
+            )
+            self.trackless_auto_start.setChecked(bool(defaults.trackless_auto_start))
+            self.trackless_start_station.setValue(int(defaults.trackless_start_station))
+            self.trackless_station_count.setValue(int(defaults.trackless_station_count))
+            self.trackless_upper_team.setValue(int(defaults.trackless_upper_team))
+            self.trackless_lower_team.setValue(int(defaults.trackless_lower_team))
+            self.trackless_claim_reward.setChecked(bool(defaults.trackless_claim_reward))
         else:
             return
         self._save()

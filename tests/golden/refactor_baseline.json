@@ -33,12 +33,36 @@
         "garden_pilot/dna/assets"
       ],
       [
-        "ap/vendor",
-        "garden_pilot/ap/vendor"
+        "ap/engine",
+        "garden_pilot/ap/engine"
       ],
       [
-        "sp/vendor",
-        "garden_pilot/sp/vendor"
+        "ap/assets",
+        "garden_pilot/ap/assets"
+      ],
+      [
+        "ap/i18n/zh_CN",
+        "garden_pilot/ap/i18n/zh_CN"
+      ],
+      [
+        "ap/licenses",
+        "garden_pilot/ap/licenses"
+      ],
+      [
+        "sp/engine",
+        "garden_pilot/sp/engine"
+      ],
+      [
+        "sp/assets",
+        "garden_pilot/sp/assets"
+      ],
+      [
+        "sp/i18n/zh_CN",
+        "garden_pilot/sp/i18n/zh_CN"
+      ],
+      [
+        "sp/licenses",
+        "garden_pilot/sp/licenses"
       ]
     ],
     "hiddenimports": [
@@ -81,17 +105,17 @@
           "show_at_tab": false
         }
       ],
-      "gui_icon": "{GARDEN_DIR}/garden_pilot/ap/vendor/ap_engine/ui/icon.png",
       "gui_title": "GardenPilot 蓝色星原引擎",
+      "i18n_dir": "{GARDEN_DIR}/garden_pilot/ap/i18n",
       "item_map": {
-        "item_names_json": "{GARDEN_DIR}/garden_pilot/ap/vendor/assets/items/map/item_names.json",
-        "summary_json": "{GARDEN_DIR}/garden_pilot/ap/vendor/assets/items/map/summary.json"
+        "item_names_json": "{GARDEN_DIR}/garden_pilot/ap/assets/items/map/item_names.json",
+        "summary_json": "{GARDEN_DIR}/garden_pilot/ap/assets/items/map/summary.json"
       },
       "links": {},
       "locale": "zh_CN",
       "log_file": "{GARDEN_DIR}/logs/ap_engine.log",
       "my_app": [
-        "ap_engine.globals",
+        "garden_pilot.ap.engine.globals",
         "Globals"
       ],
       "ocr": {
@@ -105,44 +129,52 @@
       },
       "onetime_tasks": [
         [
-          "ap_engine.tasks.onetime.daily_task",
+          "garden_pilot.ap.engine.tasks.onetime.daily_task",
           "DailyTask"
         ],
         [
-          "ap_engine.tasks.onetime.home_daily_task",
+          "garden_pilot.ap.engine.tasks.onetime.home_daily_task",
           "HomeDailyTask"
         ],
         [
-          "ap_engine.tasks.onetime.home_hatch_task",
+          "garden_pilot.ap.engine.tasks.onetime.home_hatch_task",
           "HomeHatchTask"
         ],
         [
-          "ap_engine.tasks.onetime.home_incubate_task",
+          "garden_pilot.ap.engine.tasks.onetime.home_incubate_task",
           "HomeIncubateTask"
         ],
         [
-          "ap_engine.tasks.onetime.commission_daily_task",
+          "garden_pilot.ap.engine.tasks.onetime.commission_daily_task",
           "CommissionDailyTask"
         ],
         [
-          "ap_engine.tasks.onetime.claim_daily_task",
+          "garden_pilot.ap.engine.tasks.onetime.claim_daily_task",
           "ClaimDailyTask"
         ],
         [
-          "ap_engine.tasks.onetime.home_order_task",
-          "HomeOrderTask"
+          "garden_pilot.ap.engine.tasks.onetime.shiny_treasure_task",
+          "ShinyTreasureTask"
         ],
         [
-          "ap_engine.tasks.onetime.seed_shop_task",
-          "SeedShopTask"
-        ],
-        [
-          "ap_engine.tasks.onetime.home_inventory_task",
+          "garden_pilot.ap.engine.tasks.onetime.home_inventory_task",
           "HomeProductionTask"
         ],
         [
-          "ap_engine.tasks.onetime.home_inventory_task",
+          "garden_pilot.ap.engine.tasks.onetime.home_inventory_task",
           "HomeInventoryTask"
+        ],
+        [
+          "garden_pilot.ap.engine.tasks.onetime.weekly_task",
+          "WeeklyWangeTask"
+        ],
+        [
+          "garden_pilot.ap.engine.tasks.onetime.weekly_task",
+          "WeeklyCrisisTask"
+        ],
+        [
+          "garden_pilot.ap.engine.tasks.onetime.weekly_task",
+          "WeeklyWangeUnlockTask"
         ]
       ],
       "plugin": false,
@@ -159,8 +191,9 @@
         "default_horizontal_variance": 0.002,
         "default_threshold": 0.8,
         "default_vertical_variance": 0.002,
-        "template_folder": "{GARDEN_DIR}/garden_pilot/ap/vendor/assets/templates"
+        "template_folder": "{GARDEN_DIR}/garden_pilot/ap/assets/templates"
       },
+      "translation_loader": "<callable garden_pilot.ap.translations.load_catalog>",
       "trigger_tasks": [],
       "use_gui": false,
       "version": "v0.11.7",
@@ -183,9 +216,9 @@
         "force_no_hdr": false,
         "hwnd_class": "UnityWndClass",
         "interaction": [
-          "<callable ap_engine.interaction.game_interaction.GameInteraction>"
+          "<callable garden_pilot.ap.engine.interaction.game_interaction.GameInteraction>"
         ],
-        "launch_arguments": "<callable ap_engine.config._launch_arguments>",
+        "launch_arguments": "<callable garden_pilot.ap.engine.config._launch_arguments>",
         "start_exe": false,
         "start_method": "os.startfile"
       }
@@ -197,13 +230,16 @@
       },
       "CommissionDailyTask": {
         "Exit After Task": false,
-        "使用游戏内自动战斗": true,
+        "使用游戏内自动战斗": false,
+        "委托难度": 0,
         "测试模式（不消耗体力）": false,
-        "选择委托": "银光闪闪"
+        "选择委托": "银光闪闪",
+        "首领挑战起始": "",
+        "首领挑战进度文件": "",
+        "首领挑战顺序": []
       },
       "DailyTask": {
         "Exit After Task": false,
-        "一键家园订单": false,
         "多账户模式": false,
         "多账户独立配置": false,
         "委托每日": false,
@@ -211,51 +247,99 @@
         "更新背包库存": false,
         "每日收菜": false,
         "生成汇总文件": false,
+        "等待制作出售": false,
         "自动打开汇总文件": false
       },
       "HomeDailyTask": {
         "Exit After Task": false,
+        "丰盈玉米种子": 0,
+        "云棉种子": 1000,
         "产物比例": {
           "丰盈玉米": 3,
+          "云棉": 0,
           "新月薯": 6,
+          "月麻": 0,
+          "水灵瓜": 0,
           "派派": 6,
           "狼椒": 3,
           "糖心包菜": 1,
           "红茄": 6,
+          "脆心红萝": 0,
+          "金沙南瓜": 0,
           "金麦": 9
         },
+        "仅涨价时出售": false,
+        "使用元素石炉转换": true,
+        "出售": true,
+        "出售清单": [
+          {
+            "item": 9001401
+          },
+          {
+            "item": 9002605
+          }
+        ],
+        "制作": true,
+        "制作清单": [
+          {
+            "item": -18202002,
+            "reserve": 2
+          },
+          {
+            "item": -18203602,
+            "reserve": 0
+          }
+        ],
+        "刷新材料不足订单": true,
+        "定时收菜出售": true,
+        "家园订单": true,
+        "提交普通订单": true,
+        "提前出售分钟数": 45,
+        "新月薯种子": 0,
+        "月麻种子": 0,
+        "水灵瓜种子": 0,
+        "派派种子": 0,
+        "狼椒种子": 0,
+        "糖心包菜种子": 0,
+        "红茄种子": 20,
+        "脆心红萝种子": 0,
         "自动买种子": true,
-        "自动孵蛋": false,
-        "自动添加种子": true,
         "调整耕作小屋": false,
-        "闪亮奇珍": true
+        "金沙南瓜种子": 0,
+        "金麦种子": 0
       },
       "HomeIncubateTask": {
         "Exit After Task": false,
         "孵化带特殊标志的蛋": false
       },
-      "HomeOrderTask": {
+      "HomeProductionTask": {
         "Exit After Task": false,
-        "使用元素石炉转换": true,
-        "提交普通订单": true,
-        "测试模式（不提交订单）": false,
-        "自动开始制作并提交": false
+        "关闭游戏等待分钟数": 30,
+        "等待回访时关闭游戏": false
       },
-      "SeedShopTask": {
+      "ShinyTreasureTask": {
+        "Exit After Task": false
+      },
+      "WeeklyCrisisTask": {
         "Exit After Task": false,
-        "丰盈玉米种子": false,
-        "云棉种子": true,
-        "新月薯种子": false,
-        "月麻种子": false,
-        "水灵瓜种子": false,
-        "派派种子": false,
-        "狼椒种子": false,
-        "种子库存门槛": 0,
-        "糖心包菜种子": false,
-        "红茄种子": true,
-        "脆心红萝种子": false,
-        "金沙南瓜种子": false,
-        "金麦种子": false
+        "使用游戏内自动战斗": false,
+        "常驻目标": "白费了阳光",
+        "测试模式（不消耗道具）": false,
+        "测试模式（不领取奖励）": false,
+        "限时目标一": "拿它们热身",
+        "限时目标二": "已确认目标"
+      },
+      "WeeklyWangeTask": {
+        "Exit After Task": false,
+        "使用游戏内自动战斗": false,
+        "委托难度": 0,
+        "测试模式（不消耗体力）": false,
+        "测试模式（不领取奖励）": false,
+        "选择副本": "暗焰兽"
+      },
+      "WeeklyWangeUnlockTask": {
+        "Exit After Task": false,
+        "使用游戏内自动战斗": false
       }
     },
     "ap_task_configs_default": {
@@ -266,12 +350,15 @@
       "CommissionDailyTask": {
         "Exit After Task": false,
         "使用游戏内自动战斗": false,
+        "委托难度": 0,
         "测试模式（不消耗体力）": false,
-        "选择委托": "银光闪闪"
+        "选择委托": "银光闪闪",
+        "首领挑战起始": "",
+        "首领挑战进度文件": "",
+        "首领挑战顺序": []
       },
       "DailyTask": {
         "Exit After Task": false,
-        "一键家园订单": false,
         "多账户模式": false,
         "多账户独立配置": false,
         "委托每日": true,
@@ -279,50 +366,123 @@
         "更新背包库存": false,
         "每日收菜": false,
         "生成汇总文件": false,
+        "等待制作出售": false,
         "自动打开汇总文件": false
       },
       "HomeDailyTask": {
         "Exit After Task": false,
+        "丰盈玉米种子": 1000,
+        "云棉种子": 1000,
         "产物比例": {
           "丰盈玉米": 3,
+          "云棉": 0,
           "新月薯": 6,
+          "月麻": 0,
+          "水灵瓜": 0,
           "派派": 6,
           "狼椒": 3,
           "糖心包菜": 1,
           "红茄": 6,
+          "脆心红萝": 0,
+          "金沙南瓜": 0,
           "金麦": 9
         },
+        "仅涨价时出售": true,
+        "使用元素石炉转换": false,
+        "出售": false,
+        "出售清单": [
+          {
+            "item": 9001401
+          },
+          {
+            "item": 9001402
+          },
+          {
+            "item": 9001403
+          },
+          {
+            "item": 9001404
+          },
+          {
+            "item": 9001405
+          },
+          {
+            "item": 9002601
+          },
+          {
+            "item": 9002602
+          },
+          {
+            "item": 9002603
+          },
+          {
+            "item": 9002604
+          },
+          {
+            "item": 9002605
+          }
+        ],
+        "制作": false,
+        "制作清单": [
+          {
+            "item": -18202002,
+            "reserve": 0
+          },
+          {
+            "item": -18203602,
+            "reserve": 0
+          }
+        ],
+        "刷新材料不足订单": false,
+        "定时收菜出售": true,
+        "家园订单": false,
+        "提交普通订单": false,
+        "提前出售分钟数": 30,
+        "新月薯种子": 1000,
+        "月麻种子": 1000,
+        "水灵瓜种子": 1000,
+        "派派种子": 1000,
+        "狼椒种子": 1000,
+        "糖心包菜种子": 1000,
+        "红茄种子": 1000,
+        "脆心红萝种子": 1000,
         "自动买种子": false,
-        "自动孵蛋": false,
-        "自动添加种子": false,
         "调整耕作小屋": false,
-        "闪亮奇珍": false
+        "金沙南瓜种子": 1000,
+        "金麦种子": 1000
       },
       "HomeIncubateTask": {
         "Exit After Task": false,
         "孵化带特殊标志的蛋": false
       },
-      "HomeOrderTask": {
+      "HomeProductionTask": {
         "Exit After Task": false,
-        "使用元素石炉转换": false,
-        "提交普通订单": false,
-        "测试模式（不提交订单）": false,
-        "自动开始制作并提交": true
+        "关闭游戏等待分钟数": 30,
+        "等待回访时关闭游戏": false
       },
-      "SeedShopTask": {
+      "ShinyTreasureTask": {
+        "Exit After Task": false
+      },
+      "WeeklyCrisisTask": {
         "Exit After Task": false,
-        "丰盈玉米种子": false,
-        "云棉种子": false,
-        "新月薯种子": false,
-        "月麻种子": false,
-        "水灵瓜种子": false,
-        "派派种子": false,
-        "狼椒种子": false,
-        "糖心包菜种子": false,
-        "红茄种子": false,
-        "脆心红萝种子": false,
-        "金沙南瓜种子": false,
-        "金麦种子": false
+        "使用游戏内自动战斗": false,
+        "常驻目标": "白费了阳光",
+        "测试模式（不消耗道具）": false,
+        "测试模式（不领取奖励）": false,
+        "限时目标一": "拿它们热身",
+        "限时目标二": "已确认目标"
+      },
+      "WeeklyWangeTask": {
+        "Exit After Task": false,
+        "使用游戏内自动战斗": false,
+        "委托难度": 0,
+        "测试模式（不消耗体力）": false,
+        "测试模式（不领取奖励）": false,
+        "选择副本": "暗焰兽"
+      },
+      "WeeklyWangeUnlockTask": {
+        "Exit After Task": false,
+        "使用游戏内自动战斗": false
       }
     },
     "dna_build_config": {
@@ -426,6 +586,7 @@
       "gui_icon": "{GARDEN_DIR}/assets/icon.png",
       "gui_title": "GardenPilot 二重螺旋",
       "links": {},
+      "locale": "zh_CN",
       "log_file": "{GARDEN_DIR}/logs/dna_engine.log",
       "my_app": [
         "garden_pilot.dna.runtime",
@@ -498,6 +659,7 @@
         "feature_processor": "<callable garden_pilot.dna.engine.process_feature.process_feature>",
         "template_folder": "{GARDEN_DIR}/garden_pilot/dna/assets/templates"
       },
+      "translation_loader": "<callable gettext.NullTranslations>",
       "trigger_tasks": [],
       "use_gui": false,
       "version": "GardenPilot",
@@ -637,15 +799,15 @@
     },
     "sp_engine_config": {
       "about": "GardenPilot 白银之城引擎",
-      "blur_area": "<callable sp_engine.config.blur_area>",
+      "blur_area": "<callable garden_pilot.sp.engine.config.blur_area>",
       "check_mutex": false,
       "config_folder": "{GARDEN_DIR}/config/sp/engine/configs",
       "custom_tasks": false,
       "debug": false,
       "disable_console_log": true,
       "error_log_file": "{GARDEN_DIR}/logs/sp_engine_error.log",
-      "gui_icon": "<masked upstream-brand string>",
-      "gui_title": "<masked upstream-brand string>",
+      "gui_title": "GardenPilot 白银之城引擎",
+      "i18n_dir": "{GARDEN_DIR}/garden_pilot/sp/i18n",
       "links": {},
       "locale": "zh_CN",
       "log_file": "{GARDEN_DIR}/logs/sp_engine.log",
@@ -654,7 +816,7 @@
       },
       "mirrorchyan_rid": "Xicheng-Z_ok-sp",
       "my_app": [
-        "sp_engine.preview",
+        "garden_pilot.sp.engine.preview",
         "Preview"
       ],
       "ocr": {
@@ -668,31 +830,31 @@
       },
       "onetime_tasks": [
         [
-          "sp_engine.tasks.DailyUnifiedTask",
+          "garden_pilot.sp.engine.tasks.DailyUnifiedTask",
           "DailyUnifiedTask"
         ],
         [
-          "sp_engine.tasks.ActivityTask",
+          "garden_pilot.sp.engine.tasks.ActivityTask",
           "CoffeeTask"
         ],
         [
-          "sp_engine.tasks.HotelTask",
+          "garden_pilot.sp.engine.tasks.HotelTask",
           "HotelTask"
         ],
         [
-          "sp_engine.tasks.WeeklyReviewTask",
+          "garden_pilot.sp.engine.tasks.WeeklyReviewTask",
           "WeeklyReviewTask"
         ],
         [
-          "sp_engine.tasks.TrainingTask",
+          "garden_pilot.sp.engine.tasks.TrainingTask",
           "TrainingTask"
         ],
         [
-          "sp_engine.tasks.StreetHuntTask",
+          "garden_pilot.sp.engine.tasks.StreetHuntTask",
           "StreetHuntTask"
         ],
         [
-          "sp_engine.tasks.ActivityTask",
+          "garden_pilot.sp.engine.tasks.ActivityTask",
           "CoffeeIdleTask"
         ]
       ],
@@ -706,8 +868,8 @@
         "ratio": "16:9"
       },
       "template_matching": {
-        "coco_feature_json": "{GARDEN_DIR}/garden_pilot/sp/vendor/assets/features.json",
-        "template_folder": "{GARDEN_DIR}/garden_pilot/sp/vendor/assets/templates"
+        "coco_feature_json": "{GARDEN_DIR}/garden_pilot/sp/assets/features.json",
+        "template_folder": "{GARDEN_DIR}/garden_pilot/sp/assets/templates"
       },
       "trigger_tasks": [],
       "use_gui": false,
@@ -723,7 +885,7 @@
         ],
         "hwnd_class": "UnrealWindow",
         "interaction": [
-          "<callable sp_engine.windows.地产前台键鼠>"
+          "<callable garden_pilot.sp.engine.windows.地产前台键鼠>"
         ],
         "require_bg": false,
         "start_exe": false
@@ -1043,12 +1205,18 @@
     "sp_training_ready_default": false
   },
   "frozen_trees": {
-    "ap/vendor": "966:d733d4e677a55652df8ac88008163fbd249f21a62a4c561d08ab512d0ef4d864",
-    "dna/engine": "24:62c00e8ed56f3fc2bca25383deff7c5cbd308b1c0d03456a462048463d71e6d6",
+    "ap/assets": "656:5b88b1dfec0a5ff13478859e8180c78477e602889ce84551cb924406f61a5933",
+    "ap/engine": "312:fa657350be105ab875fcde6c3ac2743ab5db5bc784426882fe65f9b6ff311d0a",
+    "ap/i18n": "1:29ec981e1db6c6b88c5f1fbc345696bbe67c24946017fea4636c4f74a2a79b40",
+    "ap/licenses": "3:8808faf7c389b5fc0d4885aad7adf7c59b0a44771f4b4103e12269005a9e31db",
+    "dna/engine": "24:2bc5acde051e84fa787049d1691992f1fd2e3f035bfa3bfd5835e8f8324bc760",
     "nte/app_home": "47:7d31773724e9e799d292966ca842f06aad208339b5f3968ad3123b3d3d0750ea",
-    "nte/combat_vendor": "203:2b3f800916ac5c25e66e2df2f52c274f812c0c0fca0185fc260a754f7fb0ba41",
-    "sp/vendor": "742:cb39b3cfdecc78183a791a8068e0c8cc134f904df674ed3bbb541f23a6e46b4f",
-    "ww/engine": "481:5f482db2928e4146f6ac21b94414f8898057fd27b634fae25f2f274f23cdad31"
+    "nte/combat_vendor": "204:912f1e4e1ac614129cf1025b4de94028e39956d6c78a1f2515b94308aef8de34",
+    "sp/assets": "416:c5f6347e29a87009da9b5dc6eca08aa7797cf05f0e90799194b72ea7a79a3e23",
+    "sp/engine": "310:60b9ed00c08aa7d1c3a9785c3e0a97a1e2c46b321855d722e1eb3d1caf5abe5d",
+    "sp/i18n": "4:f206ba24b06c1a089b2febeb349dc83bf7a6f34ecfa41d3f9ab9f351abdec5e9",
+    "sp/licenses": "12:a5d520ee215b3ab2d71e2a206ab3ab2035d50b811f18086f667e9698ed3ad391",
+    "ww/engine": "481:c239975690a05040061b3cd63ba626a39d898e0a8c8b00b18e360d4f6d3c3c69"
   },
   "log_translation": {
     "dna_engine_runner": [
@@ -1057,6 +1225,18 @@
       "当前任务：每日任务",
       "找不到模板 wiki_entry",
       "Traceback (most recent call last)",
+      "任务执行失败：窗口丢失",
+      "10:00:05 每日任务：将启动鸣潮",
+      "10:00:06 步骤：领取邮件",
+      null,
+      null
+    ],
+    "headless_engine": [
+      "开始执行任务",
+      null,
+      "当前任务：每日任务",
+      "找不到模板 wiki_entry",
+      null,
       "任务执行失败：窗口丢失",
       "10:00:05 每日任务：将启动鸣潮",
       "10:00:06 步骤：领取邮件",
@@ -1073,18 +1253,6 @@
       "10:00:05 每日任务：将启动鸣潮",
       "10:00:06 步骤：领取邮件",
       "plain ascii line without chinese",
-      null
-    ],
-    "vendor_engine": [
-      "开始执行任务",
-      null,
-      "当前任务：每日任务",
-      "找不到模板 wiki_entry",
-      null,
-      "任务执行失败：窗口丢失",
-      "10:00:05 每日任务：将启动鸣潮",
-      "10:00:06 步骤：领取邮件",
-      null,
       null
     ],
     "ww_bridge_log_text": [
@@ -1129,7 +1297,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1150,7 +1318,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1174,7 +1342,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1195,7 +1363,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1225,7 +1393,7 @@
                 "title": "委托每日"
               },
               {
-                "detail": "收取家园产出；按家园设置买种子、添加种子与闪亮奇珍",
+                "detail": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
                 "hidden": false,
                 "state": "running",
                 "title": "家园每日"
@@ -1240,7 +1408,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1270,7 +1438,7 @@
                 "title": "委托每日"
               },
               {
-                "detail": "收取家园产出；按家园设置买种子、添加种子与闪亮奇珍",
+                "detail": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
                 "hidden": false,
                 "state": "failed",
                 "title": "家园每日"
@@ -1285,7 +1453,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1315,7 +1483,7 @@
                 "title": "委托每日"
               },
               {
-                "detail": "收取家园产出；按家园设置买种子、添加种子与闪亮奇珍",
+                "detail": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
                 "hidden": false,
                 "state": "failed",
                 "title": "家园每日"
@@ -1330,7 +1498,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1360,7 +1528,7 @@
                 "title": "委托每日"
               },
               {
-                "detail": "收取家园产出；按家园设置买种子、添加种子与闪亮奇珍",
+                "detail": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
                 "hidden": false,
                 "state": "failed",
                 "title": "家园每日"
@@ -1375,7 +1543,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1422,7 +1590,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1448,7 +1616,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1469,7 +1637,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1493,7 +1661,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1514,7 +1682,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1538,7 +1706,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1559,7 +1727,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1583,7 +1751,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1604,7 +1772,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1630,7 +1798,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1651,7 +1819,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1675,7 +1843,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1696,7 +1864,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1720,7 +1888,7 @@
             "flow_count": "0 / 4 完成",
             "rows": [
               {
-                "detail": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+                "detail": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
                 "hidden": false,
                 "state": "running",
                 "title": "委托每日"
@@ -1741,7 +1909,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1771,7 +1939,7 @@
                 "title": "委托每日"
               },
               {
-                "detail": "收取家园产出；按家园设置买种子、添加种子与闪亮奇珍",
+                "detail": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
                 "hidden": false,
                 "state": "running",
                 "title": "家园每日"
@@ -1786,7 +1954,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1831,7 +1999,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1876,7 +2044,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "pending",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -1894,7 +2062,7 @@
         {
           "action": [
             "status",
-            "一键家园订单"
+            "制作出售"
           ],
           "state": {
             "flow_count": "3 / 4 完成",
@@ -1918,17 +2086,17 @@
                 "title": "每日收菜"
               },
               {
-                "detail": "交现货、安排制作，刷新做不了的订单后再交",
+                "detail": "只做不领：按清单开工、不等完工；成品在下次家园每日收菜时顺带领取",
                 "hidden": false,
                 "state": "running",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
               "enabled": false,
               "text": "运行中…"
             },
-            "status": "一键家园订单",
+            "status": "制作出售",
             "stop_button": {
               "enabled": true,
               "text": "停止"
@@ -1966,7 +2134,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "done",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -2011,7 +2179,7 @@
                 "detail": "",
                 "hidden": false,
                 "state": "done",
-                "title": "一键家园订单"
+                "title": "制作出售"
               }
             ],
             "run_button": {
@@ -5401,14 +5569,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "空闲",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -5482,14 +5647,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：城市地产",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -5563,14 +5725,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：邮件",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -5601,7 +5760,7 @@
                 "title": "城市地产"
               },
               {
-                "detail": "打开邮件只在「领取全部」按钮核验通过后领取一次",
+                "detail": "执行失败",
                 "hidden": false,
                 "state": "failed",
                 "title": "邮件"
@@ -5644,14 +5803,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "失败：邮件核验超时",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "failed"
           }
         },
@@ -5682,7 +5838,7 @@
                 "title": "城市地产"
               },
               {
-                "detail": "打开邮件只在「领取全部」按钮核验通过后领取一次",
+                "detail": "执行失败",
                 "hidden": false,
                 "state": "failed",
                 "title": "邮件"
@@ -5729,10 +5885,7 @@
               "text": "运行任务"
             },
             "status": "失败：邮件核验超时",
-            "stop_button": {
-              "enabled": false,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "failed"
           }
         }
@@ -5808,14 +5961,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "空闲",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -5889,14 +6039,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：城市地产",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -5970,14 +6117,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "已停止",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "stopped"
           }
         },
@@ -6055,10 +6199,7 @@
               "text": "运行任务"
             },
             "status": "已停止",
-            "stop_button": {
-              "enabled": false,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "stopped"
           }
         }
@@ -6134,14 +6275,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "空闲",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -6215,14 +6353,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "启动引擎",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -6296,14 +6431,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：城市地产",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -6377,14 +6509,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         },
@@ -6458,14 +6587,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：邮件",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -6539,14 +6665,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         },
@@ -6620,14 +6743,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：城中漫游/足迹",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -6701,14 +6821,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         },
@@ -6782,14 +6899,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         },
@@ -6867,10 +6981,7 @@
               "text": "运行任务"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": false,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         }
@@ -6946,14 +7057,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "空闲",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -7027,14 +7135,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "当前模块：历练（日常筹备 · 实战锻炼）",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "running"
           }
         },
@@ -7108,14 +7213,11 @@
               }
             ],
             "run_button": {
-              "enabled": false,
-              "text": "运行中…"
+              "enabled": true,
+              "text": "全部停止"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": true,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         },
@@ -7193,10 +7295,7 @@
               "text": "运行任务"
             },
             "status": "已完成",
-            "stop_button": {
-              "enabled": false,
-              "text": "停止"
-            },
+            "stop_button": null,
             "tone": "done"
           }
         }
@@ -8702,7 +8801,7 @@
             "ap_daily",
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order"
+            "ap_home_production"
           ]
         ]
       ],
@@ -8713,10 +8812,10 @@
         "ap_daily"
       ]
     },
-    "ap_daily_and_home_order": {
+    "ap_daily_and_home_production": {
       "keys": [
         "ap_daily",
-        "ap_home_order"
+        "ap_home_production"
       ],
       "steps": [
         [
@@ -8725,7 +8824,7 @@
             "ap_daily",
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order"
+            "ap_home_production"
           ]
         ]
       ],
@@ -8734,7 +8833,7 @@
       ],
       "worker_order": [
         "ap_daily",
-        "ap_home_order"
+        "ap_home_production"
       ]
     },
     "dna_daily": {
@@ -8804,7 +8903,7 @@
             "ap_daily",
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order"
+            "ap_home_production"
           ]
         ],
         [
@@ -9057,7 +9156,7 @@
         "ap_commission_daily",
         "ap_daily",
         "ap_home_daily",
-        "ap_home_order"
+        "ap_home_production"
       ],
       "dna": [
         "dna_daily"
@@ -9154,7 +9253,7 @@
         [
           "ap_daily",
           "蓝色星原每日",
-          "蓝色星原每日：一键日常委托每日，之后按勾选执行家园每日、每日收菜、一键家园订单附加任务。"
+          "蓝色星原每日：一键日常委托每日，之后按勾选执行家园每日、每日收菜、制作出售附加任务。"
         ]
       ],
       "dna": [
@@ -9175,7 +9274,7 @@
         [
           "sp_daily",
           "白银之城每日",
-          "白银之城每日：先跑重案回顾（每周最多 3 次，本周打完即跳过），再按培养目标或所选分类副本刷本，之后按勾选执行城市地产、邮件、城中漫游/足迹、侦探行令附加任务。"
+          "按当天安排运行旅馆或重案回顾与历练，再执行勾选的附加任务、免费奖励和到期的咖啡工坊。启用足迹补满时，城中漫游排在最后。"
         ]
       ],
       "wuthering": [
@@ -9198,7 +9297,8 @@
   "settings": {
     "defaults": {
       "ap": {
-        "commission_in_game_auto": false,
+        "commission_boss_order": [],
+        "commission_difficulty": 0,
         "commission_target": "银光闪闪",
         "daily_tasks": [
           "ap_commission_daily"
@@ -9207,26 +9307,70 @@
         "extra_tasks": [
           "ap_home_daily",
           "ap_claim_daily",
-          "ap_home_order"
+          "ap_home_production"
         ],
         "home_adjust_farm": false,
-        "home_auto_add_seeds": false,
         "home_auto_buy_seeds": false,
+        "home_craft": false,
+        "home_craft_items": {
+          "-18202002": 0,
+          "-18203602": 0
+        },
         "home_crop_ratios": {
           "丰盈玉米": 3,
+          "云棉": 0,
           "新月薯": 6,
+          "月麻": 0,
+          "水灵瓜": 0,
           "派派": 6,
           "狼椒": 3,
           "糖心包菜": 1,
           "红茄": 6,
+          "脆心红萝": 0,
+          "金沙南瓜": 0,
           "金麦": 9
         },
-        "home_seed_threshold": 0,
-        "home_seeds": [],
-        "home_shiny_treasure": false,
-        "order_auto_craft": true,
+        "home_orders": false,
+        "home_sale_items": [
+          "9001401",
+          "9001402",
+          "9001403",
+          "9001404",
+          "9001405",
+          "9002601",
+          "9002602",
+          "9002603",
+          "9002604",
+          "9002605"
+        ],
+        "home_seed_limits": {
+          "丰盈玉米种子": 1000,
+          "云棉种子": 1000,
+          "新月薯种子": 1000,
+          "月麻种子": 1000,
+          "水灵瓜种子": 1000,
+          "派派种子": 1000,
+          "狼椒种子": 1000,
+          "糖心包菜种子": 1000,
+          "红茄种子": 1000,
+          "脆心红萝种子": 1000,
+          "金沙南瓜种子": 1000,
+          "金麦种子": 1000
+        },
+        "home_sell": false,
+        "home_sell_increased_only": true,
+        "home_sell_lead_minutes": 30,
+        "home_timed_collect_sell": true,
+        "order_refresh_insufficient": false,
         "order_submit_normal": false,
-        "order_use_kiln": false
+        "order_use_kiln": false,
+        "weekly_crisis_limited_first": "拿它们热身",
+        "weekly_crisis_limited_second": "已确认目标",
+        "weekly_crisis_target": "白费了阳光",
+        "weekly_crisis_test_no_claim": false,
+        "weekly_wange_difficulty": 0,
+        "weekly_wange_target": "暗焰兽",
+        "weekly_wange_test_no_claim": false
       },
       "dna": {
         "exit_after": false,
@@ -9268,6 +9412,13 @@
           "coffee",
           "claim"
         ],
+        "trackless_auto_start": true,
+        "trackless_claim_reward": false,
+        "trackless_lower_team": 4,
+        "trackless_route": "限时环线",
+        "trackless_start_station": 1,
+        "trackless_station_count": 12,
+        "trackless_upper_team": 2,
         "volleyball_auto_chase": true,
         "volleyball_minutes": 15.0,
         "volleyball_mode": "wc"
@@ -9343,7 +9494,8 @@
     "legacy": {
       "ap": {
         "loaded": {
-          "commission_in_game_auto": false,
+          "commission_boss_order": [],
+          "commission_difficulty": 0,
           "commission_target": "",
           "daily_tasks": [
             "ap_commission_daily"
@@ -9354,28 +9506,62 @@
             "ap_claim_daily"
           ],
           "home_adjust_farm": false,
-          "home_auto_add_seeds": false,
           "home_auto_buy_seeds": true,
+          "home_craft": true,
+          "home_craft_items": {
+            "-18202002": 3
+          },
           "home_crop_ratios": {
             "丰盈玉米": 3,
+            "云棉": 0,
             "新月薯": 6,
+            "月麻": 0,
+            "水灵瓜": 0,
             "派派": 6,
             "狼椒": 3,
             "糖心包菜": 1,
             "红茄": 6,
+            "脆心红萝": 0,
+            "金沙南瓜": 0,
             "金麦": 9
           },
-          "home_seed_threshold": 0,
-          "home_seeds": [
-            "红茄种子"
+          "home_orders": true,
+          "home_sale_items": [
+            "9001401",
+            "9001402"
           ],
-          "home_shiny_treasure": false,
-          "order_auto_craft": true,
-          "order_submit_normal": false,
-          "order_use_kiln": false
+          "home_seed_limits": {
+            "丰盈玉米种子": 0,
+            "云棉种子": 0,
+            "新月薯种子": 0,
+            "月麻种子": 0,
+            "水灵瓜种子": 0,
+            "派派种子": 0,
+            "狼椒种子": 0,
+            "糖心包菜种子": 0,
+            "红茄种子": 20,
+            "脆心红萝种子": 0,
+            "金沙南瓜种子": 0,
+            "金麦种子": 0
+          },
+          "home_sell": true,
+          "home_sell_increased_only": false,
+          "home_sell_lead_minutes": 45,
+          "home_timed_collect_sell": true,
+          "order_refresh_insufficient": true,
+          "order_submit_normal": true,
+          "order_use_kiln": false,
+          "weekly_crisis_limited_first": "拿它们热身",
+          "weekly_crisis_limited_second": "已确认目标",
+          "weekly_crisis_target": "白费了阳光",
+          "weekly_crisis_test_no_claim": false,
+          "weekly_wange_difficulty": 0,
+          "weekly_wange_target": "暗焰兽",
+          "weekly_wange_test_no_claim": false
         },
         "reloaded": {
-          "commission_in_game_auto": false,
+          "commission_boss_order": [],
+          "commission_difficulty": 0,
           "commission_target": "",
           "daily_tasks": [
             "ap_commission_daily"
@@ -9386,28 +9572,62 @@
             "ap_claim_daily"
           ],
           "home_adjust_farm": false,
-          "home_auto_add_seeds": false,
           "home_auto_buy_seeds": true,
+          "home_craft": true,
+          "home_craft_items": {
+            "-18202002": 3
+          },
           "home_crop_ratios": {
             "丰盈玉米": 3,
+            "云棉": 0,
             "新月薯": 6,
+            "月麻": 0,
+            "水灵瓜": 0,
             "派派": 6,
             "狼椒": 3,
             "糖心包菜": 1,
             "红茄": 6,
+            "脆心红萝": 0,
+            "金沙南瓜": 0,
             "金麦": 9
           },
-          "home_seed_threshold": 0,
-          "home_seeds": [
-            "红茄种子"
+          "home_orders": true,
+          "home_sale_items": [
+            "9001401",
+            "9001402"
           ],
-          "home_shiny_treasure": false,
-          "order_auto_craft": true,
-          "order_submit_normal": false,
-          "order_use_kiln": false
+          "home_seed_limits": {
+            "丰盈玉米种子": 0,
+            "云棉种子": 0,
+            "新月薯种子": 0,
+            "月麻种子": 0,
+            "水灵瓜种子": 0,
+            "派派种子": 0,
+            "狼椒种子": 0,
+            "糖心包菜种子": 0,
+            "红茄种子": 20,
+            "脆心红萝种子": 0,
+            "金沙南瓜种子": 0,
+            "金麦种子": 0
+          },
+          "home_sell": true,
+          "home_sell_increased_only": false,
+          "home_sell_lead_minutes": 45,
+          "home_timed_collect_sell": true,
+          "order_refresh_insufficient": true,
+          "order_submit_normal": true,
+          "order_use_kiln": false,
+          "weekly_crisis_limited_first": "拿它们热身",
+          "weekly_crisis_limited_second": "已确认目标",
+          "weekly_crisis_target": "白费了阳光",
+          "weekly_crisis_test_no_claim": false,
+          "weekly_wange_difficulty": 0,
+          "weekly_wange_target": "暗焰兽",
+          "weekly_wange_test_no_claim": false
         },
         "saved_json": {
-          "commission_in_game_auto": false,
+          "commission_boss_order": [],
+          "commission_difficulty": 0,
           "commission_target": "",
           "daily_tasks": [
             "ap_commission_daily"
@@ -9418,25 +9638,58 @@
             "ap_claim_daily"
           ],
           "home_adjust_farm": false,
-          "home_auto_add_seeds": false,
           "home_auto_buy_seeds": true,
+          "home_craft": true,
+          "home_craft_items": {
+            "-18202002": 3
+          },
           "home_crop_ratios": {
             "丰盈玉米": 3,
+            "云棉": 0,
             "新月薯": 6,
+            "月麻": 0,
+            "水灵瓜": 0,
             "派派": 6,
             "狼椒": 3,
             "糖心包菜": 1,
             "红茄": 6,
+            "脆心红萝": 0,
+            "金沙南瓜": 0,
             "金麦": 9
           },
-          "home_seed_threshold": 0,
-          "home_seeds": [
-            "红茄种子"
+          "home_orders": true,
+          "home_sale_items": [
+            "9001401",
+            "9001402"
           ],
-          "home_shiny_treasure": false,
-          "order_auto_craft": true,
-          "order_submit_normal": false,
-          "order_use_kiln": false
+          "home_seed_limits": {
+            "丰盈玉米种子": 0,
+            "云棉种子": 0,
+            "新月薯种子": 0,
+            "月麻种子": 0,
+            "水灵瓜种子": 0,
+            "派派种子": 0,
+            "狼椒种子": 0,
+            "糖心包菜种子": 0,
+            "红茄种子": 20,
+            "脆心红萝种子": 0,
+            "金沙南瓜种子": 0,
+            "金麦种子": 0
+          },
+          "home_sell": true,
+          "home_sell_increased_only": false,
+          "home_sell_lead_minutes": 45,
+          "home_timed_collect_sell": true,
+          "order_refresh_insufficient": true,
+          "order_submit_normal": true,
+          "order_use_kiln": false,
+          "weekly_crisis_limited_first": "拿它们热身",
+          "weekly_crisis_limited_second": "已确认目标",
+          "weekly_crisis_target": "白费了阳光",
+          "weekly_crisis_test_no_claim": false,
+          "weekly_wange_difficulty": 0,
+          "weekly_wange_target": "暗焰兽",
+          "weekly_wange_test_no_claim": false
         }
       },
       "dna": {
@@ -9496,6 +9749,13 @@
             "coffee",
             "claim"
           ],
+          "trackless_auto_start": true,
+          "trackless_claim_reward": false,
+          "trackless_lower_team": 4,
+          "trackless_route": "限时环线",
+          "trackless_start_station": 1,
+          "trackless_station_count": 12,
+          "trackless_upper_team": 2,
           "volleyball_auto_chase": true,
           "volleyball_minutes": 15.0,
           "volleyball_mode": "wc"
@@ -9527,6 +9787,13 @@
             "coffee",
             "claim"
           ],
+          "trackless_auto_start": true,
+          "trackless_claim_reward": false,
+          "trackless_lower_team": 4,
+          "trackless_route": "限时环线",
+          "trackless_start_station": 1,
+          "trackless_station_count": 12,
+          "trackless_upper_team": 2,
           "volleyball_auto_chase": true,
           "volleyball_minutes": 15.0,
           "volleyball_mode": "wc"
@@ -9558,6 +9825,13 @@
             "coffee",
             "claim"
           ],
+          "trackless_auto_start": true,
+          "trackless_claim_reward": false,
+          "trackless_lower_team": 4,
+          "trackless_route": "限时环线",
+          "trackless_start_station": 1,
+          "trackless_station_count": 12,
+          "trackless_upper_team": 2,
           "volleyball_auto_chase": true,
           "volleyball_minutes": 15.0,
           "volleyball_mode": "wc"
@@ -9887,6 +10161,22 @@
       "weekly_day": 1
     },
     {
+      "badge": "周常",
+      "description": "F1 探索指南进入轨外之境，从最低未满星站开始连续挑战并自动战斗。",
+      "factory": "garden_pilot.nte.tasks:NteTracklessTask",
+      "game": "nte",
+      "group": "其他",
+      "key": "nte_trackless",
+      "kind": "task",
+      "module": "nte",
+      "name": "异环-轨外之境",
+      "requires_foreground": false,
+      "requires_ocr": true,
+      "resolved_class": "garden_pilot.nte.tasks.trackless.NteTracklessTask",
+      "weekly": true,
+      "weekly_day": null
+    },
+    {
       "badge": "活动",
       "description": "在渔获大作战 NPC 旁启动，自动交互并持续刷取等级，不自动卖鱼。",
       "factory": "garden_pilot.nte.tasks:NteFishFrenzyTask",
@@ -10080,7 +10370,7 @@
     },
     {
       "badge": "日常",
-      "description": "一键日常：先执行委托每日，完成后按勾选依次执行家园每日、每日收菜与一键家园订单附加任务。",
+      "description": "一键日常：先执行委托每日，完成后按勾选依次执行家园每日、每日收菜与制作出售附加任务。",
       "factory": "garden_pilot.ap.tasks:ApDailyTask",
       "game": "ap",
       "group": "每日任务",
@@ -10096,7 +10386,7 @@
     },
     {
       "badge": "家园",
-      "description": "收取家园产出；可在「家园」页开启自动买种子、自动添加种子与闪亮奇珍。",
+      "description": "先收取家园产出，再按「家园」页设置买种子、调整耕作小屋、提交家园订单并登记制作与出售清单。",
       "factory": "garden_pilot.ap.tasks:ApHomeDailyTask",
       "game": "ap",
       "group": "每日任务",
@@ -10112,7 +10402,7 @@
     },
     {
       "badge": "体力",
-      "description": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止；可勾选使用游戏内自动战斗。",
+      "description": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止；内置自动战斗完成挑战。",
       "factory": "garden_pilot.ap.tasks:ApCommissionDailyTask",
       "game": "ap",
       "group": "每日任务",
@@ -10144,23 +10434,71 @@
     },
     {
       "badge": "家园",
-      "description": "提交可交付的家园订单，缺少的物品加入家园终端；可在「家园」页配置自动制作与元素石炉转换。",
-      "factory": "garden_pilot.ap.tasks:ApHomeOrderTask",
+      "description": "只做不领：按家园每日的制作清单安排开工，不等新批次完工；成品留到下次家园每日收菜时顺带领取，已完工的出售清单与到点的定时出售也在这里处理。",
+      "factory": "garden_pilot.ap.tasks:ApHomeProductionTask",
       "game": "ap",
       "group": "每日任务",
-      "key": "ap_home_order",
+      "key": "ap_home_production",
       "kind": "task",
       "module": "ap",
-      "name": "一键家园订单",
+      "name": "制作出售",
       "requires_foreground": false,
       "requires_ocr": false,
-      "resolved_class": "garden_pilot.ap.tasks.ApHomeOrderTask",
+      "resolved_class": "garden_pilot.ap.tasks.ApHomeProductionTask",
       "weekly": false,
       "weekly_day": null
     },
     {
+      "badge": "家园",
+      "description": "按最大数量购买角色养成和奇波养成的折扣商品，星结卡只买幻彩。",
+      "factory": "garden_pilot.ap.tasks:ApShinyTreasureTask",
+      "game": "ap",
+      "group": "每日任务",
+      "key": "ap_shiny_treasure",
+      "kind": "task",
+      "module": "ap",
+      "name": "闪亮奇珍",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.ap.tasks.ApShinyTreasureTask",
+      "weekly": false,
+      "weekly_day": null
+    },
+    {
+      "badge": "周常",
+      "description": "周常独立任务：委托 → 地区委托 → 往厄残影，选择暗焰兽 / 双翼之舞 / 灾陨者之一，按配置的 I～VI 难度与本周剩余次数消耗体力挑战，领取倍率同委托每日（最多 3 倍）。暂不接入每日流程。",
+      "factory": "garden_pilot.ap.tasks:ApWeeklyWangeTask",
+      "game": "ap",
+      "group": "周常任务",
+      "key": "ap_weekly_wange",
+      "kind": "task",
+      "module": "ap",
+      "name": "蓝色星原-往厄残影",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.ap.tasks.ApWeeklyWangeTask",
+      "weekly": true,
+      "weekly_day": null
+    },
+    {
+      "badge": "周常",
+      "description": "周常独立任务：先领取周常活跃宝箱，再进入委托 → 星协集会 → 危机讨伐；晶钥石 ≥3 时对常驻目标以 3 倍领取并重复，蓝石限时本按配置各打一次（3 倍与 2 倍）。暂不接入每日流程。",
+      "factory": "garden_pilot.ap.tasks:ApWeeklyCrisisTask",
+      "game": "ap",
+      "group": "周常任务",
+      "key": "ap_weekly_crisis",
+      "kind": "task",
+      "module": "ap",
+      "name": "蓝色星原-危机讨伐",
+      "requires_foreground": false,
+      "requires_ocr": false,
+      "resolved_class": "garden_pilot.ap.tasks.ApWeeklyCrisisTask",
+      "weekly": true,
+      "weekly_day": null
+    },
+    {
       "badge": "日常",
-      "description": "一键日常：每日主任务先跑重案回顾（每周最多 3 次，本周做完即跳过），再跑培养目标 / 所选分类副本，最后按勾选依次执行城市地产、邮件、城中漫游/足迹与侦探行令附加任务；不保存执行报告。",
+      "description": "按当天安排运行旅馆或重案回顾与历练，再执行勾选的附加任务、免费奖励和到期的咖啡工坊。启用足迹补满时，城中漫游排在最后。",
       "factory": "garden_pilot.sp.tasks:SpDailyTask",
       "game": "sp",
       "group": "每日任务",

@@ -24,7 +24,9 @@ for build_path in module_pathex:
     if build_path not in sys.path:
         sys.path.insert(0, build_path)
 
-datas = [("assets", "assets")]
+# 主许可证与统一许可说明随程序分发；第三方许可原文另由 assets 与各游戏 licenses/ 目录随附。
+datas = [("assets", "assets"), ("LICENSE", "."), ("docs/licenses.md", "docs")]
+datas += [("README.md", "."), ("GardenPilot.spec", ".")]
 datas += module_datas
 binaries = []
 hiddenimports = ["config"]

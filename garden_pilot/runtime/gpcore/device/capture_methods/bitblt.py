@@ -41,6 +41,11 @@ class BitBltCaptureMethod(BaseWindowsCaptureMethod):
 
     def do_get_frame(self):
         with self.lock:
+            hwnd = self.hwnd_window.hwnd
+            width = self.hwnd_window.real_width or self.hwnd_window.width
+            height = self.hwnd_window.real_height or self.hwnd_window.height
+            if not hwnd or (width or 0) <= 0 or (height or 0) <= 0:
+                return None  # 等待窗口绑定，不能用空句柄抓取桌面
             if self.hwnd_window.real_x_offset != 0 or self.hwnd_window.real_y_offset != 0:
                 x = self.hwnd_window.real_x_offset
                 y = self.hwnd_window.real_y_offset
@@ -48,10 +53,7 @@ class BitBltCaptureMethod(BaseWindowsCaptureMethod):
                 x, y = get_crop_point(self.hwnd_window.window_width, self.hwnd_window.window_height,
                                       self.hwnd_window.width, self.hwnd_window.height)
 
-            width = self.hwnd_window.real_width or self.hwnd_window.width
-            height = self.hwnd_window.real_height or self.hwnd_window.height
-
-            bg = capture_by_bitblt(self, self.hwnd_window.hwnd, width, height, x, y, render_full)
+            bg = capture_by_bitblt(self, hwnd, width, height, x, y, render_full)
             bg = composite_hwnds(bg, self.hwnd_window, self.contexts, render_full)
 
             return bg

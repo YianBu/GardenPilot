@@ -33,6 +33,8 @@ CLOUD_HEALTH_BAR_FILL = 0.6
 
 
 class CombatCheck(BaseWWTask):
+    # 仅提供明确结束标志的副本启用。默认重锁策略和有血条、云游戏分支不变。
+    retarget_end_marker = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -367,24 +369,48 @@ class CombatCheck(BaseWWTask):
             return True
         timeout = self.target_enemy_time_out if time_out is None else time_out
         logger.info(f'target lost try retarget {timeout}')
-        start = time.time()
+        deadline = time.monotonic() + timeout
         health_lost_start = None
         is_browser = self.is_browser()
+        marker = self.retarget_end_marker if self._in_combat and not is_browser and not check_health else None
+        anchor = previous_frame = None
+        missing_frame = False
+        next_probe = 0
         if is_browser:
             interval, settle = CLOUD_RETARGET_INTERVAL, CLOUD_RETARGET_SETTLE
         else:
             interval, settle = RETARGET_CLICK_INTERVAL, RETARGET_SETTLE
-        while time.time() - start < timeout:
+        while time.monotonic() < deadline:
             # 点锁定键 -> 等游戏应用锁定 -> 刷新帧 -> 再判定。
             # 不能用点击前的旧帧判定后马上补点: 已锁定时再按中键会解除锁定。
             # 使用 BaseTask.sleep 避免经由 BaseWWTask.sleep -> check_for_monthly_card 重入 in_combat。
-            if self.middle_click(interval=interval):
-                remaining = timeout - (time.time() - start)
+            if not missing_frame and anchor is None and self.middle_click(interval=interval):
+                remaining = deadline - time.monotonic()
                 if remaining > 0:
                     super(BaseWWTask, self).sleep(min(settle, remaining))
-            self.next_frame()
+            frame = self.next_frame()
+            missing_frame = frame is None
+            if missing_frame:
+                anchor = previous_frame = None
+                continue
             if self.target_visible():
                 return True
+            if marker and time.monotonic() >= next_probe:
+                # 出现候选标志时暂停切换锁定，等另一张新画面复核。丢帧、漂移或血条恢复都不提前结束。
+                now = time.monotonic()
+                box = marker()
+                if box and frame is not previous_frame:
+                    x, y = box.center()
+                    if (anchor and now - anchor[2] >= settle
+                            and abs(x - anchor[0]) <= box.width / 2 and abs(y - anchor[1]) <= box.height / 2):
+                        logger.info('retarget ended on stable reward marker')
+                        return False
+                    anchor = x, y, now
+                    previous_frame = frame
+                    next_probe = now + settle
+                else:
+                    anchor = None
+                    next_probe = now + interval
             if check_health:
                 # 云游戏分支的 target_visible() 已在当前帧检查过 check_health_bar()，避免重复识图
                 if is_browser or not self.check_health_bar():

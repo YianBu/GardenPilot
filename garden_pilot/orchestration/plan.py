@@ -29,8 +29,14 @@ class Selection:
         return "今日一次性计划接管" if self.skipped else ""
 
 
-def select_keys(keys, day: str, one_offs, *, disabled=()) -> Selection:
-    kept, skipped = strip_one_off_games(keys, one_off_games_on(day, one_offs))
+def select_keys(keys, day: str, one_offs, *, disabled=(), queued_for=None) -> Selection:
+    covered = one_off_games_on(day, one_offs)
+    if queued_for is not None:
+        # 排队跨午夜但尚未刷新时，既不能补回触发日已被接管的游戏，也不能抢跑今天的安排。
+        original_day = queued_for.date().isoformat()
+        if original_day != day:
+            covered.update(one_off_games_on(original_day, one_offs))
+    kept, skipped = strip_one_off_games(keys, covered)
     return Selection(tuple(kept), tuple(skipped), tuple(disabled))
 
 
@@ -38,7 +44,8 @@ def select_plan(item: Plan | OneOffPlan, day: str, one_offs) -> Selection:
     """仅做卡片筛选，保持立即运行可手动执行已停用的计划。"""
     if isinstance(item, OneOffPlan):
         return Selection((item.module_key,))
-    return select_keys(item.active_task_keys, day, one_offs, disabled=item.disabled_task_keys)
+    return select_keys(item.active_task_keys, day, one_offs, disabled=item.disabled_task_keys,
+                       queued_for=getattr(item, "_queued_for", None))
 
 
 @dataclass(frozen=True)

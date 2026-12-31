@@ -5,7 +5,7 @@ from garden_pilot.ap import engine_config
 
 engine_config.prepare_paths()
 
-from ap_engine.home import harvest  # noqa: E402
+from garden_pilot.ap.engine.home import harvest  # noqa: E402
 
 F = harvest.FeatureList
 BUILDING, RANCH, KIBO, CLOSE = F.home_building_claim, F.home_ranch_claim, F.home_kibo_manage, F.home_claim_cross

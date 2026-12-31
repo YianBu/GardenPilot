@@ -59,6 +59,23 @@ class DailyProgressStoreTests(TestCase):
             {},
         )
 
+    def test_retired_home_order_progress_maps_to_production(self):
+        now = datetime(2026, 12, 27, 10, 0)
+        path = daily_progress.store_path()
+        path.write_text(
+            '{"ap": {"day": "2026-12-27", "steps": {"ap_home_daily": "09:00", "ap_home_order": "09:05"}}}',
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            daily_progress.done_steps("ap", reset_hour_value=5, now=now),
+            {"ap_home_daily": "09:00", "ap_home_production": "09:05"},
+        )
+        # 新任务再次标记沿用旧记录的完成时刻，读取结果里不再出现旧 key。
+        daily_progress.mark_done("ap", ["ap_home_production"], reset_hour_value=5, now=now)
+        current = daily_progress.done_steps("ap", reset_hour_value=5, now=now)
+        self.assertEqual(current, {"ap_home_daily": "09:00", "ap_home_production": "09:05"})
+        self.assertNotIn("ap_home_order", current)
+
     def test_marks_survive_reload_and_can_be_unmarked(self):
         now = datetime(2026, 12, 27, 10, 0)
         daily_progress.mark_done("ww", ["farm", "mail"], reset_hour_value=5, now=now)
@@ -175,6 +192,22 @@ class DailyProgressFlowTests(TestCase):
         )
         self.assertTrue(page.all_work_done_note())
         self.assertEqual(page.skip_steps_for_engine(), work)
+
+    def test_nte_routine_preserves_subtask_wait_samples(self):
+        from unittest.mock import Mock
+        from garden_pilot.nte.tasks import routine
+
+        task = Mock()
+        task._split_enabled.return_value = (["gift"], ["gift"], [])
+        step = Mock(key="nte_gift", requires_foreground=False)
+        samples = [{"phase": "等待大世界", "ms": 1234}]
+        step.return_value.step_results = []
+        step.return_value.timings = samples
+        step.return_value.run_step.return_value = True
+        with patch.object(routine, "ROUTINE_STEPS", (("gift", "羁遇赠礼", step),)):
+            self.assertTrue(routine.NteRoutineTask.run_step(task))
+        self.assertEqual(task.step_results[0]["timings"], samples)
+        self.assertIsNot(task.step_results[0]["timings"], samples)
 
     def test_nte_routine_skips_done_steps(self):
         from garden_pilot.nte.settings import NteSettings

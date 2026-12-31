@@ -6,6 +6,7 @@ import time
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -13,6 +14,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -23,15 +26,21 @@ from ...ui_art import LogView
 from ...ui_common import SummaryLabel, append_log_line, option_row
 from ...ui_flow import DailyFlowMixin, StatusDot, StepRow, format_elapsed, repolish, status_tone
 from ...ui_theme import page_qss
+from .. import boss_rotation
 from ..settings import (
+    BOSS_COMMISSION_GROUP,
+    BOSS_COMMISSION_STAGES,
+    COMMISSION_DIFFICULTY_MAX,
     COMMISSION_GROUP_LABELS,
     COMMISSION_GROUPS,
     CORE_TASK_KEYS,
     DAILY_RUN_ORDER,
     DAILY_TASK_LABELS,
     EXTRA_TASK_KEYS,
+    MAX_DIFFICULTY,
     ApSettings,
     commission_group,
+    difficulty_label,
     load_settings,
     save_settings,
 )
@@ -44,10 +53,10 @@ _TONE_COLORS = {
     "stopped": "#A8A293",
 }
 _STEP_DETAILS = {
-    "ap_home_daily": "收取家园产出；按家园设置买种子、添加种子与闪亮奇珍",
-    "ap_commission_daily": "按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止",
+    "ap_home_daily": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
+    "ap_commission_daily": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
     "ap_claim_daily": "领取邮件、每日惊喜盒子、日常/周常活跃与大月卡奖励",
-    "ap_home_order": "交现货、安排制作，刷新做不了的订单后再交",
+    "ap_home_production": "只做不领：按清单开工、不等完工；成品在下次家园每日收菜时顺带领取",
 }
 
 
@@ -77,6 +86,7 @@ class ApDailyOptions(QWidget):
         commission_layout.addLayout(target_grid)
         commission_hint = QLabel(
             "一次只挑战一种委托类型；都不勾选时不执行委托每日。"
+            "首领挑战可勾选多个关卡并按顺序轮换。"
             "活动委托会挑战游戏中当前选中的关卡，请先三星通关。"
         )
         commission_hint.setObjectName("hint")
@@ -87,10 +97,61 @@ class ApDailyOptions(QWidget):
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.setSpacing(8)
         self.commission_combo = QComboBox()
-        detail_layout.addWidget(option_row("委托关卡", self.commission_combo))
-        self.commission_auto = QCheckBox("使用游戏内自动战斗")
-        self.commission_auto.setChecked(self.settings.commission_in_game_auto)
-        detail_layout.addWidget(self.commission_auto)
+        self.commission_combo_row = option_row("委托关卡", self.commission_combo)
+        detail_layout.addWidget(self.commission_combo_row)
+
+        self.boss_editor = QWidget()
+        boss_layout = QVBoxLayout(self.boss_editor)
+        boss_layout.setContentsMargins(0, 0, 0, 0)
+        boss_layout.setSpacing(6)
+        boss_title = QLabel("首领挑战顺序")
+        boss_layout.addWidget(boss_title)
+        self.boss_list = QListWidget()
+        self.boss_list.setObjectName("bossList")
+        self.boss_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.boss_list.setFixedHeight(196)
+        self.boss_list.setToolTip("勾选要打的首领关卡，从上到下即挑战顺序")
+        boss_layout.addWidget(self.boss_list)
+        boss_buttons = QHBoxLayout()
+        boss_buttons.setSpacing(8)
+        self.boss_up = QPushButton("上移")
+        self.boss_down = QPushButton("下移")
+        self.boss_up.clicked.connect(lambda: self._move_boss(-1))
+        self.boss_down.clicked.connect(lambda: self._move_boss(1))
+        boss_buttons.addWidget(self.boss_up)
+        boss_buttons.addWidget(self.boss_down)
+        boss_buttons.addStretch(1)
+        boss_layout.addLayout(boss_buttons)
+        self.boss_progress = QLabel("")
+        self.boss_progress.setObjectName("hint")
+        self.boss_progress.setWordWrap(True)
+        boss_layout.addWidget(self.boss_progress)
+        boss_hint = QLabel(
+            "勾选要打的首领关卡并排序；按顺序每打完一场退出换下一个，"
+            "领取倍率与体力消耗照常，体力不够一次时停止。"
+            "进度每天记录，第二天从上次打完的下一个首领继续。"
+        )
+        boss_hint.setObjectName("hint")
+        boss_hint.setWordWrap(True)
+        boss_layout.addWidget(boss_hint)
+        detail_layout.addWidget(self.boss_editor)
+
+        self.commission_difficulty = QComboBox()
+        self.commission_difficulty_box = QWidget()
+        difficulty_layout = QVBoxLayout(self.commission_difficulty_box)
+        difficulty_layout.setContentsMargins(0, 0, 0, 0)
+        difficulty_layout.setSpacing(4)
+        self.commission_difficulty_row = option_row("委托难度", self.commission_difficulty)
+        difficulty_layout.addWidget(self.commission_difficulty_row)
+        self.commission_difficulty_hint = QLabel(
+            "进本前在详情面板切换到所选难度；不指定则保持游戏内当前难度。"
+            "武备获取只有 I～V 五档，基础材料和首领挑战为 I～VI；活动委托不切换难度。"
+        )
+        self.commission_difficulty_hint.setObjectName("hint")
+        self.commission_difficulty_hint.setWordWrap(True)
+        difficulty_layout.addWidget(self.commission_difficulty_hint)
+        detail_layout.addWidget(self.commission_difficulty_box)
+
         commission_layout.addWidget(self.commission_detail)
         layout.addWidget(commission_box)
 
@@ -106,7 +167,7 @@ class ApDailyOptions(QWidget):
             extras_layout.addWidget(check)
         extras_hint = QLabel(
             "委托每日完成后按勾选顺序作为独立任务执行；"
-            "家园每日的买种子、添加种子与闪亮奇珍在「家园」页配置。"
+            "家园每日的买种子、调整耕作小屋、家园订单、制作与出售在「家园」页配置。"
         )
         extras_hint.setObjectName("hint")
         extras_hint.setWordWrap(True)
@@ -120,16 +181,26 @@ class ApDailyOptions(QWidget):
         # 恢复保存的选择：委托分类互斥，未勾选任何分类即不执行委托每日。
         active = "ap_commission_daily" in self.settings.daily_tasks
         saved_group, _stages = commission_group(self.settings.commission_target)
+        boss_order = list(self.settings.commission_boss_order)
+        if not boss_order and self.settings.commission_target in BOSS_COMMISSION_STAGES:
+            # 旧配置只选了单个首领：显示为只勾选这一个关卡。
+            boss_order = [self.settings.commission_target]
+        self._populate_boss_list(boss_order)
         if active:
             self.commission_checks[saved_group].setChecked(True)
         self._populate_stages(
             saved_group if active else COMMISSION_GROUPS[0][0],
             self.settings.commission_target,
         )
+        self._populate_difficulty(
+            saved_group if active else COMMISSION_GROUPS[0][0],
+            self.settings.commission_difficulty,
+        )
         if active and not self.settings.commission_target:
             self.commission_combo.setPlaceholderText("委托目标已失效，请重新选择")
             self.commission_combo.setCurrentIndex(-1)
-        self.commission_detail.setVisible(active)
+        self._update_detail_visibility()
+        self.refresh_boss_progress()
 
         for check in self.extra_checks.values():
             check.toggled.connect(self._save)
@@ -140,8 +211,137 @@ class ApDailyOptions(QWidget):
                 )
             )
         self.commission_combo.currentIndexChanged.connect(self._save)
-        self.commission_auto.toggled.connect(self._save)
+        self.commission_difficulty.currentIndexChanged.connect(self._save)
+        self.boss_list.itemChanged.connect(self._on_boss_item_changed)
+        self.boss_list.currentRowChanged.connect(self._update_boss_buttons)
         self._loading = False
+
+    def _populate_boss_list(self, order) -> None:
+        saved = [stage for stage in order if stage in BOSS_COMMISSION_STAGES]
+        stages = saved + [stage for stage in BOSS_COMMISSION_STAGES if stage not in saved]
+        blocker = QSignalBlocker(self.boss_list)
+        self.boss_list.clear()
+        for stage in stages:
+            item = QListWidgetItem(stage)
+            item.setData(Qt.ItemDataRole.UserRole, stage)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked if stage in saved else Qt.CheckState.Unchecked
+            )
+            self.boss_list.addItem(item)
+        del blocker
+        self._refresh_boss_labels()
+        if self.boss_list.currentRow() < 0 and self.boss_list.count():
+            self.boss_list.setCurrentRow(0)
+        self._update_boss_buttons()
+
+    def _boss_order(self) -> list[str]:
+        order: list[str] = []
+        for row in range(self.boss_list.count()):
+            item = self.boss_list.item(row)
+            if item.checkState() == Qt.CheckState.Checked:
+                order.append(str(item.data(Qt.ItemDataRole.UserRole) or item.text()))
+        return order
+
+    def _refresh_boss_labels(self) -> None:
+        """勾选的关卡按顺序显示 1. 2. 3. 编号，未勾选的只显示名称。"""
+        blocker = QSignalBlocker(self.boss_list)
+        number = 0
+        for row in range(self.boss_list.count()):
+            item = self.boss_list.item(row)
+            stage = str(item.data(Qt.ItemDataRole.UserRole) or item.text())
+            if item.checkState() == Qt.CheckState.Checked:
+                number += 1
+                item.setText(f"{number}. {stage}")
+            else:
+                item.setText(stage)
+        del blocker
+
+    def _ensure_boss_checked(self, preferred: str = "") -> None:
+        if self._boss_order():
+            return
+        target = preferred if preferred in BOSS_COMMISSION_STAGES else BOSS_COMMISSION_STAGES[0]
+        blocker = QSignalBlocker(self.boss_list)
+        for row in range(self.boss_list.count()):
+            item = self.boss_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == target:
+                item.setCheckState(Qt.CheckState.Checked)
+                self.boss_list.setCurrentRow(row)
+                break
+        del blocker
+        self._refresh_boss_labels()
+        self._update_boss_buttons()
+
+    def _on_boss_item_changed(self, item: QListWidgetItem) -> None:
+        if self._loading:
+            return
+        if item.checkState() != Qt.CheckState.Checked and not self._boss_order():
+            # 首领挑战至少保留一个勾选的关卡。
+            blocker = QSignalBlocker(self.boss_list)
+            item.setCheckState(Qt.CheckState.Checked)
+            del blocker
+            return
+        self._refresh_boss_labels()
+        self._save()
+
+    def _move_boss(self, delta: int) -> None:
+        if self._loading:
+            return
+        row = self.boss_list.currentRow()
+        target = row + delta
+        if row < 0 or target < 0 or target >= self.boss_list.count():
+            return
+        blocker = QSignalBlocker(self.boss_list)
+        item = self.boss_list.takeItem(row)
+        self.boss_list.insertItem(target, item)
+        self.boss_list.setCurrentRow(target)
+        del blocker
+        self._refresh_boss_labels()
+        self._update_boss_buttons()
+        self._save()
+
+    def _update_boss_buttons(self, *_args) -> None:
+        row = self.boss_list.currentRow()
+        count = self.boss_list.count()
+        self.boss_up.setEnabled(row > 0)
+        self.boss_down.setEnabled(0 <= row < count - 1)
+
+    def _update_detail_visibility(self) -> None:
+        category = self._selected_category()
+        self.commission_detail.setVisible(bool(category))
+        self.boss_editor.setVisible(category == BOSS_COMMISSION_GROUP)
+        self.commission_combo_row.setVisible(category != BOSS_COMMISSION_GROUP)
+        self.commission_difficulty_box.setVisible(category in COMMISSION_DIFFICULTY_MAX)
+
+    def _populate_difficulty(self, category: str, saved: int = 0) -> None:
+        max_level = COMMISSION_DIFFICULTY_MAX.get(category, 0)
+        saved = saved if 0 <= saved <= MAX_DIFFICULTY else 0
+        self.commission_difficulty.blockSignals(True)
+        self.commission_difficulty.clear()
+        self.commission_difficulty.addItem("不指定（保持游戏内当前）", 0)
+        for level in range(1, max_level + 1):
+            self.commission_difficulty.addItem(difficulty_label(level), level)
+        if max_level and saved > max_level:
+            self.commission_difficulty.addItem(
+                f"{difficulty_label(saved)}（武备获取只有 I～V，按 {difficulty_label(max_level)} 执行）",
+                saved,
+            )
+        index = self.commission_difficulty.findData(saved)
+        self.commission_difficulty.setCurrentIndex(index if index >= 0 else 0)
+        self.commission_difficulty.blockSignals(False)
+
+    def refresh_boss_progress(self) -> None:
+        order = self._boss_order()
+        if not order:
+            self.boss_progress.setText("尚未勾选首领关卡。")
+            return
+        state = boss_rotation.load_state()
+        next_stage = boss_rotation.resolve_start(order, state)
+        counts: dict[str, int] = {}
+        for stage in boss_rotation.today_fought(order, state):
+            counts[stage] = counts.get(stage, 0) + 1
+        today = "、".join(f"{stage} ×{n}" for stage, n in counts.items()) or "暂无"
+        self.boss_progress.setText(f"今日已打：{today}；下次从 {next_stage} 开始。")
 
     def _populate_stages(self, category: str, preferred: str = "") -> None:
         stages = next(
@@ -184,14 +384,16 @@ class ApDailyOptions(QWidget):
                 self.settings.commission_target if saved_group == category else ""
             )
             self._populate_stages(category, preferred)
-            self.commission_detail.setVisible(True)
-        elif not self._selected_category():
-            self.commission_detail.setVisible(False)
+            if category == BOSS_COMMISSION_GROUP:
+                self._ensure_boss_checked(preferred)
+            self._populate_difficulty(category, self.settings.commission_difficulty)
+        self._update_detail_visibility()
         self._save()
 
     def _save(self, *_args) -> None:
         if self._loading:
             return
+        base = load_settings().__dict__
         category = self._selected_category()
         core = list(CORE_TASK_KEYS) if category else []
         extras = [
@@ -199,18 +401,29 @@ class ApDailyOptions(QWidget):
             for key in EXTRA_TASK_KEYS
             if self.extra_checks[key].isChecked()
         ]
+        boss_order = self._boss_order()
+        if category == BOSS_COMMISSION_GROUP:
+            target = boss_order[0] if boss_order else self.settings.commission_target
+        else:
+            target = self.commission_combo.currentData() or self.settings.commission_target
+        if category in COMMISSION_DIFFICULTY_MAX:
+            difficulty = int(self.commission_difficulty.currentData() or 0)
+        else:
+            # 活动或未选委托不显示难度：保留已保存的难度选择。
+            difficulty = int(base.get("commission_difficulty") or 0)
         self.settings = ApSettings(
             **{
-                **load_settings().__dict__,
+                **base,
                 "exit_after_task": self.exit_after_check.isChecked(),
                 "daily_tasks": core,
                 "extra_tasks": extras,
-                "commission_target": self.commission_combo.currentData()
-                or self.settings.commission_target,
-                "commission_in_game_auto": self.commission_auto.isChecked(),
+                "commission_target": target,
+                "commission_boss_order": boss_order,
+                "commission_difficulty": difficulty,
             }
         )
         save_settings(self.settings)
+        self.refresh_boss_progress()
         changed = getattr(self, "on_changed", None)
         if callable(changed):
             changed()
@@ -230,7 +443,27 @@ class ApDailyOptions(QWidget):
         if not category:
             return "未选择委托类型"
         label = COMMISSION_GROUP_LABELS.get(category, category)
-        return f"{label} · {self.commission_combo.currentText() or self.settings.commission_target}"
+        suffix = ""
+        max_level = COMMISSION_DIFFICULTY_MAX.get(category, 0)
+        if max_level:
+            level = int(self.commission_difficulty.currentData() or 0)
+            if level > 0:
+                if level > max_level:
+                    suffix = f" · 难度 {difficulty_label(level)}（按 {difficulty_label(max_level)}）"
+                else:
+                    suffix = f" · 难度 {difficulty_label(level)}"
+        if category == BOSS_COMMISSION_GROUP:
+            order = self._boss_order()
+            if not order:
+                return f"{label} · 未勾选关卡{suffix}"
+            text = "→".join(order)
+            if len(order) > 1:
+                text += "（轮换）"
+            return f"{label} · {text}{suffix}"
+        return (
+            f"{label} · "
+            f"{self.commission_combo.currentText() or self.settings.commission_target}{suffix}"
+        )
 
     def summary_labels(self) -> list[str]:
         labels = []
@@ -434,6 +667,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
     def _refresh_config_summary(self) -> None:
         labels = self.options.summary_labels()
         self.summary_tasks.set_items(labels, "请选择至少一项每日任务")
+        self.options.refresh_boss_progress()
         if not self._running:
             self._reset_flow_to_config()
 
@@ -540,6 +774,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         self.start_button.setProperty("running", running)
         repolish(self.start_button)
         self.stop_button.setEnabled(running)
+        self.options.refresh_boss_progress()
         if running:
             if self._editing:
                 self._toggle_editor()

@@ -114,7 +114,8 @@ _RULES: tuple[tuple[str, str, str, str, bool, bool, bool], ...] = (
         "recognition",
         "识别/模板",
         r"识别|模板|未匹配|匹配失败|未找到奖励|PageNotFound|Unknown page|Failed to get|Could not read|Could not verify"
-        r"|Could not open|未读清|ocr|OCR|置信|未确认.*(页面|按钮|标题|编队页)|未取得连续一致的页面证据",
+        r"|Could not open|未读清|ocr|OCR|置信|未确认.*(页面|按钮|标题|编队页|历练入口)|未取得连续一致的页面证据"
+        r"|点击前地产状态已变化",
         "用离线回放核对该失败帧，修正模板/阈值或定位步骤后再实机复验",
         True,
         True,
@@ -179,6 +180,44 @@ def classify_failure(
     )
 
 
+def primary_failure(results) -> dict | None:
+    """优先显示待核验的提交，其他失败保持执行顺序，包括嵌套子步骤。"""
+    from .results import UNRESOLVED
+
+    def walk(rows):
+        for row in rows or ():
+            if isinstance(row, dict):
+                yield row
+                if isinstance(row.get("steps"), (list, tuple)):
+                    yield from walk(row["steps"])
+
+    first = blocked = None
+    for row in walk(results):
+        state = row.get("outcome")
+        if isinstance(state, str) and state in UNRESOLVED:
+            message = str(row.get("error") or row.get("evidence") or "")
+            category = row.get("failure_class")
+            if category and not (state == "uncertain" and category != "uncertain"):
+                failure = {
+                    "category": str(category),
+                    "recovery": str(row.get("recovery") or row.get("action") or ""),
+                    "needs_agent": bool(row.get("needs_agent")),
+                    "retryable": row.get("retryable"),
+                }
+            else:
+                failure = classify_failure(message, safe=row.get("safe"), task_key=row.get("key"),
+                                           outcome=state).as_dict()
+            failure.update(source=str(row.get("name") or ""), message=message[:400])
+            if state == "blocked":
+                # 后续任务未执行，其受阻原因不能覆盖前面的失败或真正待核验的提交。
+                blocked = blocked or failure
+                continue
+            if failure["category"] == "uncertain":
+                return failure
+            first = first or failure
+    return first or blocked
+
+
 def engine_step_rows(
     task_key: str,
     task_name: str,
@@ -192,9 +231,10 @@ def engine_step_rows(
 
     rows: list[dict] = []
     data = info if isinstance(info, dict) else {}
+    seen: set[str] = set()
     status = data.get("执行结果")
     if isinstance(status, dict):
-        seen: set[str] = set()
+        failed = {str(name) for state in ("failed", "aborted") for name in status.get(state) or ()}
         for state, outcome in (
             ("success", "success"),
             ("failed", "failed"),
@@ -203,7 +243,7 @@ def engine_step_rows(
         ):
             for name in status.get(state) or ():
                 label = str(name)
-                if not label or label in seen:
+                if not label or label in seen or (state == "success" and label in failed):
                     continue
                 seen.add(label)
                 detail = str(data.get(f"结果 · {label}") or "")
@@ -224,10 +264,13 @@ def engine_step_rows(
         if not label.startswith("结果 · "):
             continue
         step = label[len("结果 · ") :].strip()
-        if not step or ("本项结果行" in data and step not in data["本项结果行"]):
+        if not step or step in seen or ("本项结果行" in data and step not in data["本项结果行"]):
             continue
         text = str(value or "").strip()
-        if step in data.get("待核验分项", ()):
+        recorded = data.get("分项结果", {}).get(step)
+        if recorded in ("success", "empty", "failed", "uncertain"):
+            outcome = recorded
+        elif step in data.get("待核验分项", ()):
             outcome = "uncertain"
         elif text.startswith("已完成") or text.startswith("此前已完成"):
             outcome = "success"

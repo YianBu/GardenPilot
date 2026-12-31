@@ -100,7 +100,7 @@ class ReviewTests(unittest.TestCase):
     def test_preview_requires_typed_readback(self):
         from garden_pilot.ap import engine_config as ac
         from garden_pilot.sp import engine_config as sc
-        from garden_pilot.vendor_engine import require_task_config
+        from garden_pilot.headless_engine import require_task_config
 
         class Reject(dict):
             def __setitem__(self, k, v):
@@ -108,7 +108,7 @@ class ReviewTests(unittest.TestCase):
 
         for engine, name, field, value in (
             (ac, "CommissionDailyTask", "测试模式（不消耗体力）", True),
-            (ac, "HomeOrderTask", "测试模式（不提交订单）", True),
+            (ac, "HomeDailyTask", "家园订单", True),
             (sc, "DailyUnifiedTask", "测试模式（不消耗精力）", True),
             (sc, "CoffeeTask", "领取次数", 0),
         ):
@@ -132,7 +132,7 @@ class ReviewTests(unittest.TestCase):
         from garden_pilot.sp.settings import SpSettings
 
         engine_config.prepare_paths()
-        from sp_engine.daily_flow import activities
+        from garden_pilot.sp.engine.daily_flow import activities
 
         for count in (10, None, False):
             config = coffee_config(SpSettings(), test_mode=True)
@@ -390,6 +390,8 @@ class ReviewTests(unittest.TestCase):
         t = TaskTiming(lambda: next(clock))
         for name in ("战斗", "核验", "战斗", None):
             t.enter(name)
+        self.assertEqual(list(run_reports._phase_labels({"timings": t.samples})),
+                         ["战斗 2.0 秒（2 次）", "核验 3.0 秒"])
         folder = self.root / "sample"
         folder.mkdir()
         doc = dict(kind="run", task_keys=["daily"], outcome="success", run_location={"desktop": "child"},

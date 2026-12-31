@@ -192,6 +192,7 @@ def check_daily_tasks() -> None:
         "nte_fishing",
         "nte_volleyball",
         "nte_volleyball_energy",
+        "nte_trackless",
         "nte_fish_frenzy",
         "nte_daily",
         "nte_coffee",
@@ -208,7 +209,10 @@ def check_daily_tasks() -> None:
         "ap_home_daily",
         "ap_commission_daily",
         "ap_claim_daily",
-        "ap_home_order",
+        "ap_home_production",
+        "ap_shiny_treasure",
+        "ap_weekly_wange",
+        "ap_weekly_crisis",
         "sp_daily",
         "sp_estate",
         "sp_mail",
@@ -230,15 +234,23 @@ def check_daily_tasks() -> None:
     assert get_spec("nte_volleyball").name == "异环-排球之星"
     assert get_spec("nte_volleyball_energy").name == "异环-排球清活力"
     assert get_spec("nte_fishing").name == "异环-钓鱼"
+    assert get_spec("nte_trackless").name == "异环-轨外之境"
     assert get_spec("nte_fish_frenzy").name == "异环-渔获大作战"
-    assert get_spec("nte_fish_frenzy").weekly
+    assert get_spec("nte_trackless").weekly and get_spec("nte_fish_frenzy").weekly
     assert get_spec("nte_city_delivery").name == "运通全城"
     assert get_spec("dna_mijin").name == "二重螺旋-迷津"
     assert get_spec("ap_daily").name == "蓝色星原每日"
     assert get_spec("ap_home_daily").name == "家园每日"
     assert get_spec("ap_commission_daily").name == "委托每日"
     assert get_spec("ap_claim_daily").name == "每日收菜"
-    assert get_spec("ap_home_order").name == "一键家园订单"
+    assert get_spec("ap_home_production").name == "制作出售"
+    assert get_spec("ap_shiny_treasure").name == "闪亮奇珍"
+    assert get_spec("ap_weekly_wange").name == "蓝色星原-往厄残影"
+    assert get_spec("ap_weekly_wange").weekly and get_spec("ap_weekly_wange").weekly_day is None
+    assert get_spec("ap_weekly_wange").group == "周常任务"
+    assert get_spec("ap_weekly_crisis").name == "蓝色星原-危机讨伐"
+    assert get_spec("ap_weekly_crisis").weekly and get_spec("ap_weekly_crisis").weekly_day is None
+    assert get_spec("ap_weekly_crisis").group == "周常任务"
     assert get_spec("sp_daily").name == "白银之城每日"
     assert get_spec("sp_estate").name == "城市地产"
     assert get_spec("sp_mail").name == "邮件"
@@ -1739,7 +1751,7 @@ def check_module_protocol() -> None:
     sp_module = REGISTRY.get("sp")
     assert ap_module.daily_entry() == "ap_daily"
     assert ap_module.daily_label() == "蓝色星原每日"
-    assert "ap_home_order" in ap_module.daily_group_keys()
+    assert "ap_home_production" in ap_module.daily_group_keys()
     assert ap_module.collapses_daily_labels() and ap_module.hoists_daily_label()
     assert sp_module.daily_entry() == "sp_daily"
     assert sp_module.daily_label() == "白银之城每日"
@@ -2501,8 +2513,14 @@ def check_bundle_manifest() -> None:
         "garden_pilot/nte/combat_assets",
         "garden_pilot/nte/combat_vendor",
         "garden_pilot/dna/assets",
-        "garden_pilot/ap/vendor",
-        "garden_pilot/sp/vendor",
+        "garden_pilot/ap/engine",
+        "garden_pilot/ap/assets",
+        "garden_pilot/ap/i18n/zh_CN",
+        "garden_pilot/ap/licenses",
+        "garden_pilot/sp/engine",
+        "garden_pilot/sp/assets",
+        "garden_pilot/sp/i18n/zh_CN",
+        "garden_pilot/sp/licenses",
     ):
         assert dest in by_dest, dest
         assert Path(by_dest[dest]).is_dir(), dest
@@ -2516,6 +2534,8 @@ def check_bundle_manifest() -> None:
     assert "garden_pilot.dna.tasks" not in spec_text
     assert "combat_vendor" not in spec_text
     assert "collect_all(package)" in spec_text
+    assert '("LICENSE", ".")' in spec_text and '("docs/licenses.md", "docs")' in spec_text
+    assert (PACKAGE_ROOT.parent / "docs" / "licenses.md").is_file()
 
     # 包入口延迟导入：公开对象仍可用，未知名字给出 AttributeError。
     assert garden_pilot.TemplateSet is TemplateSet
@@ -3213,14 +3233,28 @@ def check_test_page() -> None:
 
     specs = test_center.all_test_specs()
     keys = [spec.key for spec in specs]
-    # 2026-12-27：最近一次运行无告警的项目已移出测试页，只保留仍有告警的历练。
-    assert keys == ["sp_training_preview"], keys
-    assert [group[0] for group in test_center.specs_by_game()] == ["sp"]
+    assert keys == ["ap_weekly_wange_unlock", "sp_training_preview"], keys
+    assert [group[0] for group in test_center.specs_by_game()] == ["ap", "sp"]
     resource = {spec.key: spec.resource for spec in specs}
+    assert "不消耗体力" in resource["ap_weekly_wange_unlock"]
     assert "不消耗精力" in resource["sp_training_preview"]
     assert task_configs(ApSettings(), test_mode=True)["CommissionDailyTask"]["测试模式（不消耗体力）"] is True
+    assert task_configs(ApSettings())["WeeklyWangeUnlockTask"] == {
+        "使用游戏内自动战斗": False,
+        "Exit After Task": False,
+    }
     assert task_configs(ApSettings())["CommissionDailyTask"]["测试模式（不消耗体力）"] is False
-    assert task_configs(ApSettings(), test_mode=True)["HomeOrderTask"]["测试模式（不提交订单）"] is True
+    assert task_configs(ApSettings())["CommissionDailyTask"]["委托难度"] == 0
+    assert task_configs(ApSettings(commission_difficulty=6))["CommissionDailyTask"]["委托难度"] == 6
+    assert task_configs(ApSettings(), test_mode=True)["HomeDailyTask"]["家园订单"] is False
+    assert task_configs(ApSettings(home_orders=True), test_mode=True)["HomeDailyTask"]["家园订单"] is True
+    assert task_configs(ApSettings())["HomeDailyTask"]["制作"] is False
+    assert task_configs(ApSettings())["HomeProductionTask"] == {
+        "等待回访时关闭游戏": False,
+        "关闭游戏等待分钟数": 30,
+        "Exit After Task": False,
+    }
+    assert "HomeOrderTask" not in task_configs(ApSettings())
     assert coffee_config(SpSettings(), test_mode=True)["领取次数"] == 0
 
     class _Nav:

@@ -358,6 +358,9 @@ class RunnerClient:
             if info.get("version") != protocol.AGENT_VERSION:
                 return command_failure(f"子会话运行器版本不匹配（宿主 {protocol.AGENT_VERSION}，"
                                        f"运行器 {info.get('version')}），请重启宿主和运行器")
+            # 手动入口也要检查实际连接。保留同协议的关闭命令，避免升级时遗留游戏。
+            if cmd != "close_session" and info.get("build") != protocol.BUILD_ID:
+                return command_failure("子会话运行器版本与主程序不一致，请在当前任务结束后重新连接子会话")
             if location is not None:
                 location.bind(info)
             if self._uncertain:

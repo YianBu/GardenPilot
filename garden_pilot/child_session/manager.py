@@ -510,6 +510,9 @@ class ChildSessionManager(QObject):
         def active_changed(current):
             self._busy = bool(current)
             self._active_command = current
+            if current:
+                self._last_error = ""
+            self._gui_call.emit(self._update_preview_status)
             self._emit_status()
 
         try:
@@ -533,8 +536,12 @@ class ChildSessionManager(QObject):
                 "results": [],
                 "failures": [],
             }
-        if result.get("error"):
+        # 运行器正常回包时，游戏失败明细只交给任务日志和报告，不能常驻连接状态栏。
+        completed = result.get("event") == "finished" or result.get("finished")
+        if result.get("error") and not completed:
             self._last_error = str(result["error"])
+            self._gui_call.emit(self._update_preview_status)
+            self._emit_status()
         return result
 
     def stop_active(self) -> None:

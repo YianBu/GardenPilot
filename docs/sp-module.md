@@ -20,8 +20,7 @@
 再跑**培养目标 / 所选分类副本**；之后是城市地产、邮件、城中漫游/足迹、侦探行令等
 **每日任务后运行的附加任务**，随后领取主菜单的**声望奖励 / 成就奖励**（每日免费奖励，可单独关闭）；
 周常任务为**咖啡工坊、希尔伯特旅馆**。
-上游完整源码与素材放在 `garden_pilot/sp/vendor/`（兼容区，当前基线 ok-sp v0.0.39 + 3 个提交，2026-12-27），
-由共享 `gpcore` 运行时无窗口执行。
+引擎使用内部包名 `garden_pilot.sp.engine`，由共享 `gpcore` 运行时无窗口执行。
 
 ## 模块结构
 
@@ -33,9 +32,10 @@
 | `garden_pilot/sp/tasks.py` | `SpEngineTask` 及 11 个任务包装（每日入口、5 个模块、2 个免费奖励、2 个周常、重案回顾） |
 | `garden_pilot/sp/settings.py` | `config/sp.json` 读写、迁移与 `daily_actions` 每日主任务分派 |
 | `garden_pilot/sp/ui/` | `SpPage` 分段页：每日任务运行台、周常任务页（含旅馆设置面板） |
-| `garden_pilot/sp/vendor/sp_engine/` | 上游源码（导入重命名为 `gpcore.*` / `sp_engine.*`） |
-| `garden_pilot/sp/vendor/assets/` | 上游 `features.json`、模板（380 张）、角色素材与 `models/yolox_nano.onnx` |
-| `garden_pilot/sp/vendor/licenses/` | 上游随附的第三方许可证 |
+| `garden_pilot/sp/engine/` | 内部引擎源码 |
+| `garden_pilot/sp/assets/` | 上游 `features.json`、模板（380 张）、角色素材与 `models/yolox_nano.onnx` |
+| `garden_pilot/sp/i18n/zh_CN/` | 离线简体中文译文 |
+| `garden_pilot/sp/licenses/` | 上游随附的第三方许可证 |
 
 ## 任务
 
@@ -136,11 +136,11 @@
 
 ## 兼容区（重案回顾与培养目标）
 
-- `sp_engine/daily_flow/modules/garden_weekly_review.py`（新）：`GardenWeeklyReviewModule` 在 `WeeklyReviewModule`
+- `garden_pilot/sp/engine/daily_flow/modules/garden_weekly_review.py`（新）：`GardenWeeklyReviewModule` 在 `WeeklyReviewModule`
   之上实现「每周最多 3 次、一次只打一种本」：可选先读培养目标列表（有重案回顾行就改打该行副本，否则用下拉副本）；
   每场开打前读大世界右上角精力，不足 60 不再进入；详情页读到 0/3 或本次核验领取 3 场记为本周完成；
   结果写入 `task.info`：`重案回顾本周完成`、`重案回顾进度`、`重案回顾本次副本`。`WeeklyReviewTask.build_modules` 改为使用它。
-- `sp_engine/daily_flow/modules/training_goal.py`：`Goal` 增加 `weekly` 字段（培养目标列表里的重案回顾行），
+- `garden_pilot/sp/engine/daily_flow/modules/training_goal.py`：`Goal` 增加 `weekly` 字段（培养目标列表里的重案回顾行），
   新增 `prefer_weekly()`（只读列表、拨开关、退回大世界）。
 - 一键日常历练由 `daily_training.py` 调用 `training_goal.Selection` 选本。只勾培养目标时传空清单，
   没有可打目标就核对返回并跳过。有手选副本才允许回退。切换目标前必须确认尚未入场、没有待核验记录并且已经退出。
@@ -148,7 +148,7 @@
   恢复后重新取帧，已提交的领奖仍需核验。
 - `sp/runtime.py`：`weekly_review_config` 以「次数消耗 + 所选副本 3 次 + 另一本 0 次 + 阶段最高已解锁 + 按培养目标选副本/仅显示当前危情等级所需材料」
   驱动引擎；`_weekly_review_outcome` 用进度文本作步骤证据；`run_sp_task` 在任务运行前发现本周已完成标记时直接返回成功（不启动引擎）。
-- `sp_engine/tasks/WeeklyReviewTask.py`：`按培养目标选副本` / `仅显示当前危情等级所需材料` 补进 `task_settings.arrange` 的高级设置列表
+- `garden_pilot/sp/engine/tasks/WeeklyReviewTask.py`：`按培养目标选副本` / `仅显示当前危情等级所需材料` 补进 `task_settings.arrange` 的高级设置列表
   （原先未归类会让引擎初始化 onetime_tasks 直接抛 `设置项未归类`，导致所有 SP 任务无法启动）。
 
 ## 兼容区（希尔伯特旅馆的三档模式与兜底）
@@ -156,34 +156,34 @@
 - `sp/hotel_state.py`（新）：周状态 `logs/weekly_hotel_<周一日期>.json` 与 `load_hotel_week_state()` / `record_result()` /
   `hotel_takes_over()` / `hotel_review_day()`。`reached_on` 仅在核验到功绩进度 ≥3000 **且**领完每周报酬后写入；
   `review_day = reached_on + 1 天`（配置了重案回顾且达标日非周日时）；`daily` 模式在重案回顾日（次日，重案回顾未完成前续日）不接管。
-- `sp_engine/daily_flow/modules/hotel_door.py`：12/12 首领房左上角「进度」被大字「首领战斗」覆盖（OCR 读成「进关领战斗」），
+- `garden_pilot/sp/engine/daily_flow/modules/hotel_door.py`：12/12 首领房左上角「进度」被大字「首领战斗」覆盖（OCR 读成「进关领战斗」），
   放宽房号解析——有旅馆层级 HUD 时接受无「进度」标签的 `N/12`（分母限 12，避免误认战斗计数），`counter()` 同步放宽，
   并在常规读数失败时整块放大 1.5 倍重读。
 - **走门和接战**。走过门后立刻取新画面。下一间房号需要两次一致读数，走门时已读到的那次也算。
   房号消失时先等加载，连续两帧确认战斗才按下一间接战，战后再核对房号。补给房按回血、商店、找门的顺序处理。
   回到原房号时接着走，同房最多三趟。确认还在原房且重试耗尽或等待超时，才尝试一次保留进度并续订。
   按 Esc 前若已进房或开战，就取消重进。已发出暂停操作或看到暂停菜单后，继续核对菜单，避免误操作。
-- `sp_engine/daily_flow/modules/hotel.py`：房号 OCR 漏读时凭当前房清晰的 `开启战斗` / `退房离店` F 提示继续；
+- `garden_pilot/sp/engine/daily_flow/modules/hotel.py`：房号 OCR 漏读时凭当前房清晰的 `开启战斗` / `退房离店` F 提示继续；
   实在无法继续时走兜底 `bail()`：Esc →「保留进度」→ 回安全页 → `go_home` 回大世界，`task.info['旅馆兜底']` 记录
   `已保留进度并退回大世界` / `已退回大世界`；兜底也失败时写 `task.info['旅馆兜底失败']`，由 `runtime` 判定失败并关闭白银之城客户端。
   5/12 等中途房住宿激励精力不足：放弃 → Esc →「退出战斗」→ 确认 →「住宿中止」退出 → 回大世界；
   12/12 末房精力不足：直接放弃并照常退房结算（该房计入 `short_rooms`，本轮仍算完成）。总超时异常也会尝试保留进度兜底。
-- `sp_engine/daily_flow/modules/hotel_reward.py`：`choose_multiple()` 按实时精力自动选倍率（≥120 双倍 120、60～119 单倍 60、<60 放弃），
+- `garden_pilot/sp/engine/daily_flow/modules/hotel_reward.py`：`choose_multiple()` 按实时精力自动选倍率（≥120 双倍 120、60～119 单倍 60、<60 放弃），
   不再读取固定倍率配置；`detect_offer()` 返回 `Offer`（带倍率）或 `Short`（精力不足）。
 - 每轮旅馆入场前，在主菜单、待办、旅馆大厅、登记或续订等页面连续两帧核对右上角精力。低于单次住宿激励所需的 60 点时跳过本轮并核实已回到大世界，继续后续日常，不补跑历练。读不清时在下一页重读，直到入场仍未确认则沿用领奖弹窗的实时核验。已在房内的任务不会因这项检查中断。
 - 住宿激励寻路仅在首帧漏读时参考一秒内的宝箱方向，按 F 前仍须在新画面核对交互提示。寻找时限为 60 秒，看到标记后最多再留 20 秒靠近，单次寻路总时长不超过 80 秒。
 - 积分兑换入口需同时确认大厅、红点和等级标记。入口识别失败时保留识别文字并尝试截图。已通关但免费奖励未确认时，日志会提示到大厅核对，重试每日任务会跳过已完成的旅馆。
-- `sp_engine/daily_flow/modules/hotel_free.py`：读大厅左侧与每周报酬页的功绩进度写入 `task.info['旅馆功绩进度']`（`N/3000`），
+- `garden_pilot/sp/engine/daily_flow/modules/hotel_free.py`：读大厅左侧与每周报酬页的功绩进度写入 `task.info['旅馆功绩进度']`（`N/3000`），
   每周报酬结果写 `task.info['旅馆每周报酬']`（`已领取` / `已核验领完` / `无红点` 等），并导出 `WEEKLY_DONE_STATES`、`parse_weekly_progress()`。
-- `sp_engine/daily_flow/modules/hotel_bail.py`（新）：`save_and_home()`（保留进度 → `HomeRun` 回大世界）、
+- `garden_pilot/sp/engine/daily_flow/modules/hotel_bail.py`（新）：`save_and_home()`（保留进度 → `HomeRun` 回大世界）、
   `quit_run()`（退出战斗 → 确认 → 住宿中止退出 → 安全页）、`go_home()`；都只点核验过的按钮，失败抛 `BailFailed`。
-- `sp_engine/daily_flow/modules/hotel_progress.py`：`HotelRound` 新增 `short_rooms` / `aborted` / `resumed`；
+- `garden_pilot/sp/engine/daily_flow/modules/hotel_progress.py`：`HotelRound` 新增 `short_rooms` / `aborted` / `resumed`；
   中途放弃（`aborted`）不算完成一轮，末房精力不足（`short_rooms`）仍算完成。
-- `sp_engine/tasks/HotelTask.py`：新增配置键 `接管策略`（`关闭` / `周常` / `周常+日常`）、`每周报酬目标`（3000）、
+- `garden_pilot/sp/engine/tasks/HotelTask.py`：新增配置键 `接管策略`（`关闭` / `周常` / `周常+日常`）、`每周报酬目标`（3000）、
   `本周已达标`、`完成后返回大世界`。接管模式每日一轮完整旅馆（关闭四层速刷、自动领奖、自动领每周报酬）；
   只有本次是从「保留进度」续订重打的，才会在完成后按策略再开一把新的（周常未达标再开一把；日常模式续打后再开一把新的）；
   达标日结束后由 `SpHotelTask` 当天补跑 `sp_daily`（`min_entry_energy=60`：入场页精力 0～59 直接跳过不进入战斗）。
-- `sp_engine/daily_flow/modules/training_run.py`：新增 `MIN_ENTRY = 最低入场精力（0不用）`，入场页核对后低于该值时跳过本次历练并退回大世界。
+- `garden_pilot/sp/engine/daily_flow/modules/training_run.py`：新增 `MIN_ENTRY = 最低入场精力（0不用）`，入场页核对后低于该值时跳过本次历练并退回大世界。
 - `sp/runtime.py`：`hotel_config()` 按三档输出配置（接管策略 / 目标 / 本周已达标 / 是否回大世界）；`_hotel_outcome()`
   判定完成、软兜底（失败但已安全返回，可继续后续任务）、硬兜底（`已安全返回=False` 并关闭白银之城客户端，其他游戏不受影响），
   维护本周状态，并在周常达标日或软兜底后设置 `旅馆需补跑历练` / `补跑历练最低精力`。

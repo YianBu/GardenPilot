@@ -35,8 +35,14 @@ FROZEN_TREES: tuple[str, ...] = (
     "ww/engine",
     "nte/combat_vendor",
     "nte/app_home",
-    "ap/vendor",
-    "sp/vendor",
+    "ap/engine",
+    "ap/assets",
+    "ap/i18n",
+    "ap/licenses",
+    "sp/engine",
+    "sp/assets",
+    "sp/i18n",
+    "sp/licenses",
     "dna/engine",
 )
 
@@ -133,8 +139,10 @@ def _isolated_config(tmp: Path):
             if hasattr(module, attr):
                 patches.append((module, attr, getattr(module, attr)))
                 setattr(module, attr, replacement)
-    from . import daily_progress
+    from . import daily_progress, weekly
 
+    patches.append((weekly, "LOG_DIR", weekly.LOG_DIR))
+    weekly.LOG_DIR = tmp / "weekly"
     patches.append((daily_progress, "STORE_PATH", daily_progress.STORE_PATH))
     daily_progress.STORE_PATH = tmp / "daily_progress.json"
     try:
@@ -255,7 +263,7 @@ def _plan_snapshot() -> dict:
         "dna_daily": ["dna_daily"],
         "dna_daily_and_mijin": ["dna_daily", "dna_mijin"],
         "ap_daily": ["ap_daily"],
-        "ap_daily_and_home_order": ["ap_daily", "ap_home_order"],
+        "ap_daily_and_home_production": ["ap_daily", "ap_home_production"],
         "sp_daily": ["sp_daily"],
         "sp_daily_and_coffee": ["sp_daily", "sp_coffee"],
         "mixed_client_games": ["daily", "nte_daily", "ap_daily", "sp_daily"],
@@ -303,7 +311,16 @@ def _settings_snapshot(tmp: Path) -> dict:
                 "extra_tasks": ["ap_home_daily", "ap_claim_daily"],
                 "claim_delete_mail": True,
                 "home_auto_buy_seeds": True,
-                "home_seeds": ["红茄种子", "不存在的种子"],
+                "home_seed_limits": {"红茄种子": 20},
+                "home_orders": True,
+                "order_submit_normal": True,
+                "order_refresh_insufficient": True,
+                "home_craft": True,
+                "home_craft_items": {"-18202002": 3},
+                "home_sell": True,
+                "home_sale_items": ["9001401", "9001402"],
+                "home_sell_increased_only": False,
+                "home_sell_lead_minutes": 45,
                 "commission_target": "不存在的关卡",
                 "unknown_key": 123,
             },
@@ -421,13 +438,18 @@ def _engine_config_snapshot() -> dict:
                 daily_tasks=[],
                 extra_tasks=["ap_home_daily"],
                 home_auto_buy_seeds=True,
-                home_seeds=["红茄种子", "云棉种子"],
-                home_auto_add_seeds=True,
-                home_shiny_treasure=True,
-                commission_in_game_auto=True,
+                home_seed_limits={"红茄种子": 20, "云棉种子": 1000},
+                home_orders=True,
                 order_submit_normal=True,
+                order_refresh_insufficient=True,
                 order_use_kiln=True,
-                order_auto_craft=False,
+                home_craft=True,
+                home_craft_items={"-18202002": 2, "-18203602": 0},
+                home_sell=True,
+                home_sale_items=["9001401", "9002605"],
+                home_sell_increased_only=False,
+                home_timed_collect_sell=True,
+                home_sell_lead_minutes=45,
             )
         )
     )
@@ -470,7 +492,7 @@ def _engine_config_snapshot() -> dict:
 
 
 def _log_translation_snapshot() -> dict:
-    from garden_pilot import vendor_engine
+    from garden_pilot import headless_engine
     from garden_pilot.dna import engine_runner
     from garden_pilot.nte import combat_runner
     from garden_pilot.ww import bridge
@@ -478,7 +500,7 @@ def _log_translation_snapshot() -> dict:
     out = {
         name: [_jsonable(func(line)) for line in _LOG_SAMPLES]
         for name, func in (
-            ("vendor_engine", vendor_engine.simplify_engine_line),
+            ("headless_engine", headless_engine.simplify_engine_line),
             ("nte_combat_runner", combat_runner.simplify_engine_line),
             ("dna_engine_runner", engine_runner.simplify_engine_line),
         )
@@ -540,7 +562,7 @@ _PAGE_TRACES: dict[str, dict[str, list[tuple]]] = {
             ("status", "家园每日"),
             ("status", "每日收菜"),
             ("status", "已完成"),
-            ("status", "一键家园订单"),
+            ("status", "制作出售"),
             ("status", "已完成"),
             ("run", False),
         ],

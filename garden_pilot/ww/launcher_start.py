@@ -24,6 +24,8 @@ LAUNCHER_EXES = ("launcher_main.exe", "launcher.exe", "launcher_updater.exe")
 LAUNCHER_TITLE = "库洛游戏"
 START_TEXTS = ("进入游戏", "开始游戏", "启动游戏", "进入遊戲", "開始遊戲", "啟動遊戲", "Start Game")
 UPDATE_TEXTS = ("更新", "下载", "下載", "校验", "校驗", "正在更新", "Update", "Download")
+UPDATE_BUTTONS = {"更新", "立即更新", "更新游戏", "更新遊戲", "update"}
+UPDATE_WAIT_SECONDS = 1800.0
 # 「进入游戏」按钮固定在启动器窗口右下角。
 BUTTON_BOX = (0.55, 0.72, 1.0, 1.0)
 CLICK_COOLDOWN = 8.0
@@ -122,16 +124,40 @@ def pick_button(detections, frame_size: tuple[int, int]):
     x1, y1, x2, y2 = BUTTON_BOX
     update = None
     for text, x, y, w, h in detections:
-        compact = str(text).replace(" ", "")
+        compact = "".join(str(text).split())
         center_x = x + w / 2.0
         center_y = y + h / 2.0
         if not (x1 * width <= center_x <= x2 * width and y1 * height <= center_y <= y2 * height):
             continue
-        if any(keyword in compact for keyword in START_TEXTS):
+        if any(keyword.replace(" ", "") in compact for keyword in START_TEXTS):
             return "start", (center_x, center_y), str(text)
         if update is None and any(keyword in compact for keyword in UPDATE_TEXTS):
             update = ("update", (center_x, center_y), str(text))
     return update
+
+
+def _update_button(window, path, detections, frame_size):
+    """只授权库洛主窗右下角唯一的更新按钮，下载、校验和进度文字只读。"""
+    if LAUNCHER_TITLE not in window.title and not getattr(window, "class_name", "").startswith("HwndWrapper[launcher_main"):
+        try:
+            exe = psutil.Process(window.pid).exe()
+            root = os.path.normcase(os.path.dirname(path))
+            if not root or os.path.commonpath([root, os.path.normcase(exe)]) != root:
+                return None
+        except (psutil.Error, ValueError, OSError):
+            return None
+    buttons = []
+    for detection in detections:
+        candidate = pick_button([detection], frame_size)
+        if candidate is None:
+            continue
+        _, (x, y), label = candidate
+        if "".join(label.split()).lower() not in UPDATE_BUTTONS:
+            return None
+        if x < frame_size[0] * .65 or y < frame_size[1] * .78:
+            return None
+        buttons.append((x, y))
+    return buttons[0] if len(buttons) == 1 else None
 
 
 def _click_point(
@@ -179,6 +205,7 @@ def launch_ww_via_launcher(
     timeout: float = 300.0,
     *,
     on_frame=None,
+    on_update: Callable[[], None] | None = None,
 ) -> bool:
     """Start Wuthering Waves through the official launcher and wait for its window.
 
@@ -200,7 +227,9 @@ def launch_ww_via_launcher(
     recognizer = None
     clicked_at = 0.0
     last_notice = 0.0
-    last_update_notice = 0.0
+    last_update_notice = None
+    update_candidate = None
+    update_clicked = update_waiting = False
     started = time.monotonic()
     deadline = started + max(30.0, timeout)
     wake_allowed = True
@@ -247,10 +276,11 @@ def launch_ww_via_launcher(
                     reason = "启动器有画面，尚未识别到「进入游戏」按钮"
                 else:
                     reason = "启动器画面未识别到文字"
+        if on_frame and frame is not None and now >= next_preview and (not state or state[0] == "update"):
+            on_frame(frame)
+            next_preview = now + 60
         if state is None:
-            if on_frame and frame is not None and now >= next_preview:
-                on_frame(frame)
-                next_preview = now + 60
+            update_candidate = None
             if wake_allowed and now - missing_since >= LAUNCHER_WAKE_DELAY:
                 wake_allowed = False
                 if stop_event.is_set():
@@ -268,11 +298,30 @@ def launch_ww_via_launcher(
         kind, point, label = state
         if kind == "update":
             reason = "启动器正在更新或需要更新"
-            if now - last_update_notice >= NOTICE_INTERVAL * 2:
-                on_log(f"每日任务：启动器显示需要更新（{label}），请先在启动器中完成更新")
+            if last_update_notice is None or now - last_update_notice >= NOTICE_INTERVAL * 2:
+                on_log(f"每日任务：库洛启动器显示「{label}」，等待更新完成后进入游戏")
                 last_update_notice = now
-            time.sleep(1.5)
+            if not update_clicked and not clicked_at:
+                button = _update_button(window, path, detections, (frame.shape[1], frame.shape[0]))
+                candidate = (window.hwnd, frame.shape, button) if button else None
+                if (candidate and update_candidate and candidate[:2] == update_candidate[:2]
+                        and all(abs(a - b) <= 8 for a, b in zip(button, update_candidate[2]))):
+                    if stop_event.is_set():
+                        return False
+                    if find_game_window("wuthering") is not None:
+                        return True
+                    update_clicked = True
+                    _click_point(window, frame, button, on_log, "库洛启动器更新按钮")
+                update_candidate = candidate
+            if not update_waiting and (update_clicked or any(
+                    word in label for word in ("正在更新", "更新中", "下载中", "下載中", "校验", "校驗", "%"))):
+                update_waiting = True
+                deadline = max(deadline, now + UPDATE_WAIT_SECONDS)
+                if on_update:
+                    on_update()
+            stop_event.wait(1.5)
             continue
+        update_candidate = None
         if stop_event.is_set():
             return False
         reason = "点击进入游戏后未检测到鸣潮窗口"

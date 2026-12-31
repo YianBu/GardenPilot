@@ -21,9 +21,19 @@ def update_capture_method(config, capture_method, hwnd, exit_event=None, selecte
         if selected_method and selected_method in method_preferences:
             method_preferences = [selected_method] + [m for m in method_preferences if m != selected_method]
 
+        # A slow SDR first frame says nothing about HDR. Keep the same retry
+        # budget, but rebuild the SDR pool instead of changing exposure.
+        retry_sdr = ('WGC' in method_preferences and 'WGC_HDR' in method_preferences
+                     and selected_method != 'WGC_HDR')
+        if retry_sdr:
+            method_preferences = [m for m in method_preferences if m != 'WGC_HDR']
+
         for method_name in method_preferences:
             if method_name == 'WGC':
-                if win_graphic := get_win_graphics_capture(capture_method, hwnd, exit_event):
+                win_graphic = get_win_graphics_capture(capture_method, hwnd, exit_event)
+                if win_graphic is None and retry_sdr:
+                    win_graphic = get_win_graphics_capture(None, hwnd, exit_event)
+                if win_graphic:
                     logger.info(f'use WGC capture')
                     return win_graphic
             elif method_name == 'WGC_HDR':

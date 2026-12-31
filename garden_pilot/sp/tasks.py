@@ -20,7 +20,7 @@ def _uncertain(info: dict) -> bool:
 
 
 class SpEngineTask(PilotTask):
-    """Run one vendored 白银之城 task through the headless engine."""
+    """Run one built-in 白银之城 task through the headless engine."""
 
     key = "sp_daily"
     name = "白银之城每日"

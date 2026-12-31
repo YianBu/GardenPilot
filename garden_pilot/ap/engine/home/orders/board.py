@@ -1,0 +1,348 @@
+"""Read each board row once. Submitted cards leave holes until the board is reopened."""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import cv2
+
+from garden_pilot.ap.engine.data.home_tabs import Order
+from garden_pilot.ap.engine.data.page import page_home_order
+from garden_pilot.ap.engine.home.reading import HomeReadError, clean, ratio, recognize, zero_owned_totals
+from garden_pilot.ap.engine.image.home_items import reference_frame
+from garden_pilot.ap.engine.image.home_order_board import OrderMatchError, board_row
+from garden_pilot.ap.engine.interaction.cloud_game import cloud_scroll_budget
+
+
+@dataclass(slots=True)
+class BoardScan:
+    orders: list[Order]
+    submitted: int
+    skipped: int = 0
+    # 兼容旧调用：新扫描不再返回剩余数量。
+    remaining: int = 0
+
+
+class OrderBoard:
+    def __init__(self, task):
+        self.task = task
+        self.submission_started = False
+
+    def _read_strip(self, strip) -> str:
+        labels = recognize(self.task, [strip])
+        return labels[0] if len(labels) == 1 else ""
+
+    def _count(self, frame):
+        text = self._read_strip(frame[95:124, 1256:1330])
+        if not re.fullmatch(r"\d+/\d+", text):
+            # Long translations can shift the counter relative to the centered title.
+            words = self.task.ocr(0.55, 0.08, 0.76, 0.126, frame=frame, threshold=0.55)
+            text = clean("".join(b.name for b in sorted(words, key=lambda b: b.center()[0])))
+        if (match := re.search(r"(\d+)/(\d+)", text)) and 0 <= int(match[1]) <= int(match[2]) <= 15:
+            return int(match[1])
+        return None
+
+    def _read_count(self):
+        for frame in self.task.loop(6, raise_if_time_out=False):
+            if (
+                frame is not None
+                and self.task._ui_page_appear_in_frame(page_home_order, frame)
+                and (count := self._count(reference_frame(frame))) is not None
+            ):
+                return count
+        raise HomeReadError("Could not read order count")
+
+    @staticmethod
+    def _target(frame, card):
+        return next(
+            (c for c in board_row(frame) if c.x == card.x and abs(c.y - card.y) <= 3 and c.tier == card.tier), None
+        )
+
+    def _refresh_count(self, frame):
+        text = self._read_strip(frame[1000:1040, 1824:1866])
+        if re.fullmatch(r"\d{1,2}", text):
+            return int(text)
+        # 部分语言的冒号也会落在数字框内。
+        if match := re.search(r":(\d{1,2})$", self._read_strip(frame[1000:1040, 1718:1866])):
+            return int(match[1])
+        return None
+
+    def _refresh_until_ready(self, card, remaining):
+        """只刷新当前普通单。次数扣减后等新卡稳定，即使刷出同样的需求也能继续。"""
+        spent_from = None
+        original = None
+        retry_at = 0.0
+        previous = None
+        for current in self.task.loop(30, raise_if_time_out=False):
+            if current is None or not self.task._ui_page_appear_in_frame(page_home_order, current):
+                previous = None
+                continue
+            frame = reference_frame(current)
+            target = self._target(frame, card)
+            if target is None or self._count(frame) != remaining:
+                previous = None
+                continue
+            left = self._refresh_count(frame) if spent_from is not None or not target.ready else None
+            if not target.ready and (left is None or (left and not target.can_refresh(frame))):
+                previous = None
+                continue
+            now = self.task.active_time()
+            # 徽章中心会浮动一两个像素，复核同一槽位时固定取样范围。
+            materials = card.materials(frame)
+            if spent_from is not None:
+                if left == spent_from:
+                    # 图标或数量先变、次数尚未更新时，不能把上一次点击重发给新单。
+                    if target.ready or original is None or cv2.absdiff(original, materials).mean() > 3:
+                        original = None
+                        previous = None
+                        continue
+                    if now < retry_at:
+                        continue
+                elif left != spent_from - 1:
+                    previous = None
+                    continue
+            # 刷新特效和交单奖励可能短暂覆盖按钮，不能凭单帧黄色判定材料齐备。
+            state = left, target.ready
+            if previous is None or previous[0] != state or cv2.absdiff(previous[1], materials).mean() > 1.2:
+                previous = state, materials.copy()
+                stable_since = now
+                continue
+            if now - stable_since < 0.4:
+                continue
+            if target.ready:
+                return True
+            if left == 0:
+                return False
+            spent_from = left
+            original = materials.copy()
+            self.task.click(*target.refresh_button)
+            retry_at = self.task.active_time() + 1.2
+            previous = None
+        raise HomeReadError("Could not verify ordinary order refresh")
+
+    def _submit(self, card, remaining, pending):
+        """重试前在新帧核对原卡、数量、图标和提交按钮。"""
+        ctx = vars(self.task).get("queue_context")
+        submitted = False
+        changed = False
+        retry_at = 0.0
+        order = None
+        original_materials = None
+        for current in self.task.loop(8, raise_if_time_out=False):
+            if current is None:
+                continue
+            if not self.task._ui_page_appear_in_frame(page_home_order, current):
+                changed |= submitted
+                continue
+            frame = reference_frame(current)
+            count = self._count(frame)
+            if submitted and count == remaining - 1:
+                return True, order
+            if count is None:
+                continue
+            if count != remaining:
+                raise HomeReadError("Order count changed unexpectedly")
+            if changed:
+                continue
+            target = self._target(frame, card)
+            if target is None or not target.ready:
+                if not submitted:
+                    return False, None
+                changed = True
+                continue
+            # The next order can slide into the same column before its total
+            # updates. A different product must never receive a retry.
+            materials = card.materials(frame)
+            if original_materials is not None and cv2.absdiff(original_materials, materials).mean() > 3:
+                changed = True
+                continue
+            if self.task.active_time() < retry_at:
+                continue
+            if pending is not None:
+                amount = ratio(self._read_strip(target.quantity(frame)))
+                if (
+                    not amount
+                    or (amount[0].isdecimal() and int(amount[0]) < amount[1])
+                    or not (item := target.identify(frame, amount[1]))
+                ):
+                    if submitted:
+                        continue
+                    return False, None
+                fresh = Order(item, amount[1])
+                if fresh not in pending or (order is not None and fresh != order):
+                    if submitted:
+                        break
+                    return False, None
+                order = fresh
+            if original_materials is None:
+                original_materials = materials.copy()
+            # 在调用输入后端之前标记。异常可能发生在实际点击之后。
+            self.submission_started = True
+            if ctx:
+                ctx.pending_review = self.task.tr("订单未全部确认交付，请核对看板和终端请求。")
+            self.task.click(*target.button)
+            submitted = True
+            retry_at = self.task.active_time() + 1.4
+        raise HomeReadError(f"Could not confirm order count (expected {remaining - 1})")
+
+    def _row(self, row, size, previous_y=None):
+        previous = None
+        timeout = 5 + cloud_scroll_budget(self.task, 15, 3)
+        for frame in self.task.loop(timeout, raise_if_time_out=False):
+            if frame is None or not self.task._ui_page_appear_in_frame(page_home_order, frame):
+                previous = None
+                continue
+            image = reference_frame(frame)
+            cards = board_row(image)
+            # 打开看板时可能仍停在底部。下排徽章完整可见时先回顶，不能当成第一排交单。
+            if row == 0 and cards and all(565 <= c.y <= 622 for c in cards):
+                self.task.scroll_relative(0.665, 0.5, 15, after_sleep=0.45)
+                previous = None
+                continue
+            if previous_y is not None and cards and abs(cards[0].y - previous_y) <= 3:
+                self.task.scroll_relative(0.665, 0.5, -15, after_sleep=0.45)
+                previous = None
+                continue
+            # A partial scroll can still show four badges. Check the row's final position
+            # and wait for the animation to stop before reading its quantity strips.
+            if (
+                len(cards) == size
+                and len({c.x for c in cards}) == size
+                and all(268 <= c.y <= 346 or (row and 565 <= c.y <= 622) for c in cards)
+                and (previous_y is None or abs(cards[0].y - previous_y) > 3)
+            ):
+                sample = image[180:900:8, 635:1840:8]
+                if previous is not None and cv2.absdiff(sample, previous).mean() < 1.2:
+                    return image, cards
+                previous = sample.copy()
+            self.task.sleep(0.04)
+        raise HomeReadError(f"Could not verify order row {row + 1} ({size} cards)")
+
+    @staticmethod
+    def _read_order(frame, card, text) -> Order:
+        amount = ratio(text)
+        if amount is None:
+            totals = zero_owned_totals(text)
+            if not totals:
+                raise OrderMatchError("unreadable quantity")
+            ready = False
+        else:
+            owned, total = amount
+            if not owned.isdecimal():
+                raise OrderMatchError("non-integer owned quantity")
+            totals = (total,)
+            ready = int(owned) >= total
+        if ready != card.ready:
+            raise OrderMatchError(f"quantity conflicts with ready={card.ready}")
+        return card.match_order(frame, totals)
+
+    def _orders(self, frame, cards):
+        targets = [card for card in cards if card.tier > 1]
+        strips = [card.quantity(frame) for card in targets]
+        labels = recognize(self.task, strips)
+        if len(labels) != len(targets):
+            # A short batch cannot be aligned with cards. Read each strip separately.
+            labels = [self._read_strip(strip) for strip in strips]
+        for card, text in zip(targets, labels, strict=True):
+            try:
+                order = self._read_order(frame, card, text)
+            except OrderMatchError as exc:
+                self.task.logger.warning(f"Skipping tier {card.tier} order at {card.x}, {card.y}: {text!r}: {exc}")
+                continue
+            yield order
+
+    def scan(
+        self,
+        *,
+        ordinary=False,
+        refresh_ordinary=False,
+        planned: list[Order] | None = None,
+        on_delivery: Callable[[Order], None] | None = None,
+        on_submit: Callable[[int], None] | None = None,
+    ) -> BoardScan:
+        """On a return visit, only submit freshly identified cards still in the plan."""
+        self.submission_started = False
+        pending = list(planned) if planned is not None else None
+        if pending == []:
+            return BoardScan([], 0)
+        if not self.task.ui_ensure(page_home_order):
+            raise HomeReadError("Could not open the order board")
+        initial = remaining = self._read_count()
+        orders = []
+        skipped = 0
+        previous_y = None
+        for offset in range(0, initial, 4):
+            image, cards = self._row(offset // 4, min(4, initial - offset), previous_y)
+            previous_y = cards[0].y
+            if pending is None and not ordinary:
+                row = list(self._orders(image, cards))
+                skipped += sum(card.tier > 1 for card in cards) - len(row)
+                orders.extend(row)
+                continue
+            for card in cards:
+                if (card.tier == 1) != (pending is None):
+                    continue
+                if ordinary and refresh_ordinary and pending is None:
+                    if not self._refresh_until_ready(card, remaining):
+                        refresh_ordinary = False
+                        continue
+                elif not card.ready:
+                    continue
+                delivered, order = self._submit(card, remaining, pending)
+                if not delivered:
+                    continue
+                remaining -= 1
+                if pending is not None and order is not None:
+                    pending.remove(order)
+                    if on_delivery is not None:
+                        on_delivery(order)
+                if ctx := vars(self.task).get("queue_context"):
+                    ctx.pending_review = ""
+                if on_submit is not None:
+                    on_submit(initial - remaining)
+                if pending == []:
+                    return BoardScan([], initial - remaining)
+
+        return BoardScan(orders, initial - remaining, skipped)
+
+    def _scroll_to_top(self):
+        for _ in range(4):
+            self.task.scroll_relative(0.665, 0.5, 15, after_sleep=0.2)
+
+    def _buttons(self, frame, cards):
+        return [self._read_strip(frame[c.y + 241 : c.y + 286, c.x - 75 : c.x + 75]) for c in cards]
+
+    def preview(self):
+        """只读扫描订单板：逐行读取卡片与按钮文字，不提交、不刷新、不写账本。"""
+        self.submission_started = False
+        if not self.task.ui_ensure(page_home_order):
+            raise HomeReadError("Could not open the order board")
+        self._scroll_to_top()
+        initial = self._read_count()
+        rows = []
+        previous_y = None
+        for offset in range(0, initial, 4):
+            image, cards = self._row(offset // 4, min(4, initial - offset), previous_y)
+            previous_y = cards[0].y
+            for card, button in zip(cards, self._buttons(image, cards), strict=True):
+                rows.append(
+                    {
+                        "tier": int(getattr(card, "tier", 0) or 0),
+                        "ready": bool(getattr(card, "ready", False)),
+                        "button": button,
+                    }
+                )
+        return initial, rows
+
+
+def consume_home_orders(task, inputs, confirm):
+    """Each observed one-card decrement commits precisely one original ingredient row."""
+    cards = {slot: Order(item, count) for slot, (item, count) in inputs.items()}
+
+    def delivered(card):
+        slot = next(key for key, value in cards.items() if value == card)
+        confirm([slot])
+        del cards[slot]
+        task.info_set(task.tr("已提交订单"), len(inputs) - len(cards))
+
+    OrderBoard(task).scan(planned=list(cards.values()), on_delivery=delivered)

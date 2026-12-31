@@ -111,7 +111,7 @@ class _StopEvent:
 
 
 def _first_text(info: dict) -> str:
-    for key in ("测试结果", "任务结果", "结果", "委托每日结算", "订单测试"):
+    for key in ("测试结果", "任务结果", "结果", "委托每日结算", "家园每日结算", "制作出售结算", "订单测试"):
         value = str(info.get(key) or "").strip()
         if value:
             return value
@@ -121,7 +121,7 @@ def _first_text(info: dict) -> str:
     return ""
 
 
-def _vendor_outcome(result_dict: dict, *, stop_check=None, task_key: str = "") -> dict:
+def _engine_outcome(result_dict: dict, *, stop_check=None, task_key: str = "") -> dict:
     info = dict(result_dict.get("info") or {})
     evidence = str(result_dict.get("evidence") or "")
     error = str(result_dict.get("error") or "")
@@ -153,7 +153,7 @@ def _vendor_outcome(result_dict: dict, *, stop_check=None, task_key: str = "") -
 
 
 # --------------------------------------------------------------- 专用执行器
-def run_ap_vendor_test(
+def run_ap_engine_test(
     spec: TestSpec,
     *,
     on_log,
@@ -166,7 +166,7 @@ def run_ap_vendor_test(
     from .ap.runtime import run_ap_task
     from .ap.settings import load_settings
     from .games import get_game
-    from .window import find_game_window
+    from .window import ensure_game_window_size, find_game_window
 
     def stop() -> bool:
         return bool(stop_check and stop_check())
@@ -185,8 +185,10 @@ def run_ap_vendor_test(
                 "error": "未能启动蓝色星原或进入主界面",
                 "info": {},
             }
-    # 只有委托每日（停在开战前）与家园订单（只读扫描）走测试分支；每日收菜按常规运行。
-    test_mode = spec.task_key in ("ap_commission_daily", "ap_home_order")
+    # 蓝色星原引擎按 1920x1080 客户区校准坐标，测试前与正式运行一样固定窗口尺寸。
+    ensure_game_window_size(get_game("ap"), on_log)
+    # 只有委托每日（停在开战前）走不消耗测试分支，其余按常规任务运行。
+    test_mode = spec.task_key in ("ap_commission_daily",)
     result_dict = run_ap_task(
         spec.task_key,
         settings,
@@ -195,10 +197,10 @@ def run_ap_vendor_test(
         stop_requested=stop,
         test_mode=test_mode,
     )
-    return _vendor_outcome(result_dict, stop_check=stop, task_key=spec.task_key)
+    return _engine_outcome(result_dict, stop_check=stop, task_key=spec.task_key)
 
 
-def run_sp_vendor_test(
+def run_sp_engine_test(
     spec: TestSpec,
     *,
     on_log,
@@ -224,7 +226,7 @@ def run_sp_vendor_test(
         stop_requested=stop,
         test_mode=test_mode,
     )
-    return _vendor_outcome(result_dict, stop_check=stop, task_key=spec.task_key)
+    return _engine_outcome(result_dict, stop_check=stop, task_key=spec.task_key)
 
 
 def run_nte_energy_probe(

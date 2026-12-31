@@ -19,7 +19,5 @@ class ApPage(SegmentedGamePage):
         self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
         self.add_tab("家园", self.home)
-        self.weekly.daily_requested.connect(lambda: self.show_tab(self.stack.indexOf(self.daily)))
-        self.weekly.home_requested.connect(lambda: self.show_tab(self.stack.indexOf(self.home)))
         self.primary_board = self.daily
         self.finish_tabs()

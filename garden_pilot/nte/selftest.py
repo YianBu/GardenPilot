@@ -97,15 +97,21 @@ def check_nte_ui() -> None:
         assert hasattr(page.daily, "domain_type")
         assert hasattr(page.daily, "pil_target")
         assert hasattr(page.daily, "hunter_target")
-        assert "nte_fish_frenzy" in set(page.weekly.rows)
+        assert {"nte_trackless", "nte_fish_frenzy"} <= set(page.weekly.rows)
         assert hasattr(page.weekly, "volleyball_auto_chase")
         assert hasattr(page.weekly, "volleyball_mode")
         assert not hasattr(page.weekly, "volleyball_repeat")
+        assert hasattr(page.weekly, "trackless_route")
         assert page.weekly.volleyball_auto_chase.isChecked()
         assert page.weekly.volleyball_mode.currentData() == "wc"
         from PySide6.QtWidgets import QScrollArea
 
         assert isinstance(page.weekly.task_scroll, QScrollArea)
+        trackless_scroll = page.weekly.stack.widget(
+            page.weekly.TASK_PAGE["nte_trackless"]
+        )
+        assert isinstance(trackless_scroll, QScrollArea)
+        assert trackless_scroll.widgetResizable()
         assert isinstance(
             page.weekly.stack.widget(page.weekly.TASK_PAGE["nte_fishing"]),
             QScrollArea,
@@ -430,6 +436,11 @@ def check_nte() -> None:
         "fish_frenzy_e",
         "fish_frenzy_q",
         "fish_frenzy_w",
+        "trackless_enemy_indicator",
+        "trackless_nav_marker",
+        "trackless_reward_entry",
+        "trackless_station_door",
+        "trackless_station_door_left",
     ):
         assert name in combat_templates, name
 

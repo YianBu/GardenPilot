@@ -17,13 +17,13 @@ from garden_pilot.sp.runtime import _daily_outcome
 
 engine_config.prepare_paths()
 from gpcore.feature.FeatureSet import FeatureSet
-from sp_engine.daily_flow import consumption_plan as consumption
-from sp_engine.daily_flow import reward_budget
-from sp_engine.daily_flow.contracts import ModuleStatus
-from sp_engine.daily_flow.modules import combat, training_run as training
-from sp_engine.daily_flow.modules import daily_training, training_goal, training_options
-from sp_engine.daily_flow.modules import coffee_reward as coffee
-from sp_engine.daily_flow.modules.training_vision import Scene
+from garden_pilot.sp.engine.daily_flow import consumption_plan as consumption
+from garden_pilot.sp.engine.daily_flow import reward_budget
+from garden_pilot.sp.engine.daily_flow.contracts import ModuleStatus
+from garden_pilot.sp.engine.daily_flow.modules import combat, training_run as training
+from garden_pilot.sp.engine.daily_flow.modules import daily_training, training_goal, training_options
+from garden_pilot.sp.engine.daily_flow.modules import coffee_reward as coffee
+from garden_pilot.sp.engine.daily_flow.modules.training_vision import Scene
 
 
 def _plan_config(plan, auto=True, allow=True, **extra):
@@ -121,8 +121,8 @@ class TrainingPlanTests(unittest.TestCase):
 
 class PendingRecordOutcomeTests(unittest.TestCase):
     def test_new_run_uses_fresh_receipts_after_interruption(self):
-        from sp_engine.daily_flow import journal
-        from sp_engine.daily_flow.contracts import ActionPlan
+        from garden_pilot.sp.engine.daily_flow import journal
+        from garden_pilot.sp.engine.daily_flow.contracts import ActionPlan
 
         plan = ActionPlan("weekly_review", "weekly_reward", "告别与焚毁",
                           "weekly_claim_confirm", "精力减少60", mutating=True)
@@ -145,9 +145,9 @@ class PendingRecordOutcomeTests(unittest.TestCase):
             self.assertEqual(journal.list_pending_records(fresh), [])
 
     def test_estate_navigation_does_not_count_as_unverified_claims(self):
-        from sp_engine.daily_flow.modules.estate import EstateCycleResult, EstateModule
-        from sp_engine.daily_flow.report import DailyReport
-        from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+        from garden_pilot.sp.engine.daily_flow.modules.estate import EstateCycleResult, EstateModule
+        from garden_pilot.sp.engine.daily_flow.report import DailyReport
+        from garden_pilot.sp.engine.tasks.DailyUnifiedTask import DailyUnifiedTask
 
         for claims in (0, 1):
             cycle = EstateCycleResult("地产", True, None, actions=6 + claims,
@@ -259,9 +259,9 @@ class PendingRecordOutcomeTests(unittest.TestCase):
             self.assertFalse(task.safe_to_continue())
 
     def test_structured_record_overrides_summary_and_preserves_uncertain_submissions(self):
-        from sp_engine.daily_flow.contracts import ModuleResult
-        from sp_engine.daily_flow.report import DailyReport
-        from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+        from garden_pilot.sp.engine.daily_flow.contracts import ModuleResult
+        from garden_pilot.sp.engine.daily_flow.report import DailyReport
+        from garden_pilot.sp.engine.tasks.DailyUnifiedTask import DailyUnifiedTask
 
         for submitted in (0, 1):
             report = DailyReport.create()
@@ -349,8 +349,97 @@ class GoalTrainingTests(unittest.TestCase):
                 self.assertEqual(result.actions, 0)
                 self.assertEqual(back.call_args.kwargs["keep_menu"], status == ModuleStatus.SKIPPED_NO_WORK)
 
+    def test_high_wolf_gate_needs_hud_and_matching_name_and_group(self):
+        from garden_pilot.sp.engine.daily_flow.modules import training_targets
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = Mock()
+        hit = lambda name, *args: name == "hud_h"
+        def read(task, frame, box):
+            if box[1] > 160:
+                return []
+            return [SimpleNamespace(text=name, x=.425, y=y/1080)
+                    for name, y in zip(labels, (166, 194))]
+        def gate(target="狼王的狩猎", match=hit):
+            return training_targets.recognize(frame, task, match, target).page
+        with patch.object(training_targets, "_read", side_effect=read):
+            labels = ("狼王的狩猎", "行装整顿")
+            self.assertEqual(gate(), "gate_walk")
+            labels = ("狼工的猎", "行装")
+            self.assertEqual(gate(), "unknown")
+            frame[290:370, 740:890] = (248, 215, 175)
+            frame[370:500, 740:770] = frame[370:500, 860:890] = (248, 215, 175)
+            self.assertEqual(gate(), "gate_walk")
+            self.assertEqual(gate("乱党的骚动"), "unknown")
+            self.assertEqual(gate(match=lambda *args: False), "unknown")
+            labels = ("狼工的猎", "手法积累")
+            self.assertEqual(gate(), "unknown")
+
+    def test_wolf_gate_at_top_needs_matching_label_or_confirmed_approach(self):
+        from garden_pilot.sp.engine.daily_flow.modules import training_targets
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        blue = (245, 210, 170)
+        frame[190:230, 670:832] = frame[565:590, 680:832] = blue
+        frame[220:580, 810:832] = frame[120:580, 748:760] = blue
+        task = Mock()
+        lower = [SimpleNamespace(text="4"), SimpleNamespace(text="tt")]
+        def read(task, frame, box):
+            if box[1] != 0:
+                return lower
+            return [SimpleNamespace(text=text, x=x/1920, y=y/1080)
+                    for text, x, y in zip(labels, (753, 762), (14, 44))]
+        def gate(follow=False, target="狼王的狩猎", hud=True):
+            hit = lambda name, *args: hud and name == "hud_h"
+            return training_targets.recognize(frame, task, hit, target, follow_gate=follow).page
+        with patch.object(training_targets, "_read", side_effect=read):
+            labels = ("狼王的狩猎", "装整顿")
+            self.assertEqual(gate(), "gate_walk")
+            self.assertEqual(gate(True, hud=False), "unknown")
+            self.assertEqual(gate(True, "乱党的骚动"), "unknown")
+            labels = ("乱党的骚动", "行装整顿")
+            self.assertEqual(gate(True), "unknown")
+            labels = ()
+            self.assertEqual(gate(), "unknown")
+            self.assertEqual(gate(True), "gate_walk")
+            lower.append(SimpleNamespace(text="乱党的骚动"))
+            self.assertEqual(gate(True), "unknown")
+            lower.clear()
+            frame[565:590] = 0
+            self.assertEqual(gate(True), "unknown")
+
+    def test_wolf_gate_follow_only_between_first_step_and_interaction(self):
+        _, task, native, lease, gateway = self.make(("狼王的狩猎",))
+        task._garden_preview_only = True
+        frames = ([Scene("list", (100, 200), 66)] * 3 + [Scene("travel", (1600, 990))] * 3
+                  + [Scene("gate_walk")] * 9 + [Scene("open_prompt")] * 3
+                  + [Scene("enter", (1620, 984), 66, 5)] * 2)
+        sample = Mock(side_effect=frames)
+        with self.assertRaises(training.TrainingPreview):
+            training.execute(task, native, lease, gateway.journal, sample, Mock(),
+                             target="狼王的狩猎", direct_only=True, auto_rate=True)
+        self.assertEqual([c.args[0] for c in native.activity_keys.call_args_list], [("w",)]*3 + [("f",)])
+        self.assertEqual([c.kwargs.get("follow_gate", False) for c in sample.call_args_list],
+                         [False]*9 + [True]*8 + [False]*3)
+        gateway.journal.begin.assert_not_called()
+
+    def test_wolf_gate_follow_has_step_limit_and_expires_on_reconnection(self):
+        for reconnect, count in [(False, 4), (True, 1)]:
+            with self.subTest(reconnect=reconnect):
+                _, task, native, lease, gateway = self.make(("狼王的狩猎",))
+                def sample(reward, *, follow_gate=False):
+                    if not native.activity_keys.called or follow_gate:
+                        return Scene("gate_walk")
+                    return Scene("world")
+                def recoveries():
+                    return int(reconnect and native.activity_keys.called)
+                with patch.object(training, "recoveries", side_effect=recoveries), \
+                        patch.object(training, "monotonic", side_effect=iter(range(100))), \
+                        self.assertRaisesRegex(RuntimeError, "未确认目标指引"):
+                    training.execute(task, native, lease, gateway.journal, sample, Mock(), target="狼王的狩猎")
+                self.assertEqual([c.args[0] for c in native.activity_keys.call_args_list], [("w",)]*count)
+                gateway.journal.begin.assert_not_called()
+
     def test_gate_uses_world_and_matching_dungeon_when_h_is_missing(self):
-        from sp_engine.daily_flow.modules import training_nav, training_targets
+        from garden_pilot.sp.engine.daily_flow.modules import training_nav, training_targets
 
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         task = Mock()
@@ -433,12 +522,12 @@ class GoalTrainingTests(unittest.TestCase):
     def test_host_goal_only_config_builds_an_empty_fallback_plan(self):
         from garden_pilot.sp.runtime import daily_unified_config
         from garden_pilot.sp.settings import SpSettings
-        from sp_engine.tasks.DailyUnifiedTask import DailyUnifiedTask
+        from garden_pilot.sp.engine.tasks.DailyUnifiedTask import DailyUnifiedTask
 
         settings = SpSettings(training_by_goal=True, training_target="不刷", weekly_review_enabled=False)
         config = daily_unified_config(settings, "daily")
         task = SimpleNamespace(config=config, info_set=Mock())
-        with patch("sp_engine.tasks.DailyUnifiedTask.load_local_profiles", return_value={}):
+        with patch("garden_pilot.sp.engine.tasks.DailyUnifiedTask.load_local_profiles", return_value={}):
             modules = DailyUnifiedTask.build_modules(task)
         self.assertEqual(task._build_skips, [])
         selected = [m for m in modules if isinstance(m, daily_training.DailyTrainingAll)]
@@ -564,7 +653,7 @@ class WeeklyRecordTests(unittest.TestCase):
         self.task = tasks.SpWeeklyReviewTask(None, None)
 
     def test_only_starting_week_is_written_and_ledger_expires(self):
-        from sp_engine.daily_flow.modules.weekly_review import WeeklyLedger, WeeklyView
+        from garden_pilot.sp.engine.daily_flow.modules.weekly_review import WeeklyLedger, WeeklyView
 
         self.task.run()
         self.assertEqual(self.engine.call_args.kwargs["weekly_started"], self.before)
@@ -595,7 +684,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
     """GardenPilot 兼容区：重案回顾（每周最多 3 次、一次只打一种本、每场前精力检查）。"""
 
     def make(self, **config_overrides):
-        from sp_engine.daily_flow.modules import garden_weekly_review
+        from garden_pilot.sp.engine.daily_flow.modules import garden_weekly_review
 
         config = {
             "重案回顾精力消耗": "次数消耗",
@@ -624,7 +713,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         return garden_weekly_review, module, task, lease, gateway, info
 
     def test_energy_below_cost_stops_without_marking_done(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
         gw, module, task, lease, gateway, info = self.make()
         with patch.object(gw, "_read_world_energy", return_value=45), \
@@ -650,10 +739,34 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertNotIn("未领取", info[gw.PROGRESS_KEY])
         single.return_value.run.assert_called_once()
 
+    def test_exhausted_weekly_waits_for_each_parent_and_two_world_frames(self):
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner as runner
+
+        task, native, guard = Mock(), Mock(), Mock()
+        detail, menu, world = runner.DETAIL, runner.MENU_PAGE, runner.WORLD
+        with patch.object(runner, "CLAIM_RETURN_WORLD_FRAMES", 6):
+            for frames, done, presses in [
+                ([world, runner.UNKNOWN] * 3, False, 0),
+                ([detail] * 8, False, 1),
+                ([detail, detail, world, runner.UNKNOWN, menu, menu, menu, world, world], True, 2),
+                ([menu, menu, detail, detail, world, world], True, 1),
+            ]:
+                native.reset_mock()
+                stream = iter(frames)
+                self.assertEqual(runner._leave_unstarted_weekly(
+                    task, native, guard, lambda: next(stream, runner.UNKNOWN)), done)
+                self.assertEqual(native.send_reward_esc.call_count, presses)
+                native.click_client.assert_not_called()
+            native.reset_mock()
+            with patch.object(runner, "recoveries", side_effect=[0, 1, 1, 1, 1, 1]):
+                reader = Mock(side_effect=[detail, detail, runner.UNKNOWN, world, world])
+                self.assertTrue(runner._leave_unstarted_weekly(task, native, guard, reader))
+            native.send_reward_esc.assert_not_called()
+
     def test_weekly_return_requires_matching_detail_charge_and_world(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner as runner
-        from sp_engine.daily_flow.modules.reward_types import Snapshot, OVERLAY
-        from sp_engine.daily_observation import Balance
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner as runner
+        from garden_pilot.sp.engine.daily_flow.modules.reward_types import Snapshot, OVERLAY
+        from garden_pilot.sp.engine.daily_observation import Balance
 
         task, native, guard = Mock(), Mock(), Mock()
         entry = runner.WeeklyView("告别与焚毁", 3, 3)
@@ -668,9 +781,17 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         transition = detail(view=None, button="")
         valid = detail()
         direct = detail(view=None, page=runner.HOME, energy=182)
+        menu = detail(view=None, page=runner.MENU)
+        cards = detail(view=None, button="重案回顾" + "".join(runner.DUNGEONS))
+        todo = detail(view=None, button="重案回顾", page=runner.TODO_TRAINING)
         cases = [
             ("转场后退出", [transition, transition, valid, valid, valid, home, home], 180, 1),
             ("直接返回", [direct, direct], 182, 0),
+            ("详情短暂闪现后自动返回", [valid, valid, direct, direct], 182, 0),
+            ("逐层退出", [valid]*3 + [cards]*2 + [todo]*2 + [menu]*2 + [home]*2, 180, 4),
+            ("菜单闪现后慢加载", [valid]*3 + [menu, transition, home, transition, home, home], 180, 1),
+            ("同层不补按", [valid]*3 + [menu]*9, None, 2),
+            ("过场中按钮再次消失", [valid, valid, transition]*2, None, 0),
             ("未退出不补按", [valid] * 10, None, 1),
             ("非连续详情", [valid, transition] * 3, None, 0),
             ("旧次数", [detail(entry)] * 2, None, 0),
@@ -696,12 +817,14 @@ class WeeklyReviewFlowTests(unittest.TestCase):
                     task, native, lambda: next(stream, transition), guard, entry, panel)
                 self.assertEqual(amount, expected, note)
                 self.assertEqual(native.send_reward_esc.call_count, escapes)
+                if escapes:
+                    native.send_reward_esc.assert_called_with(guard, weekly_exit=True)
                 self.assertEqual(guard.call_count, escapes)
                 native.click_client.assert_not_called()
 
     def test_weekly_prompt_requires_no_reward_warning_and_cancel_on_left(self):
-        from sp_engine.daily import Word
-        from sp_engine.daily_flow.modules import weekly_review_runner as runner
+        from garden_pilot.sp.engine.daily import Word
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner as runner
 
         def state(message, left="取消", right="确认"):
             words = [Word("提示", .50, .39), Word(message, .50, .49),
@@ -717,7 +840,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(state("当前精力不足，是否补充精力"), runner.UNKNOWN)
 
     def test_weekly_no_reward_prompt_never_starts_combat(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner as runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner as runner
 
         for final, returned, expected in (
             (runner.LOW_ENERGY, True, ModuleStatus.SKIPPED_NO_WORK),
@@ -735,7 +858,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
             task.executor.interaction.foreground_input = lambda: native
             view = runner.WeeklyView("永恒与瞬息", 3, 3)
             states = [runner.WORLD] * 2 + [runner.CARDS] * 2 + [runner.DETAIL] * 2
-            states += [runner.WORLD if returned else runner.UNKNOWN] * 30
+            states += [runner.WORLD if returned else runner.UNKNOWN] * runner.CLAIM_RETURN_WORLD_FRAMES
             with patch.object(module, "_world_energy", return_value=None), \
                     patch.object(runner, "read_frame", return_value=SimpleNamespace(shape=(1080, 1920))), \
                     patch.object(runner, "_classify", side_effect=[(s, None) for s in states]), \
@@ -754,7 +877,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
                              if final == runner.LOW_ENERGY else [])
 
     def test_reset_stops_next_battle_and_requires_fresh_count(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
         gw, module, task, lease, gateway, info = self.make()
         task._garden_review_week = "old"
@@ -770,7 +893,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(info[gw.DONE_KEY], "否")
 
     def test_partial_run_after_energy_drop_is_not_weekly_done(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
         gw, module, task, lease, gateway, info = self.make()
         calls = []
@@ -796,7 +919,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(result.verified_actions, 1)
 
     def test_read_zero_or_three_settlements_marks_week_done(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
         gw, module, task, lease, gateway, info = self.make()
 
@@ -838,7 +961,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(result.verified_actions, 3)
 
     def test_goal_first_picks_goal_dungeon_and_runs_one_dungeon_only(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
         gw, module, task, lease, gateway, info = self.make(**{training_goal.GOAL: True})
         calls = []
@@ -866,7 +989,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
 
     def test_goal_first_falls_back_to_configured_dungeon(self):
-        from sp_engine.daily_flow.modules import weekly_review_runner
+        from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
         gw, module, task, lease, gateway, info = self.make(**{training_goal.GOAL: True})
         calls = []
@@ -893,7 +1016,7 @@ class WeeklyReviewFlowTests(unittest.TestCase):
     def test_weekly_reads_second_goal_page_without_ordinary_training_permissions(self):
         from garden_pilot.sp.runtime import weekly_review_config
         from garden_pilot.sp.settings import SpSettings
-        from sp_engine.daily_flow.modules import training_nav
+        from garden_pilot.sp.engine.daily_flow.modules import training_nav
 
         config = weekly_review_config(SpSettings(training_by_goal=True, training_goal_only=True))
         _, _, task, lease, gateway, info = self.make(**config)
@@ -919,8 +1042,8 @@ class WeeklyReviewFlowTests(unittest.TestCase):
         self.assertFalse(training.authorized(task))
 
     def test_goal_rows_constant_and_weekly_task_uses_garden_module(self):
-        from sp_engine.daily_flow.modules import garden_weekly_review
-        from sp_engine.tasks import WeeklyReviewTask as task_module
+        from garden_pilot.sp.engine.daily_flow.modules import garden_weekly_review
+        from garden_pilot.sp.engine.tasks import WeeklyReviewTask as task_module
 
         self.assertEqual(training_goal.WEEKLY_DUNGEONS, ("永恒与瞬息", "告别与焚毁"))
         self.assertEqual(training_goal.Goal().weekly, ())
@@ -973,8 +1096,8 @@ class CoffeeAutoTests(unittest.TestCase):
         scope.confirm.assert_called_once()
 
     def test_activities_supports_auto_coffee(self):
-        from sp_engine.daily_flow import activities
-        from sp_engine.tasks import ActivityTask
+        from garden_pilot.sp.engine.daily_flow import activities
+        from garden_pilot.sp.engine.tasks import ActivityTask
 
         source = inspect.getsource(activities._play)
         self.assertIn("auto_count", source)
@@ -986,7 +1109,7 @@ class CoffeeAutoTests(unittest.TestCase):
     def test_auto_coffee_imports_coffee_idle_for_settlement_exit(self):
         # 回归（2026-12-28 实机 CoffeeTask UnboundLocalError）：自动领取不是速清模式（idle_clear=False），
         # 结算页余额不足要调 coffee_idle.finish 退出并核验；该名字必须在 auto_count 分支就绑定。
-        from sp_engine.daily_flow import activities
+        from garden_pilot.sp.engine.daily_flow import activities
         source = inspect.getsource(activities._play)
         start = source.index("if auto_count:")
         head = source[start:source.index("task.max_claims", start)]
@@ -1026,7 +1149,7 @@ class TrainingCombatTests(unittest.TestCase):
         )
 
     def test_hotel_room_hud_shift_and_blur_still_require_combat(self):
-        from sp_engine.daily_flow.modules import hotel_fight, fight_icon
+        from garden_pilot.sp.engine.daily_flow.modules import hotel_fight, fight_icon
         import cv2
 
         frame = self.board("combat_clock")

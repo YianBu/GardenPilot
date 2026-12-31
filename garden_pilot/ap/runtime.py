@@ -12,61 +12,128 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .. import vendor_engine
+from .. import headless_engine
 from ..engine_scope import engine_entry
 from ..orchestration.steps import LauncherStepExecutor
 from ..paths import LOG_DIR
-from . import engine_config
-from .settings import COMMISSION_TARGETS, SEED_KEYS, ApSettings, load_settings
+from . import boss_rotation, engine_config
+from .settings import (
+    BOSS_COMMISSION_STAGES,
+    COMMISSION_TARGETS,
+    CRISIS_PERMANENT_BOSSES,
+    CROP_KEYS,
+    MAX_DIFFICULTY,
+    SEED_KEYS,
+    WANGE_STAGES,
+    ApSettings,
+    load_settings,
+    normalize_boss_order,
+)
+
+
+def boss_rotation_config(settings: ApSettings) -> dict:
+    """首领挑战轮换的上游配置：顺序、本轮起点与进度文件。"""
+    order = []
+    if settings.commission_target in BOSS_COMMISSION_STAGES:
+        order = normalize_boss_order(settings.commission_boss_order)
+    if not order:
+        return {
+            "首领挑战顺序": [],
+            "首领挑战起始": "",
+            "首领挑战进度文件": "",
+        }
+    state = boss_rotation.load_state()
+    return {
+        "首领挑战顺序": order,
+        "首领挑战起始": boss_rotation.resolve_start(order, state),
+        "首领挑战进度文件": str(boss_rotation.store_path()),
+    }
+
+
+def home_daily_config(settings: ApSettings) -> dict:
+    """家园每日（上游 HomeDailyTask）的配置键。"""
+    limits = {seed: int(settings.home_seed_limits.get(seed, 0)) for seed in SEED_KEYS}
+    buy_seeds = bool(settings.home_auto_buy_seeds and any(limits.values()))
+    ratios = {name: int(settings.home_crop_ratios.get(name, 0)) for name in CROP_KEYS}
+    crafts = [
+        {"item": int(key), "reserve": int(reserve)}
+        for key, reserve in settings.home_craft_items.items()
+    ]
+    sales = [{"item": int(key)} for key in settings.home_sale_items]
+    return {
+        "自动买种子": buy_seeds,
+        **limits,
+        "调整耕作小屋": bool(settings.home_adjust_farm),
+        "产物比例": ratios,
+        "家园订单": bool(settings.home_orders),
+        "提交普通订单": bool(settings.order_submit_normal),
+        "刷新材料不足订单": bool(settings.order_refresh_insufficient),
+        "使用元素石炉转换": bool(settings.order_use_kiln),
+        "制作": bool(settings.home_craft),
+        "出售": bool(settings.home_sell),
+        "制作清单": crafts,
+        "出售清单": sales,
+        "仅涨价时出售": bool(settings.home_sell_increased_only),
+        "定时收菜出售": bool(settings.home_timed_collect_sell),
+        "提前出售分钟数": int(settings.home_sell_lead_minutes),
+    }
 
 
 def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, dict]:
     """Return the upstream config values for every registered task class."""
     daily_tasks = set(settings.daily_tasks)
-    buy_seeds = bool(settings.home_auto_buy_seeds and settings.home_seeds)
-    seed_values = {
-        seed: bool(buy_seeds and seed in set(settings.home_seeds))
-        for seed in SEED_KEYS
-    }
-    if buy_seeds:
-        seed_values["种子库存门槛"] = settings.home_seed_threshold
     configs: dict[str, dict] = {
-        # 核心一键日常只跑委托每日；家园每日 / 每日收菜 / 一键家园订单
+        # 核心一键日常只跑委托每日；家园每日 / 每日收菜 / 制作出售
         # 作为每日任务后的附加任务由各自的任务类单独执行。
         "DailyTask": {
             "家园每日": False,
             "委托每日": "ap_commission_daily" in daily_tasks,
             "每日收菜": False,
-            "一键家园订单": False,
+            "等待制作出售": False,
             "更新背包库存": False,
             "多账户模式": False,
             "多账户独立配置": False,
             "生成汇总文件": False,
             "自动打开汇总文件": False,
         },
-        "HomeDailyTask": {
-            "自动孵蛋": False,
-            "自动买种子": buy_seeds,
-            "自动添加种子": bool(settings.home_auto_add_seeds and not settings.home_adjust_farm),
-            "调整耕作小屋": bool(settings.home_adjust_farm),
-            "产物比例": dict(settings.home_crop_ratios),
-            "闪亮奇珍": bool(settings.home_shiny_treasure),
+        "HomeDailyTask": home_daily_config(settings),
+        "HomeProductionTask": {
+            # GardenPilot 不关闭游戏等待回访，保持游戏打开。
+            "等待回访时关闭游戏": False,
+            "关闭游戏等待分钟数": 30,
         },
+        "ShinyTreasureTask": {},
         "HomeIncubateTask": {"孵化带特殊标志的蛋": False},
-        "SeedShopTask": seed_values,
         "CommissionDailyTask": {
             "选择委托": settings.commission_target,
-            "使用游戏内自动战斗": bool(settings.commission_in_game_auto),
+            # 固定由脚本自动战斗（上游默认），不提供游戏内托管配置。
+            "使用游戏内自动战斗": False,
             # 测试页：到委托页核对目标、体力与挑战按钮后停在开战前，不消耗体力。
             "测试模式（不消耗体力）": bool(test_mode),
+            "委托难度": max(0, min(MAX_DIFFICULTY, int(settings.commission_difficulty or 0))),
+            **boss_rotation_config(settings),
         },
         "ClaimDailyTask": {"删除已读邮件": False},
-        "HomeOrderTask": {
-            "提交普通订单": bool(settings.order_submit_normal),
-            "使用元素石炉转换": bool(settings.order_use_kiln),
-            "自动开始制作并提交": bool(settings.order_auto_craft),
-            # 测试页：只读扫描订单板，不提交、不刷新、不写账本。
-            "测试模式（不提交订单）": bool(test_mode),
+        # 周常任务独立运行，不接入每日流程；测试页停在开战前不消耗体力/道具，
+        # 设置里的「测试模式（不领取奖励）」则打完在结算界面选择不领取结算。
+        "WeeklyWangeTask": {
+            "选择副本": settings.weekly_wange_target,
+            "委托难度": max(0, min(MAX_DIFFICULTY, int(settings.weekly_wange_difficulty or 0))),
+            "使用游戏内自动战斗": False,
+            "测试模式（不消耗体力）": bool(test_mode),
+            "测试模式（不领取奖励）": bool(settings.weekly_wange_test_no_claim),
+        },
+        "WeeklyCrisisTask": {
+            "常驻目标": settings.weekly_crisis_target,
+            "限时目标一": settings.weekly_crisis_limited_first,
+            "限时目标二": settings.weekly_crisis_limited_second,
+            "使用游戏内自动战斗": False,
+            "测试模式（不消耗道具）": bool(test_mode),
+            "测试模式（不领取奖励）": bool(settings.weekly_crisis_test_no_claim),
+        },
+        # 测试页一次性「往厄残影解锁难度」：逐副本逐档打完选不领取结算直到 VI。
+        "WeeklyWangeUnlockTask": {
+            "使用游戏内自动战斗": False,
         },
     }
     for values in configs.values():
@@ -74,7 +141,7 @@ def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, 
     return configs
 
 
-@engine_entry(rejected=vendor_engine.rejected_task)
+@engine_entry(rejected=headless_engine.rejected_task)
 def run_ap_task(
     task_key: str,
     settings: ApSettings | None = None,
@@ -86,8 +153,12 @@ def run_ap_task(
     idle_timeout: float = 900.0,
     test_mode: bool = False,
 ) -> dict:
-    """Run one vendored 蓝色星原 task headlessly; returns a result dict."""
-    if test_mode and task_key not in ("ap_commission_daily", "ap_home_order"):
+    """Run one built-in 蓝色星原 task headlessly; returns a result dict."""
+    if test_mode and task_key not in (
+        "ap_commission_daily",
+        "ap_weekly_wange",
+        "ap_weekly_crisis",
+    ):
         raise ValueError("该任务没有免消耗测试入口")
     if task_key not in engine_config.TASK_CLASSES:
         on_log(f"未知的蓝色星原任务：{task_key}")
@@ -102,6 +173,14 @@ def run_ap_task(
         message = "委托目标已失效，请在日常任务页重新选择关卡。"
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
+    if task_key == "ap_weekly_wange" and settings.weekly_wange_target not in WANGE_STAGES:
+        message = "往厄残影副本已失效，请在周常任务页重新选择副本。"
+        on_log(message)
+        return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
+    if task_key == "ap_weekly_crisis" and settings.weekly_crisis_target not in CRISIS_PERMANENT_BOSSES:
+        message = "危机讨伐常驻目标已失效，请在周常任务页重新选择。"
+        on_log(message)
+        return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
     config = engine_config.build_engine_config()
     task_class = engine_config.load_task_class(task_key)
     label = engine_config.TASK_CLASSES[task_key][2]
@@ -110,10 +189,10 @@ def run_ap_task(
     def prepare(task, app) -> None:
         engine_config.apply_task_config(app, configs)
         target = engine_config.TASK_CLASSES[task_key][1]
-        vendor_engine.require_task_config(task, target, configs[target])
+        headless_engine.require_task_config(task, target, configs[target])
         task._garden_preview_only = test_mode
 
-    result = vendor_engine.run_headless_task(
+    result = headless_engine.run_headless_task(
         label=f"蓝色星原-{label}",
         task_class=task_class,
         config=config,
@@ -130,11 +209,18 @@ def run_ap_task(
 
 def _task_outcome(task_key: str, result: dict, *, test_mode: bool = False) -> dict:
     info = result.get("info") or {}
-    result["evidence"] = str(info.get("委托每日结算") or info.get("订单测试") or "")
+    result["evidence"] = str(
+        info.get("周常结算")
+        or info.get("委托每日结算")
+        or info.get("家园每日结算")
+        or info.get("制作出售结算")
+        or ""
+    )
     if test_mode and result.get("ok") and not result.get("stopped"):
         expected = {
             "ap_commission_daily": ("委托每日结算", "单人挑战按钮已识别 · 停在开战前（未消耗体力）"),
-            "ap_home_order": ("订单测试", "只读扫描，未提交、未刷新（不消耗材料）"),
+            "ap_weekly_wange": ("周常结算", "单人挑战按钮已识别 · 停在开战前（未消耗体力）"),
+            "ap_weekly_crisis": ("周常结算", "单人挑战按钮已识别 · 停在开战前（未消耗道具）"),
         }
         key, receipt = expected.get(task_key, ("", ""))
         text = str(info.get(key) or "")

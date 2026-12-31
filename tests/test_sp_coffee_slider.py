@@ -11,8 +11,8 @@ from tests.vision_fixtures import load_frame
 
 engine_config.prepare_paths()
 from gpcore.feature.FeatureSet import FeatureSet  # noqa: E402
-from sp_engine.daily_flow.modules import coffee  # noqa: E402
-from sp_engine.daily_flow.template_match import Feature, unique_hit  # noqa: E402
+from garden_pilot.sp.engine.daily_flow.modules import coffee  # noqa: E402
+from garden_pilot.sp.engine.daily_flow.template_match import Feature, unique_hit  # noqa: E402
 
 
 class CoffeeHeatSliderTests(unittest.TestCase):

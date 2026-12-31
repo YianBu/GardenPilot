@@ -852,7 +852,7 @@ class CustomCharManager:
         return self._db.get_team_selection()
 
     def get_fixed_team(self) -> dict:
-        """Keep the four-slot view used by older integrations."""
+        """Keep the four-slot view used by Trackless Realm and older integrations."""
         slots = self.get_team_selection()["fixed_slots"]
         return {"enabled": bool(slots), "slots": slots or [
             {"char_id": "", "impl_id": ""} for _ in range(4)

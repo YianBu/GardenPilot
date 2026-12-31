@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 from garden_pilot.sp import engine_config
 
 engine_config.prepare_paths()
-from sp_engine.daily_flow.modules import gift, hotel, hotel_reward, hotel_special, hotel_wait, key_watch, menu_rewards
-from sp_engine.daily_flow.modules.reward_ui import MENU
-from sp_engine.daily_flow.modules.menu_rewards import SECOND
-from sp_engine.daily_flow import checkpoint_identity
+from garden_pilot.sp.engine.daily_flow.modules import gift, hotel, hotel_reward, hotel_special, hotel_wait, key_watch, menu_rewards
+from garden_pilot.sp.engine.daily_flow.modules.reward_ui import MENU
+from garden_pilot.sp.engine.daily_flow.modules.menu_rewards import SECOND
+from garden_pilot.sp.engine.daily_flow import checkpoint_identity
 
 
 class MenuArchiveTests(unittest.TestCase):

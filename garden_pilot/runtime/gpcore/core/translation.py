@@ -81,16 +81,17 @@ def convert_to_mo_files():
                     delete_if_exists(po_path)
 
 
-def get_translations(language):
+def get_translations(language, directory=None):
     fallback_list = get_language_fallbacks(language)
-    gettext.textdomain('gardenpilot')
-    dir_i18n = get_path_relative_to_exe('i18n')
+    if not directory:
+        gettext.textdomain('gardenpilot')
+    dir_i18n = directory or get_path_relative_to_exe('i18n')
     return gettext.translation('gardenpilot', dir_i18n, languages=fallback_list)
 
 
-def get_ocr_translations(language):
+def get_ocr_translations(language, directory=None):
     fallback_list = get_language_fallbacks(language)
-    dir_i18n = get_path_relative_to_exe('i18n')
+    dir_i18n = directory or get_path_relative_to_exe('i18n')
     return gettext.translation('ocr', dir_i18n, languages=fallback_list)
 
 

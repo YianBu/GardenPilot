@@ -109,6 +109,22 @@ def _entry_logical_day(started_at, reset_hour: int = 5) -> str:
     return logical_day(reset_hour, moment)
 
 
+def _phase_labels(row):
+    """HTML 中合并同名阶段，原始报告仍保留每轮耗时。"""
+    totals = {}
+    for sample in row.get("timings") or ():
+        if not isinstance(sample, dict):
+            continue
+        name, ms = sample.get("phase"), sample.get("ms")
+        if not isinstance(name, str) or not name or type(ms) not in (int, float) or not 0 <= ms <= 1e12:
+            continue
+        total, count = totals.get(name, (0, 0))
+        totals[name] = total + ms, count + 1
+    for name, (total, count) in totals.items():
+        suffix = f"（{count} 次）" if count > 1 else ""
+        yield f"{name} {total / 1000:.1f} 秒{suffix}"
+
+
 def format_seconds(seconds: int) -> str:
     seconds = max(0, int(seconds or 0))
     if seconds >= 3600:
@@ -223,7 +239,7 @@ def latest_task_result(
             return entry  # 每日入口仍显示整组结论。
         for row in reversed(entry.get("task_results") or []):
             if row.get("key") == task_key:
-                state = row["outcome"]
+                state = row.get("outcome")
                 if state in ("already", "empty"):
                     state = "success"
                 elif state not in ("success", "stopped"):
@@ -287,12 +303,20 @@ def _is_daily_entry(entry: dict) -> bool:
 
 
 def issue_summary(entry: dict) -> str:
-    """Show the latest recorded diagnostic without expanding the table."""
+    """优先展示待核验事项，避免被收尾阶段的普通警告覆盖。"""
+    failure = entry.get("failure") or {}
+    if isinstance(failure, dict) and failure.get("category") == "uncertain":
+        detail = " ".join(str(failure.get("message") or failure.get("source") or "请核对操作结果").split())
+        return detail if detail.startswith("待核验") else f"待核验 · {detail}"
     for issue in reversed(entry.get("issues") or []):
         message = issue.get("message") if isinstance(issue, dict) else issue
         if message:
             return " ".join(str(message).split())
-    return "查看报告了解详情" if entry.get("outcome") == "failed" else ""
+    if entry.get("outcome") == "failed":
+        if isinstance(failure, dict) and failure.get("message"):
+            return " ".join(str(failure["message"]).split())
+        return "查看报告了解详情"
+    return ""
 
 
 def entry_display_label(entry: dict) -> str:
@@ -1170,9 +1194,7 @@ class RunReportRecorder:
                 ]
                 if type(row.get("seconds")) in (int, float):
                     values.append("用时 " + format_seconds(int(row["seconds"])))
-                for part in row.get("timings") or ():
-                    if isinstance(part, dict) and type(part.get("ms")) in (int, float):
-                        values.append(f"{part.get('phase', '')} {part['ms'] / 1000:.1f} 秒")
+                values.extend(_phase_labels(row))
                 if row.get("failure_class"):
                     values.append("分类：" + str(row["failure_class"]))
                 if row.get("action"):
@@ -1191,6 +1213,7 @@ class RunReportRecorder:
                                         step.get("name", ""),
                                         LABELS.get(step.get("outcome"), "未知"),
                                         step.get("evidence", ""),
+                                        *_phase_labels(step),
                                     )
                                     if value
                                 )
@@ -1328,40 +1351,14 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
 
     def _build_document(self, ended: datetime, duration: int, outcome_label: str) -> dict:
         """生成 report.json：给 GPT / 修复 agent / 离线回放使用的完整结构化报告。"""
-        from .failure_policy import classify_failure
-        from .results import UNRESOLVED
+        from .failure_policy import classify_failure, primary_failure
 
         try:
             results = json.loads(json.dumps(self.results, ensure_ascii=False, default=str))
         except (TypeError, ValueError):
             results = []
-        failures = [row for row in results if str(row.get("outcome")) in UNRESOLVED]
-        failure = None
-        if failures:
-            top = failures[0]
-            message = str(top.get("error") or top.get("evidence") or "")
-            if top.get("failure_class"):
-                failure = {
-                    "category": str(top.get("failure_class")),
-                    "recovery": str(top.get("recovery") or top.get("action") or ""),
-                    "needs_agent": bool(top.get("needs_agent")),
-                    "retryable": top.get("retryable"),
-                    "source": str(top.get("name") or ""),
-                    "message": message[:400],
-                }
-            else:
-                decision = classify_failure(
-                    message,
-                    safe=top.get("safe"),
-                    task_key=str(top.get("key") or ""),
-                    outcome=str(top.get("outcome") or "failed"),
-                )
-                failure = {
-                    **decision.as_dict(),
-                    "source": str(top.get("name") or ""),
-                    "message": message[:400],
-                }
-        elif self.error:
+        failure = primary_failure(results)
+        if not failure and self.error:
             decision = classify_failure(self.error, outcome=self.outcome or "failed")
             failure = {
                 **decision.as_dict(),

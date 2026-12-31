@@ -35,8 +35,8 @@ def _save_jpg(path: Path, frame: np.ndarray) -> None:
 class RegistryTests(unittest.TestCase):
     def test_test_specs_collected_from_modules(self):
         keys = [spec.key for spec in test_center.all_test_specs()]
-        # 2026-12-27：最近一次运行无告警的项目已移出测试页，只保留仍有告警的历练。
-        self.assertEqual(keys, ["sp_training_preview"])
+        # 测试页只保留：蓝色星原一次性解锁往厄残影难度 + 白银之城历练入场核对。
+        self.assertEqual(keys, ["ap_weekly_wange_unlock", "sp_training_preview"])
         for removed in (
             "ap_commission_preview",
             "ap_home_order_preview",
@@ -50,8 +50,9 @@ class RegistryTests(unittest.TestCase):
         ):
             self.assertNotIn(removed, keys)
         groups = test_center.specs_by_game()
-        self.assertEqual([group[0] for group in groups], ["sp"])
+        self.assertEqual([group[0] for group in groups], ["ap", "sp"])
         resource = {spec.key: spec.resource for spec in test_center.all_test_specs()}
+        self.assertIn("不消耗体力", resource["ap_weekly_wange_unlock"])
         self.assertIn("不消耗精力", resource["sp_training_preview"])
 
     def test_test_spec_is_lightweight_and_resolvable(self):
@@ -69,6 +70,17 @@ class RegistryTests(unittest.TestCase):
 
 
 class FailurePolicyTests(unittest.TestCase):
+    def test_blocked_steps_do_not_mask_failed_or_uncertain_actions(self):
+        training = dict(name="历练", outcome="failed", error="快速移动后未确认历练入口或交互提示")
+        estate = dict(name="城市地产", outcome="failed", error="点击前地产状态已变化，本次未点击。")
+        mail = dict(name="邮件", outcome="blocked", error="未确认可继续的界面")
+        pending = dict(name="奖励", outcome="uncertain", error="待核验")
+        rows = [training, estate, dict(steps=[mail])]
+        self.assertEqual(failure_policy.primary_failure(rows)["source"], "历练")
+        self.assertEqual(failure_policy.primary_failure(rows[1:])["category"], "recognition")
+        self.assertEqual(failure_policy.primary_failure([mail])["source"], "邮件")
+        self.assertEqual(failure_policy.primary_failure([*rows, pending])["source"], "奖励")
+
     def test_categories(self):
         cases = {
             "用户停止": "cancelled",
@@ -101,6 +113,11 @@ class FailurePolicyTests(unittest.TestCase):
         self.assertFalse(failure_policy.classify_failure("检测到手动按键，停止活动输入（Space）").needs_agent)
 
     def test_engine_step_rows(self):
+        repeated = failure_policy.engine_step_rows("ap_daily", "每日", "ap", {
+            "执行结果": {"success": ["委托每日"], "failed": ["委托每日"]},
+            "结果 · 委托每日": "失败：未确认结算",
+        })
+        self.assertEqual([row["outcome"] for row in repeated], ["failed"])
         sp = failure_policy.engine_step_rows(
             "sp_daily",
             "白银之城每日",
@@ -294,9 +311,52 @@ class ReplayTests(unittest.TestCase):
 
 
 class RepairBundleTests(unittest.TestCase):
+    def test_bundle_filters_nested_data_and_limits_sources_to_the_report(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(repair_agent, "REPORT_ROOT", root))
+        report = root / "sample"
+        (report / "evidence").mkdir(parents=True)
+        (root / "other.jpg").write_bytes(b"unrelated")
+        (root / "other.log").write_text("unrelated", encoding="utf-8")
+        (root / "history.json").write_text(json.dumps([{
+            "report_path": str(report / "report.html"), "log_path": str(root / "other.log")
+        }]), encoding="utf-8")
+        (report / "evidence/evidence.json").write_text(json.dumps({"events": [
+            {"id": "e01", "frames": {"event": "../../other.jpg"}, "clip": "../other.mp4"},
+            {"id": "../other", "frames": {}},
+        ]}), encoding="utf-8")
+        secret = "scx-123-" + "a" * 24
+        (report / "report.json").write_text(json.dumps({
+            "label": secret, "outcome": "failed", "results": [
+                {"outcome": "failed", "name": "登录", "error": "超时", "action": secret},
+                {"outcome": "failed", "steps": [
+                    {"name": "领奖", "outcome": "uncertain", "error": "余额待核验",
+                     "evidence": secret, "access_token": "private-value"}]},
+            ],
+        }), encoding="utf-8")
+        bundle = repair_agent.collect_bundle(report)
+        raw = (bundle / "bundle.json").read_text(encoding="utf-8")
+        prompt = (bundle / "prompt.md").read_text(encoding="utf-8")
+        for value in (secret, "private-value", "unrelated", "../other"):
+            self.assertNotIn(value, raw + prompt)
+        data = json.loads(raw)
+        self.assertEqual(data["images"], [])
+        self.assertEqual(data["failure"]["category"], "uncertain")
+        self.assertEqual(data["failure"]["source"], "领奖")
+
+    def test_log_tail_handles_utf8_cut_and_exact_line_boundary(self):
+        from garden_pilot.diagnostic_text import read_log_tail
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "run.log"
+        last = "完成\r\n".encode()
+        path.write_bytes("中断\r\n".encode() + last)
+        for extra in (0, 1, 4):
+            self.assertEqual(read_log_tail(path, max_bytes=len(last) + extra), (["完成"], True))
+        self.assertEqual(repair_agent._log_tail(path, 0), [])
+
     def test_bundle_redacts_secrets_and_classifies(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "reports"
+            # repair_agent 的 _local_file 要求真实规范路径（拒绝短文件名/符号链接）。
+            root = Path(td).resolve() / "reports"
             report_dir = root / "20261225-120000-abcdef-run"
             _save_jpg(report_dir / "frames" / "frame_001.jpg", _frame(80))
             (report_dir / "evidence" / "e01").mkdir(parents=True)
@@ -408,18 +468,18 @@ class TestCenterRunTests(unittest.TestCase):
         self.assertEqual((row["key"], row["outcome"], row["evidence"]), ("test:fake", "success", "核对通过"))
         self.assertEqual(row["steps"], [])
 
-    def test_vendor_outcome_normalization(self):
-        ok = test_center._vendor_outcome(
+    def test_engine_outcome_normalization(self):
+        ok = test_center._engine_outcome(
             {"ok": True, "info": {"委托每日结算": "测试模式：停在开战前"}}
         )
         self.assertEqual((ok["ok"], ok["outcome"]), (True, "success"))
         self.assertIn("停在开战前", ok["evidence"])
-        bad = test_center._vendor_outcome(
+        bad = test_center._engine_outcome(
             {"ok": False, "info": {"任务结果": "一键日常 · 未确认返回"}}
         )
         self.assertEqual(bad["outcome"], "failed")
         self.assertIn("未确认返回", bad["error"])
-        stopped = test_center._vendor_outcome({"ok": False, "stopped": True})
+        stopped = test_center._engine_outcome({"ok": False, "stopped": True})
         self.assertEqual(stopped["outcome"], "stopped")
 
 
@@ -428,7 +488,7 @@ class VendorTestModeTests(unittest.TestCase):
         from garden_pilot.ap import engine_config
 
         engine_config.prepare_paths()
-        from ap_engine.tasks.onetime import commission_daily_task as commission
+        from garden_pilot.ap.engine.tasks.onetime import commission_daily_task as commission
 
         class PreviewReplay(commission.CommissionDailyTask):
             commission_name = "银光闪闪"
@@ -456,42 +516,19 @@ class VendorTestModeTests(unittest.TestCase):
         task.run_once.assert_not_called()
         self.assertGreaterEqual(task.ui_ensure.call_count, 2)
 
-    def test_ap_home_order_preview_is_read_only(self):
+    def test_ap_home_order_preview_is_retired(self):
         from garden_pilot.ap import engine_config
 
-        engine_config.prepare_paths()
-        from ap_engine.tasks.onetime import home_order_task as orders
-
-        board = Mock()
-        board.preview.return_value = (
-            2,
-            [
-                {"tier": 1, "ready": False, "button": "材料不足"},
-                {"tier": 1, "ready": True, "button": "提交订单"},
-            ],
-        )
-        task = SimpleNamespace(
-            info_set=Mock(), log_info=Mock(), click=Mock(), sleep=Mock(), scroll_relative=Mock()
-        )
-        ledger = SimpleNamespace(running=False, uncertain=False)
-        with patch.object(orders, "OrderBoard", return_value=board), patch.object(
-            orders, "check_terminal_account"
-        ):
-            self.assertTrue(orders._preview_orders(task, ledger))
-        self.assertEqual(task._garden_preview_receipt, "ap_home_order")
-        detail = task.info_set.call_args_list[0].args[1]
-        self.assertIn("测试模式", detail)
-        self.assertIn("订单 2 张", detail)
-        self.assertIn("可提交 1 张", detail)
-        self.assertIn("只读扫描，未提交、未刷新", detail)
-        board.preview.assert_called_once_with()
-        board.refresh_infeasible.assert_not_called()
+        self.assertNotIn("ap_home_order", engine_config.TASK_CLASSES)
+        self.assertIn("ap_home_production", engine_config.TASK_CLASSES)
+        with self.assertRaises(ModuleNotFoundError):
+            __import__("garden_pilot.ap.engine.tasks.onetime.home_order_task")
 
     def test_order_board_preview_reads_rows_without_submitting(self):
         from garden_pilot.ap import engine_config
 
         engine_config.prepare_paths()
-        from ap_engine.home.orders.board import OrderBoard
+        from garden_pilot.ap.engine.home.orders.board import OrderBoard
 
         board = OrderBoard.__new__(OrderBoard)
         board.task = SimpleNamespace(ui_ensure=Mock(return_value=True))
@@ -509,12 +546,13 @@ class VendorTestModeTests(unittest.TestCase):
                 ],
             )
         )
-        board._button_text = Mock(side_effect=["材料不足", "提交订单", "材料不足"])
+        board._buttons = Mock(return_value=["材料不足", "提交订单", "材料不足"])
         board._submit = Mock(side_effect=AssertionError("只读扫描不能提交"))
         total, rows = board.preview()
         self.assertEqual(total, 3)
         self.assertEqual([row["button"] for row in rows], ["材料不足", "提交订单", "材料不足"])
         self.assertEqual([row["ready"] for row in rows], [False, True, False])
+        board._buttons.assert_called_once_with(image, board._row.return_value[1])
         board._submit.assert_not_called()
         self.assertFalse(board.submission_started)
 
@@ -522,8 +560,8 @@ class VendorTestModeTests(unittest.TestCase):
         from garden_pilot.sp import engine_config
 
         engine_config.prepare_paths()
-        from sp_engine.daily_flow.contracts import ModuleStatus
-        from sp_engine.daily_flow.modules import daily_training, training_options, training_return, training_run
+        from garden_pilot.sp.engine.daily_flow.contracts import ModuleStatus
+        from garden_pilot.sp.engine.daily_flow.modules import daily_training, training_options, training_return, training_run
 
         dt = daily_training.DailyTraining("实战锻炼")
         task = SimpleNamespace(

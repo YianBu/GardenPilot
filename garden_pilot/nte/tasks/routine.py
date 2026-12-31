@@ -128,10 +128,14 @@ class NteRoutineTask(NteDailyStep):
                 self.log_warning(f"{name}失败：{exc}")
             self.step_results.extend(getattr(step, "step_results", ()))
             safe = ok or self.safe_to_continue()
-            self.step_results.append(task_result(
+            row = task_result(
                 task_class.key, "success" if ok else "failed", reason or ("流程完成" if ok else "未确认完成"),
                 started=started, seconds=time.monotonic() - clock, safe=None if ok else safe,
-            ))
+            )
+            samples = getattr(step, "timings", None)
+            if isinstance(samples, list) and samples:
+                row["timings"] = list(samples)
+            self.step_results.append(row)
             if not safe:
                 self.step_results.extend(
                     task_result(cls.key, "blocked", "未确认返回大世界", attempts=0)

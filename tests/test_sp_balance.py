@@ -6,10 +6,10 @@ from unittest.mock import Mock, patch
 from garden_pilot.sp import engine_config
 
 engine_config.prepare_paths()
-from sp_engine.daily_observation import Balance, parse_balance, Word
-from sp_engine.daily_flow import failure, reward_budget
-from sp_engine.daily_flow.modules import coffee_idle, coffee_reward as coffee, energy_refill
-from sp_engine.daily_flow.modules import training_vision, garden_weekly_review
+from garden_pilot.sp.engine.daily_observation import Balance, parse_balance, Word
+from garden_pilot.sp.engine.daily_flow import failure, reward_budget
+from garden_pilot.sp.engine.daily_flow.modules import coffee_idle, coffee_reward as coffee, energy_refill
+from garden_pilot.sp.engine.daily_flow.modules import training_vision, garden_weekly_review
 
 
 class VariableBalanceTests(unittest.TestCase):

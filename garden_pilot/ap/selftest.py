@@ -14,18 +14,33 @@ from ..selftest_kit import qt_app as _qt_app
 
 
 def check_ap_assets() -> None:
-    from garden_pilot.ap.assets import ASSETS_DIR, VENDOR_DIR, VENDOR_ENGINE_DIR, ap_assets_ready
+    from garden_pilot.ap.assets import ASSETS_DIR, ENGINE_SOURCE_DIR, I18N_DIR, LICENSES_DIR, ap_assets_ready
 
     assert ap_assets_ready()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "onetime" / "daily_task.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "onetime" / "home_daily_task.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "onetime" / "commission_daily_task.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "onetime" / "claim_daily_task.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "tasks" / "onetime" / "home_order_task.py").is_file()
-    assert (VENDOR_ENGINE_DIR / "compat_child_session" / "__init__.py").is_file()
-    assert (VENDOR_DIR / "_shims" / "json5.py").is_file()
-    assert (VENDOR_DIR / "LICENSE").is_file()
-    assert (VENDOR_DIR / "NOTICE.md").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "daily_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "home_daily_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "commission_daily_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "claim_daily_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "home_inventory_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "shiny_treasure_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "home_production.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "home" / "travel.py").is_file()
+    # 旧版「一键家园订单 / 自动买种子」独立任务已并入家园每日与制作出售。
+    assert not (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "home_order_task.py").exists()
+    assert not (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "seed_shop_task.py").exists()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "weekly_task.py").is_file()
+    templates = ASSETS_DIR / "templates"
+    for name in (
+        "commission_star_check_1920x1080_990_1008.png",
+        "commission_wange_check_1920x1080_1625_880.png",
+        "commission_crisis_check_1920x1080_1425_850.png",
+    ):
+        assert (templates / name).is_file(), name
+    assert (ENGINE_SOURCE_DIR / "compat_child_session" / "__init__.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "_shims" / "json5.py").is_file()
+    assert (I18N_DIR / "zh_CN" / "LC_MESSAGES" / "gardenpilot.mo").is_file()
+    assert (LICENSES_DIR / "LICENSE").is_file()
+    assert (LICENSES_DIR / "NOTICE.md").is_file()
     assert len(list((ASSETS_DIR / "templates").glob("*.png"))) >= 50
     from garden_pilot.ap.launcher import LOGIN_TEMPLATE, MAIN_TEMPLATE
 
@@ -36,13 +51,31 @@ def check_ap_assets() -> None:
 
 
 def check_ap_settings() -> None:
+    from garden_pilot.ap import boss_rotation
     from garden_pilot.ap.settings import (
+        BOSS_COMMISSION_STAGES,
+        COMMISSION_DIFFICULTY_MAX,
         CORE_TASK_KEYS,
+        CRISIS_LIMITED_BASELINE_WEEK,
+        CRISIS_LIMITED_DEFAULT_NAMES,
+        CRISIS_LIMITED_MULTIPLIERS,
+        CRISIS_PERMANENT_BOSSES,
+        CROP_KEYS,
         DAILY_TASK_KEYS,
+        DEFAULT_CRAFT_ITEMS,
+        DEFAULT_HOME_CROP_RATIOS,
+        DEFAULT_SALE_ITEMS,
+        DIFFICULTY_LABELS,
         EXTRA_TASK_KEYS,
+        MAX_DIFFICULTY,
         SEED_KEYS,
+        WANGE_STAGES,
         ApSettings,
+        SettingsError,
+        crisis_limited_multipliers,
+        difficulty_label,
         load_settings,
+        normalize_boss_order,
         save_settings,
     )
 
@@ -50,27 +83,91 @@ def check_ap_settings() -> None:
         "ap_home_daily",
         "ap_commission_daily",
         "ap_claim_daily",
-        "ap_home_order",
+        "ap_home_production",
     )
     assert CORE_TASK_KEYS == ("ap_commission_daily",)
     assert EXTRA_TASK_KEYS == (
         "ap_home_daily",
         "ap_claim_daily",
-        "ap_home_order",
+        "ap_home_production",
     )
     assert len(SEED_KEYS) == 12
+    assert len(CROP_KEYS) == 12
+    # 默认制作/出售清单与 ok-ap 一致：两道菜（优先高品质食材）及全部星级产物。
+    assert DEFAULT_CRAFT_ITEMS == (-18202002, -18203602)
+    assert DEFAULT_SALE_ITEMS == (9001401, 9001402, 9001403, 9001404, 9001405,
+                                  9002601, 9002602, 9002603, 9002604, 9002605)
+    assert BOSS_COMMISSION_STAGES == (
+        "无惧之战砧",
+        "凋零的挽歌",
+        "温和的雷鸣",
+        "深巢梦魇",
+        "林间幻梦",
+        "吞噬之渊",
+        "焚灼之域",
+    )
+    assert normalize_boss_order("不是列表") == []
+    assert normalize_boss_order(
+        ["凋零的挽歌", "银光闪闪", "凋零的挽歌", "不存在", "无惧之战砧"]
+    ) == ["凋零的挽歌", "无惧之战砧"]
     defaults = ApSettings()
     assert defaults.daily_tasks == ["ap_commission_daily"]
     assert defaults.extra_tasks == [
         "ap_home_daily",
         "ap_claim_daily",
-        "ap_home_order",
+        "ap_home_production",
     ]
     assert defaults.home_auto_buy_seeds is False
-    assert defaults.home_auto_add_seeds is False
-    assert defaults.home_shiny_treasure is False
+    assert defaults.home_seed_limits == {name: 1000 for name in SEED_KEYS}
+    assert defaults.home_adjust_farm is False
+    assert defaults.home_crop_ratios == DEFAULT_HOME_CROP_RATIOS
+    assert defaults.home_orders is False
+    assert defaults.order_submit_normal is False
+    assert defaults.order_refresh_insufficient is False
+    assert defaults.order_use_kiln is False
+    assert defaults.home_craft is False
+    assert defaults.home_craft_items == {str(item): 0 for item in DEFAULT_CRAFT_ITEMS}
+    assert defaults.home_sell is False
+    assert defaults.home_sale_items == [str(item) for item in DEFAULT_SALE_ITEMS]
+    assert defaults.home_sell_increased_only is True
+    assert defaults.home_timed_collect_sell is True
+    assert defaults.home_sell_lead_minutes == 30
     assert defaults.commission_target == "银光闪闪"
-    assert defaults.order_auto_craft is True
+    assert defaults.commission_boss_order == []
+    assert defaults.commission_difficulty == 0
+    assert DIFFICULTY_LABELS == ("I", "II", "III", "IV", "V", "VI")
+    assert MAX_DIFFICULTY == 6
+    assert COMMISSION_DIFFICULTY_MAX == {
+        "daily_material": 6,
+        "daily_boss": 6,
+        "daily_equipment": 5,
+    }
+    assert difficulty_label(1) == "I" and difficulty_label(6) == "VI"
+    # 周常独立任务默认值：往厄残影三副本与 6 档难度、危机讨伐常驻目标与两个限时本名称。
+    assert WANGE_STAGES == ("暗焰兽", "双翼之舞", "灾陨者")
+    assert len(CRISIS_PERMANENT_BOSSES) == 10
+    assert CRISIS_PERMANENT_BOSSES[0] == "白费了阳光"
+    assert CRISIS_PERMANENT_BOSSES[-1] == "……本来想捡海草"
+    assert CRISIS_LIMITED_DEFAULT_NAMES == ("拿它们热身", "已确认目标")
+    assert CRISIS_LIMITED_MULTIPLIERS == (3, 2)
+    assert CRISIS_LIMITED_BASELINE_WEEK.isoformat() == "2026-12-28"
+    from datetime import datetime
+
+    # 限时本倍率按周交替：基准周 3+2，下一周 2+3，周一 05:00 换周。
+    assert crisis_limited_multipliers(datetime(2026, 12, 31, 12, 0)) == (3, 2)
+    assert crisis_limited_multipliers(datetime(2027, 1, 3, 23, 0)) == (3, 2)
+    assert crisis_limited_multipliers(datetime(2027, 1, 4, 5, 1)) == (2, 3)
+    assert crisis_limited_multipliers(datetime(2027, 1, 11, 5, 1)) == (3, 2)
+    assert defaults.weekly_wange_target == "暗焰兽"
+    assert defaults.weekly_wange_difficulty == 0
+    assert not hasattr(defaults, "weekly_wange_in_game_auto")
+    assert defaults.weekly_wange_test_no_claim is False
+    assert defaults.weekly_crisis_target == "白费了阳光"
+    assert defaults.weekly_crisis_limited_first == "拿它们热身"
+    assert defaults.weekly_crisis_limited_second == "已确认目标"
+    assert not hasattr(defaults, "weekly_crisis_in_game_auto")
+    assert not hasattr(defaults, "commission_in_game_auto")
+    assert defaults.weekly_crisis_test_no_claim is False
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "ap.json"
         loaded = load_settings(path)
@@ -78,25 +175,85 @@ def check_ap_settings() -> None:
         assert path.is_file()
         custom = ApSettings(
             daily_tasks=["ap_commission_daily", "ap_home_daily", "bogus"],
-            extra_tasks=["ap_home_daily", "ap_home_order", "bogus"],
+            extra_tasks=["ap_home_daily", "ap_home_production", "bogus"],
             home_auto_buy_seeds=1,
-            home_seeds=["红茄种子", "不存在"],
-            home_auto_add_seeds=True,
-            home_shiny_treasure=True,
-            commission_target="祖灵战歌",
-            commission_in_game_auto=True,
+            home_seed_limits={"红茄种子": 25, "云棉种子": 0, "不存在": 1},
+            home_orders=True,
             order_submit_normal=True,
+            order_refresh_insufficient=True,
             order_use_kiln=True,
-            order_auto_craft=False,
+            home_craft=True,
+            home_craft_items={"-18202002": 4, "-18203602": 0},
+            home_sell=True,
+            home_sale_items=["9001401", "9002605"],
+            home_sell_increased_only=False,
+            home_timed_collect_sell=False,
+            home_sell_lead_minutes=45,
+            commission_target="凋零的挽歌",
+            commission_boss_order=["凋零的挽歌", "银光闪闪", "无惧之战砧", "凋零的挽歌"],
+            commission_difficulty=6,
         )
         save_settings(custom, path)
         loaded = load_settings(path)
         assert loaded.daily_tasks == ["ap_commission_daily"]
-        assert loaded.extra_tasks == ["ap_home_daily", "ap_home_order"]
+        assert loaded.extra_tasks == ["ap_home_daily", "ap_home_production"]
         assert loaded.home_auto_buy_seeds is True
-        assert loaded.home_seeds == ["红茄种子"]
-        assert loaded.commission_target == "祖灵战歌"
-        assert loaded.order_auto_craft is False
+        assert loaded.home_seed_limits["红茄种子"] == 25
+        assert loaded.home_seed_limits["云棉种子"] == 0
+        assert loaded.home_seed_limits["金麦种子"] == 0
+        assert loaded.home_orders is True and loaded.order_submit_normal is True
+        assert loaded.order_refresh_insufficient is True and loaded.order_use_kiln is True
+        assert loaded.home_craft is True
+        assert loaded.home_craft_items == {"-18202002": 4, "-18203602": 0}
+        assert loaded.home_sell is True and loaded.home_sale_items == ["9001401", "9002605"]
+        assert loaded.home_sell_increased_only is False and loaded.home_timed_collect_sell is False
+        assert loaded.home_sell_lead_minutes == 45
+        assert loaded.commission_target == "凋零的挽歌"
+        assert loaded.commission_boss_order == ["凋零的挽歌", "无惧之战砧"]
+        assert loaded.commission_difficulty == 6
+        # 难度超出 0~6 或类型不对时非严格模式回落 0，严格模式报错。
+        path.write_text('{"commission_difficulty": 99}', encoding="utf-8")
+        assert load_settings(path).commission_difficulty == 0
+        try:
+            load_settings(path, strict=True)
+        except SettingsError:
+            pass
+        else:
+            raise AssertionError("超范围委托难度应报配置错误")
+        path.write_text('{"commission_difficulty": "VI"}', encoding="utf-8")
+        assert load_settings(path).commission_difficulty == 0
+        # 旧配置只选了一个首领关卡：读取时迁成只含该关卡的顺序。
+        path.write_text('{"commission_target": "无惧之战砧"}', encoding="utf-8")
+        legacy_boss = load_settings(path)
+        assert legacy_boss.commission_target == "无惧之战砧"
+        assert legacy_boss.commission_boss_order == ["无惧之战砧"]
+        # 顺序第一项与单选的委托目标保持一致。
+        path.write_text(
+            '{"commission_target": "凋零的挽歌", "commission_boss_order": '
+            '["温和的雷鸣", "银光闪闪", "无惧之战砧", "温和的雷鸣"]}',
+            encoding="utf-8",
+        )
+        reordered = load_settings(path)
+        assert reordered.commission_boss_order == ["温和的雷鸣", "无惧之战砧"]
+        assert reordered.commission_target == "温和的雷鸣"
+        # 非首领目标时保留首领顺序但不用于本轮委托。
+        path.write_text(
+            '{"commission_target": "银光闪闪", "commission_boss_order": ["凋零的挽歌"]}',
+            encoding="utf-8",
+        )
+        kept = load_settings(path)
+        assert kept.commission_target == "银光闪闪"
+        assert kept.commission_boss_order == ["凋零的挽歌"]
+        with tempfile.TemporaryDirectory() as folder:
+            state_path = Path(folder) / "ap_boss_rotation.json"
+            assert boss_rotation.load_state(state_path) == {"next": "", "day": "", "days": {}}
+            state = boss_rotation.record_clear(
+                ["凋零的挽歌", "无惧之战砧"], "凋零的挽歌", path=state_path
+            )
+            assert state["next"] == "无惧之战砧"
+            assert boss_rotation.resolve_start(["凋零的挽歌", "无惧之战砧"], state) == "无惧之战砧"
+            assert boss_rotation.resolve_start(["温和的雷鸣"], state) == "温和的雷鸣"
+            assert boss_rotation.today_fought(["凋零的挽歌", "无惧之战砧"], state) == ["凋零的挽歌"]
         # 旧版只有一个 daily_tasks 列表：读取时自动拆成核心任务与附加任务。
         path.write_text(
             '{"daily_tasks": ["ap_commission_daily", "ap_home_daily"]}',
@@ -111,18 +268,123 @@ def check_ap_settings() -> None:
         )
         legacy = load_settings(path)
         assert legacy.daily_tasks == []
-        assert legacy.extra_tasks == ["ap_home_daily", "ap_home_order"]
+        assert legacy.extra_tasks == ["ap_home_daily", "ap_home_production"]
+        # 旧版家园设置迁移：买种子勾选/门槛 -> 逐种子库存上限，添加种子 -> 调整耕作小屋，
+        # 一键家园订单 / 自动制作 -> 家园订单与制作开关。
+        import json as _json
+
+        path.write_text(
+            _json.dumps(
+                {
+                    "extra_tasks": ["ap_home_daily", "ap_home_order"],
+                    "home_auto_buy_seeds": True,
+                    "home_seeds": ["红茄种子"],
+                    "home_seed_threshold": 35,
+                    "home_auto_add_seeds": True,
+                    "order_submit_normal": True,
+                    "order_use_kiln": False,
+                    "order_auto_craft": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        legacy_home = load_settings(path)
+        assert legacy_home.extra_tasks == ["ap_home_daily", "ap_home_production"]
+        assert legacy_home.home_seed_limits["红茄种子"] == 35
+        assert legacy_home.home_seed_limits["金麦种子"] == 0
+        assert legacy_home.home_adjust_farm is True
+        assert legacy_home.home_orders is True and legacy_home.home_craft is True
+        assert legacy_home.home_sell is False
+        assert legacy_home.order_submit_normal is True
+        # 新键非法时严格模式报错，非严格模式回落默认并关闭对应开关。
+        path.write_text(_json.dumps({"home_seed_limits": {"金麦种子": -1}}), encoding="utf-8")
+        assert load_settings(path).home_auto_buy_seeds is False
+        for raw, key in (
+            ({"home_seed_limits": {"金麦种子": -1}}, "种子库存"),
+            ({"home_craft_items": {"999": 1}}, "制作清单"),
+            ({"home_craft_items": {"-18202002": -1}}, "制作清单"),
+            ({"home_sale_items": ["999"]}, "出售清单"),
+            ({"home_sale_items": ["9001401", "9001401"]}, "出售清单"),
+            ({"home_sell_lead_minutes": 0}, "提前出售分钟数"),
+            ({"home_sell_lead_minutes": 1441}, "提前出售分钟数"),
+        ):
+            path.write_text(
+                _json.dumps({"daily_tasks": [], "extra_tasks": [], **raw}),
+                encoding="utf-8",
+            )
+            try:
+                load_settings(path, strict=True)
+            except SettingsError as exc:
+                assert key in str(exc), (raw, str(exc))
+            else:
+                raise AssertionError(f"非法家园配置应报错：{raw}")
+        path.write_text(
+            _json.dumps(
+                {"daily_tasks": [], "extra_tasks": [],
+                 "home_craft_items": {"999": 1}, "home_sale_items": ["999"], "home_sell_lead_minutes": 0,
+                 "home_craft": True, "home_sell": True}
+            ),
+            encoding="utf-8",
+        )
+        relaxed = load_settings(path)
+        assert relaxed.home_craft is False and relaxed.home_sell is False
+        assert relaxed.home_craft_items == {str(item): 0 for item in DEFAULT_CRAFT_ITEMS}
+        assert relaxed.home_sale_items == [str(item) for item in DEFAULT_SALE_ITEMS]
+        assert relaxed.home_sell_lead_minutes == 30
         path.write_text('{"home_auto_buy_seeds": "false", "commission_target": "未知"}', encoding="utf-8")
         loaded = load_settings(path)
         assert loaded.home_auto_buy_seeds is False
         assert loaded.commission_target == ""
         path.write_text("not json", encoding="utf-8")
         assert load_settings(path) == defaults
+        # 旧版的游戏内自动战斗开关已移除：配置里残留的键读取时忽略。
+        path.write_text(
+            '{"commission_in_game_auto": true, "weekly_wange_in_game_auto": true, '
+            '"weekly_crisis_in_game_auto": true}',
+            encoding="utf-8",
+        )
+        assert load_settings(path) == defaults
+        # 周常：往厄残影副本/难度与危机讨伐目标的读写与失效回落。
+        weekly = ApSettings(
+            weekly_wange_target="灾陨者",
+            weekly_wange_difficulty=6,
+            weekly_wange_test_no_claim=True,
+            weekly_crisis_target="卷土重来",
+            weekly_crisis_limited_first="限时本甲",
+            weekly_crisis_limited_second=" 限时本乙 ",
+            weekly_crisis_test_no_claim=True,
+        )
+        path.unlink()
+        save_settings(weekly, path)
+        loaded = load_settings(path, strict=True)
+        assert loaded.weekly_wange_target == "灾陨者"
+        assert loaded.weekly_wange_difficulty == 6
+        assert loaded.weekly_wange_test_no_claim is True
+        assert loaded.weekly_crisis_target == "卷土重来"
+        assert loaded.weekly_crisis_limited_first == "限时本甲"
+        assert loaded.weekly_crisis_limited_second == "限时本乙"
+        assert loaded.weekly_crisis_test_no_claim is True
+        path.write_text(
+            '{"weekly_wange_target": "不存在", "weekly_crisis_target": "银光闪闪", '
+            '"weekly_wange_difficulty": 0}',
+            encoding="utf-8",
+        )
+        loaded = load_settings(path)
+        assert loaded.weekly_wange_target == ""
+        assert loaded.weekly_crisis_target == ""
+        path.write_text('{"weekly_wange_difficulty": 7}', encoding="utf-8")
+        assert load_settings(path).weekly_wange_difficulty == 0
+        try:
+            load_settings(path, strict=True)
+        except SettingsError:
+            pass
+        else:
+            raise AssertionError("超范围往厄残影难度应报配置错误")
 
 
 def check_ap_engine() -> None:
     from garden_pilot.ap import engine_config, runtime
-    from garden_pilot.ap.settings import ApSettings
+    from garden_pilot.ap.settings import SEED_KEYS, ApSettings
 
     engine_config.prepare_paths()
     config = engine_config.build_engine_config()
@@ -133,14 +395,24 @@ def check_ap_engine() -> None:
     assert config["windows"]["exe"] == ["AzurPromilia.exe", "AzurPromiliaJP.exe"]
     assert config["windows"]["hwnd_class"] == "UnityWndClass"
     assert len(config["onetime_tasks"]) >= 8
-    assert config["my_app"] == ["ap_engine.globals", "Globals"]
+    assert config["my_app"] == ["garden_pilot.ap.engine.globals", "Globals"]
 
     for key in engine_config.TASK_CLASSES:
         task_class = engine_config.load_task_class(key)
         assert task_class is not None
+    for key in ("ap_weekly_wange", "ap_weekly_crisis"):
+        assert key in engine_config.TASK_CLASSES
+        assert engine_config.load_task_class(key).__name__ in ("WeeklyWangeTask", "WeeklyCrisisTask")
+    assert engine_config.TASK_CLASSES["ap_weekly_wange_unlock"][1:] == (
+        "WeeklyWangeUnlockTask",
+        "往厄残影解锁难度",
+    )
+    assert engine_config.load_task_class("ap_weekly_wange_unlock").__name__ == "WeeklyWangeUnlockTask"
+    registered = {name for _module, name in engine_config.ONETIME_TASKS}
+    assert {"WeeklyWangeTask", "WeeklyCrisisTask", "WeeklyWangeUnlockTask"} <= registered
 
-    from ap_engine.data.char_templates import BUILTIN_CHAR_PORTRAITS_DIR, load_builtin_char_templates
-    from ap_engine.image.team_portraits import PORTRAIT_SIZE, portrait_score
+    from garden_pilot.ap.engine.data.char_templates import BUILTIN_CHAR_PORTRAITS_DIR, load_builtin_char_templates
+    from garden_pilot.ap.engine.image.team_portraits import PORTRAIT_SIZE, portrait_score
     import json
 
     portraits = load_builtin_char_templates()
@@ -149,7 +421,7 @@ def check_ap_engine() -> None:
     assert all(p.image.shape == (PORTRAIT_SIZE, PORTRAIT_SIZE, 4) for p in portraits)
     assert all(portrait_score(p.image[:, :, :3], p.image) > .99 for p in portraits)
 
-    from ap_engine.core.base_game_task import BaseGameTask
+    from garden_pilot.ap.engine.core.base_game_task import BaseGameTask
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -171,57 +443,224 @@ def check_ap_engine() -> None:
         daily_tasks=["ap_commission_daily"],
         extra_tasks=["ap_home_daily", "ap_claim_daily"],
         home_auto_buy_seeds=True,
-        home_seeds=["红茄种子", "云棉种子"],
-        home_auto_add_seeds=True,
-        home_shiny_treasure=True,
-        commission_in_game_auto=True,
+        home_seed_limits={"红茄种子": 20, "云棉种子": 1000},
+        home_orders=True,
         order_submit_normal=True,
+        order_refresh_insufficient=True,
         order_use_kiln=True,
-        order_auto_craft=False,
+        home_craft=True,
+        home_craft_items={"-18202002": 3, "-18203602": 0},
+        home_sell=True,
+        home_sale_items=["9001401", "9002605"],
+        home_sell_increased_only=False,
+        home_timed_collect_sell=True,
+        home_sell_lead_minutes=45,
     )
     configs = runtime.task_configs(settings)
     daily = configs["DailyTask"]
     # 核心一键日常只跑委托每日；附加任务由各自任务类执行。
     assert daily["委托每日"] is True
     assert daily["家园每日"] is False
-    assert daily["每日收菜"] is False and daily["一键家园订单"] is False
+    assert daily["每日收菜"] is False and daily["等待制作出售"] is False
     assert daily["更新背包库存"] is False
     assert daily["生成汇总文件"] is False and daily["自动打开汇总文件"] is False
     without_core = runtime.task_configs(ApSettings(daily_tasks=[], extra_tasks=["ap_home_daily"]))
     assert without_core["DailyTask"]["委托每日"] is False
     home = configs["HomeDailyTask"]
-    assert home["自动孵蛋"] is False
-    assert home["自动买种子"] is True and home["自动添加种子"] is True
-    assert home["闪亮奇珍"] is True
-    seeds = configs["SeedShopTask"]
-    assert seeds["红茄种子"] is True and seeds["云棉种子"] is True
-    assert seeds["金麦种子"] is False
-    assert configs["CommissionDailyTask"]["使用游戏内自动战斗"] is True
+    assert home["自动买种子"] is True
+    assert home["红茄种子"] == 20 and home["云棉种子"] == 1000 and home["金麦种子"] == 0
+    assert home["调整耕作小屋"] is False and home["产物比例"]["金麦"] == 9
+    assert home["家园订单"] is True and home["提交普通订单"] is True
+    assert home["刷新材料不足订单"] is True and home["使用元素石炉转换"] is True
+    assert home["制作"] is True and home["出售"] is True
+    assert home["仅涨价时出售"] is False and home["定时收菜出售"] is True
+    assert home["提前出售分钟数"] == 45
+    assert home["制作清单"] == [{"item": -18202002, "reserve": 3}, {"item": -18203602, "reserve": 0}]
+    assert home["出售清单"] == [{"item": 9001401}, {"item": 9002605}]
+    assert not {"自动孵蛋", "闪亮奇珍", "自动添加种子"} & set(home)
+    from garden_pilot.ap.engine.tasks.daily.home_config import HomeSettings
+
+    parsed = HomeSettings.read(home)
+    assert parsed.orders and parsed.ordinary and parsed.refresh_ordinary and parsed.kiln
+    assert parsed.crafts == ((-18202002, 3), (-18203602, 0))
+    assert parsed.policy == "always" and parsed.sale_items == (9001401, 9002605)
+    assert parsed.minutes_before_reset == 45
+    assert parsed.limits["红茄种子"] == 20 and parsed.limits["云棉种子"] == 1000
+    production = configs["HomeProductionTask"]
+    assert production["等待回访时关闭游戏"] is False and production["关闭游戏等待分钟数"] == 30
+    assert configs["ShinyTreasureTask"] == {"Exit After Task": False}
+    assert "HomeOrderTask" not in configs and "SeedShopTask" not in configs
+    default_home = runtime.task_configs(ApSettings())["HomeDailyTask"]
+    assert default_home["自动买种子"] is False and default_home["家园订单"] is False
+    assert default_home["制作"] is False and default_home["出售"] is False
+    parsed_default = HomeSettings.read(default_home)
+    assert parsed_default.policy is None and parsed_default.crafts == () and parsed_default.limits == {}
+    # 自动战斗固定由脚本完成；不提供游戏内自动战斗配置。
+    assert configs["CommissionDailyTask"]["使用游戏内自动战斗"] is False
+    assert configs["CommissionDailyTask"]["委托难度"] == 0
+    assert runtime.task_configs(ApSettings(commission_difficulty=6))["CommissionDailyTask"]["委托难度"] == 6
+    assert configs["CommissionDailyTask"]["首领挑战顺序"] == []
+    assert configs["CommissionDailyTask"]["首领挑战起始"] == ""
+    assert configs["CommissionDailyTask"]["首领挑战进度文件"] == ""
+    # 首领挑战按顺序轮换：配置顺序、本轮起点（沿用进度文件里的下一关）与进度文件路径。
+    from garden_pilot.ap import boss_rotation
+
+    original_store = boss_rotation.STORE_PATH
+    with tempfile.TemporaryDirectory() as folder:
+        state_path = Path(folder) / "ap_boss_rotation.json"
+        boss_rotation.STORE_PATH = state_path
+        try:
+            boss_settings = ApSettings(
+                commission_target="凋零的挽歌",
+                commission_boss_order=["凋零的挽歌", "无惧之战砧", "凋零的挽歌", "银光闪闪"],
+            )
+            boss_config = runtime.task_configs(boss_settings)["CommissionDailyTask"]
+            assert boss_config["选择委托"] == "凋零的挽歌"
+            assert boss_config["首领挑战顺序"] == ["凋零的挽歌", "无惧之战砧"]
+            assert boss_config["首领挑战起始"] == "凋零的挽歌"
+            assert boss_config["首领挑战进度文件"] == str(state_path)
+            boss_rotation.record_clear(["凋零的挽歌", "无惧之战砧"], "凋零的挽歌", path=state_path)
+            next_config = runtime.task_configs(boss_settings)["CommissionDailyTask"]
+            assert next_config["首领挑战起始"] == "无惧之战砧"
+            # 非首领目标不启用首领轮换。
+            other = runtime.task_configs(
+                ApSettings(
+                    commission_target="银光闪闪",
+                    commission_boss_order=["凋零的挽歌", "无惧之战砧"],
+                )
+            )["CommissionDailyTask"]
+            assert other["首领挑战顺序"] == []
+            assert other["首领挑战起始"] == ""
+            assert other["首领挑战进度文件"] == ""
+        finally:
+            boss_rotation.STORE_PATH = original_store
     # 每日收菜不删除已读邮件：固定关闭上游默认开启的「删除已读邮件」。
     assert configs["ClaimDailyTask"]["删除已读邮件"] is False
-    assert configs["HomeOrderTask"]["提交普通订单"] is True
-    assert configs["HomeOrderTask"]["自动开始制作并提交"] is False
+    # 周常独立任务：配置键映射与测试模式。
+    weekly = configs["WeeklyWangeTask"]
+    assert weekly["选择副本"] == "暗焰兽"
+    assert weekly["委托难度"] == 0
+    assert weekly["使用游戏内自动战斗"] is False
+    assert weekly["测试模式（不消耗体力）"] is False
+    assert weekly["测试模式（不领取奖励）"] is False
+    crisis = configs["WeeklyCrisisTask"]
+    assert crisis["常驻目标"] == "白费了阳光"
+    assert crisis["限时目标一"] == "拿它们热身" and crisis["限时目标二"] == "已确认目标"
+    assert crisis["使用游戏内自动战斗"] is False
+    assert crisis["测试模式（不消耗道具）"] is False
+    assert crisis["测试模式（不领取奖励）"] is False
+    custom_weekly = runtime.task_configs(
+        ApSettings(
+            weekly_wange_target="双翼之舞",
+            weekly_wange_difficulty=6,
+            weekly_wange_test_no_claim=True,
+            weekly_crisis_target="太烫了，但我想吃",
+            weekly_crisis_limited_first="限时本甲",
+            weekly_crisis_limited_second="限时本乙",
+            weekly_crisis_test_no_claim=True,
+        ),
+        test_mode=True,
+    )
+    assert custom_weekly["WeeklyWangeTask"]["选择副本"] == "双翼之舞"
+    assert custom_weekly["WeeklyWangeTask"]["委托难度"] == 6
+    assert custom_weekly["WeeklyWangeTask"]["使用游戏内自动战斗"] is False
+    assert custom_weekly["WeeklyWangeTask"]["测试模式（不消耗体力）"] is True
+    assert custom_weekly["WeeklyWangeTask"]["测试模式（不领取奖励）"] is True
+    assert custom_weekly["WeeklyCrisisTask"]["常驻目标"] == "太烫了，但我想吃"
+    assert custom_weekly["WeeklyCrisisTask"]["限时目标一"] == "限时本甲"
+    assert custom_weekly["WeeklyCrisisTask"]["限时目标二"] == "限时本乙"
+    assert custom_weekly["WeeklyCrisisTask"]["测试模式（不消耗道具）"] is True
+    assert custom_weekly["WeeklyCrisisTask"]["测试模式（不领取奖励）"] is True
+    assert configs["WeeklyWangeUnlockTask"] == {
+        "使用游戏内自动战斗": False,
+        "Exit After Task": False,
+    }
+    assert runtime.task_configs(ApSettings())["WeeklyCrisisTask"]["使用游戏内自动战斗"] is False
+    assert runtime.task_configs(ApSettings())["WeeklyWangeUnlockTask"]["使用游戏内自动战斗"] is False
     for values in configs.values():
         assert values["Exit After Task"] is False
 
-    # 没有勾选种子时自动买种子不启用。
-    no_seed = runtime.task_configs(ApSettings(home_auto_buy_seeds=True, home_seeds=[]))
+    # 脚本自动战斗沿用上游自动战斗的默认证据阈值，入场自动锁定目标，不提供配置。
+    from unittest.mock import patch
+
+    from garden_pilot.ap.engine.tasks.onetime import commission_daily_task as commission_mod
+
+    assert (
+        commission_mod.AUTO_COMBAT_RED_THRESHOLD,
+        commission_mod.AUTO_COMBAT_EXIT_RED_THRESHOLD,
+        commission_mod.AUTO_COMBAT_BAR_FILL,
+        commission_mod.AUTO_COMBAT_DETECT_TIMER,
+    ) == (1.0, 0.7, 0.55, True)
+    seen = []
+
+    def fake_battle_visible(frame, bar_threshold=0.55, red_threshold=1.0, detect_timer=True):
+        seen.append((frame, bar_threshold, red_threshold, detect_timer))
+        return True
+
+    class ProbeTask(commission_mod.CommissionDailyTask):
+        frame = "frame-1"
+
+    probe_task = object.__new__(ProbeTask)
+    with patch.object(commission_mod, "Combat") as combat_cls, patch.object(
+        commission_mod, "battle_visible", fake_battle_visible
+    ):
+        combat_cls.return_value = "combat"
+        assert probe_task._new_auto_combat() == "combat"
+        kwargs = combat_cls.call_args.kwargs
+        assert kwargs["auto_lock_by_default"] is True
+        assert kwargs["battle_visible"]() is True
+        assert kwargs["keep_battle_visible"]() is True
+    assert seen == [
+        ("frame-1", 0.55, 1.0, True),
+        ("frame-1", 0.55, 0.7, True),
+    ]
+
+    # 所有种子库存上限都为 0 时自动买种子不启用。
+    no_seed = runtime.task_configs(
+        ApSettings(home_auto_buy_seeds=True, home_seed_limits={name: 0 for name in SEED_KEYS})
+    )
     assert no_seed["HomeDailyTask"]["自动买种子"] is False
-    assert all(value is False for value in no_seed["SeedShopTask"].values())
+    assert no_seed["HomeDailyTask"]["金麦种子"] == 0
 
 
 def check_ap_page() -> None:
-    from garden_pilot.ap.settings import ApSettings
-    from garden_pilot.ap.ui import ApPage, daily as ap_daily_ui
+    from PySide6.QtCore import Qt
+
+    from garden_pilot.ap import boss_rotation
+    from garden_pilot.ap.settings import DEFAULT_HOME_CROP_RATIOS, DEFAULT_SALE_ITEMS, ApSettings
+    from garden_pilot.ap.ui import ApPage, daily as ap_daily_ui, home as ap_home_ui, weekly as ap_weekly_ui
     from garden_pilot.ap.ui.daily import ApDailyRunPage
     from garden_pilot.ap.ui.home import ApHomePage
 
     app = _qt_app()
     saved: list[ApSettings] = []
+    current = {"settings": ApSettings()}
+
+    def fake_save(settings: ApSettings) -> None:
+        saved.append(settings)
+        current["settings"] = settings
+
     original_load = ap_daily_ui.load_settings
     original_save = ap_daily_ui.save_settings
-    ap_daily_ui.load_settings = lambda: ApSettings()
-    ap_daily_ui.save_settings = lambda settings: saved.append(settings)
+    original_weekly_load = ap_weekly_ui.load_settings
+    original_weekly_save = ap_weekly_ui.save_settings
+    original_home_load = ap_home_ui.load_settings
+    original_home_save = ap_home_ui.save_settings
+    original_store = boss_rotation.STORE_PATH
+    temp_dir = tempfile.TemporaryDirectory()
+    state_path = Path(temp_dir.name) / "ap_boss_rotation.json"
+    boss_rotation.STORE_PATH = state_path
+    ap_daily_ui.load_settings = lambda: current["settings"]
+    ap_daily_ui.save_settings = fake_save
+    ap_weekly_ui.load_settings = lambda: current["settings"]
+    ap_weekly_ui.save_settings = fake_save
+    ap_home_ui.load_settings = lambda: current["settings"]
+    # 家园页每次保存都会先读取临时当前设置再写回，避免触碰真实 config/ap.json。
+    def fake_home_save(new_settings: ApSettings) -> None:
+        saved.append(new_settings)
+        current["settings"] = new_settings
+
+    ap_home_ui.save_settings = fake_home_save
     page = ApPage()
     try:
         assert [button.text() for button in page.tab_buttons] == [
@@ -236,13 +675,55 @@ def check_ap_page() -> None:
             "ap_daily",
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order",
+            "ap_home_production",
         ]
         assert isinstance(page.daily, ApDailyRunPage)
         assert isinstance(page.home, ApHomePage)
         assert page.home.selected_keys() == ["ap_home_daily"]
-        assert page.weekly.selected_keys() == []
+        # 周常页：两个独立周常任务，默认选中往厄残影，可切换并保存设置。
+        assert page.weekly.selected_keys() == ["ap_weekly_wange"]
+        assert set(page.weekly.rows) == {"ap_weekly_wange", "ap_weekly_crisis"}
+        wange_options = page.weekly.wange_settings
+        assert wange_options.target_combo.currentData() == "暗焰兽"
+        assert [wange_options.target_combo.itemText(i) for i in range(3)] == [
+            "暗焰兽", "双翼之舞", "灾陨者",
+        ]
+        assert [wange_options.difficulty_combo.itemData(i) for i in range(7)] == [0, 1, 2, 3, 4, 5, 6]
+        wange_options.target_combo.setCurrentIndex(2)
+        assert saved[-1].weekly_wange_target == "灾陨者"
+        wange_options.difficulty_combo.setCurrentIndex(
+            wange_options.difficulty_combo.findData(6)
+        )
+        assert saved[-1].weekly_wange_difficulty == 6
+        assert not hasattr(wange_options, "auto_check")
+        assert not wange_options.no_claim_test_check.isChecked()
+        wange_options.no_claim_test_check.setChecked(True)
+        assert saved[-1].weekly_wange_test_no_claim is True
+        wange_options.no_claim_test_check.setChecked(False)
+        assert saved[-1].weekly_wange_test_no_claim is False
+        page.weekly.select_task("ap_weekly_crisis")
+        assert page.weekly.selected_keys() == ["ap_weekly_crisis"]
+        crisis_options = page.weekly.crisis_settings
+        assert crisis_options.target_combo.count() == 10
+        assert crisis_options.target_combo.currentData() == "白费了阳光"
+        crisis_options.target_combo.setCurrentIndex(
+            crisis_options.target_combo.findData("……本来想捡海草")
+        )
+        assert saved[-1].weekly_crisis_target == "……本来想捡海草"
+        crisis_options.limited_first_edit.setText("限时本甲")
+        crisis_options.limited_second_edit.setText(" 限时本乙 ")
+        assert saved[-1].weekly_crisis_limited_first == "限时本甲"
+        assert saved[-1].weekly_crisis_limited_second == "限时本乙"
+        assert not hasattr(crisis_options, "auto_check")
+        assert not crisis_options.no_claim_test_check.isChecked()
+        crisis_options.no_claim_test_check.setChecked(True)
+        assert saved[-1].weekly_crisis_test_no_claim is True
+        crisis_options.no_claim_test_check.setChecked(False)
+        assert saved[-1].weekly_crisis_test_no_claim is False
+        page.weekly.select_task("ap_weekly_wange")
+        assert page.weekly.selected_keys() == ["ap_weekly_wange"]
         options = page.daily.options
+        assert not hasattr(options, "commission_auto")
         assert page.daily.exit_after_check.isChecked()
         page.daily.exit_after_check.setChecked(False)
         assert saved[-1].exit_after_task is False
@@ -251,7 +732,7 @@ def check_ap_page() -> None:
         assert set(options.extra_checks) == {
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order",
+            "ap_home_production",
         }
         assert all(check.isChecked() for check in options.extra_checks.values())
         assert set(options.commission_checks) == {
@@ -267,15 +748,25 @@ def check_ap_page() -> None:
         )
         assert options.commission_combo.count() == 3
         assert options.commission_combo.currentData() == "银光闪闪"
+        assert options.boss_editor.isHidden()
+        assert not options.commission_combo_row.isHidden()
+        assert not options.commission_difficulty_box.isHidden()
+        assert options.commission_difficulty.count() == 7
+        assert options.commission_difficulty.currentData() == 0
+        assert "武备获取只有 I～V" in options.commission_difficulty_hint.text()
+        assert options.boss_progress.text() == "尚未勾选首领关卡。"
         assert options.selected_tasks() == [
             "ap_commission_daily",
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order",
+            "ap_home_production",
         ]
         assert "委托每日（基础材料 · 银光闪闪）" in options.summary_labels()
+        options.commission_difficulty.setCurrentIndex(options.commission_difficulty.findData(6))
+        assert saved[-1].commission_difficulty == 6
+        assert "委托每日（基础材料 · 银光闪闪 · 难度 VI）" in options.summary_labels()
         # 附加任务按配置切换：取消后不再出现在运行键里。
-        options.extra_checks["ap_home_order"].setChecked(False)
+        options.extra_checks["ap_home_production"].setChecked(False)
         assert options.selected_tasks() == [
             "ap_commission_daily",
             "ap_home_daily",
@@ -290,7 +781,7 @@ def check_ap_page() -> None:
             "ap_home_daily",
             "ap_claim_daily",
         ]
-        options.extra_checks["ap_home_order"].setChecked(True)
+        options.extra_checks["ap_home_production"].setChecked(True)
         # 委托分类互斥：勾选另一类会自动取消原分类并切换关卡列表。
         options.commission_checks["daily_boss"].setChecked(True)
         assert options.commission_checks["daily_boss"].isChecked()
@@ -299,21 +790,164 @@ def check_ap_page() -> None:
         assert options.commission_combo.currentData() == "无惧之战砧"
         assert saved and saved[-1].commission_target == "无惧之战砧"
         assert saved[-1].daily_tasks == ["ap_commission_daily"]
+        assert options.commission_difficulty.count() == 7
+        assert options.commission_difficulty.currentData() == 6
+        assert saved[-1].commission_difficulty == 6
+        assert "委托每日（首领挑战 · 无惧之战砧 · 难度 VI）" in options.summary_labels()
+
+        def boss_item(stage):
+            for row in range(options.boss_list.count()):
+                item = options.boss_list.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) == stage:
+                    return item
+            raise AssertionError(stage)
+
+        assert not options.boss_editor.isHidden()
+        assert options.commission_combo_row.isHidden()
+        assert options._boss_order() == ["无惧之战砧"]
+        assert saved[-1].commission_boss_order == ["无惧之战砧"]
+        assert "委托每日（首领挑战 · 无惧之战砧 · 难度 VI）" in options.summary_labels()
+        # 勾选多个首领并按上移 / 下移调整顺序，目标与顺序第一项同步。
+        boss_item("凋零的挽歌").setCheckState(Qt.CheckState.Checked)
+        boss_item("温和的雷鸣").setCheckState(Qt.CheckState.Checked)
+        assert options._boss_order() == ["无惧之战砧", "凋零的挽歌", "温和的雷鸣"]
+        assert saved[-1].commission_boss_order == ["无惧之战砧", "凋零的挽歌", "温和的雷鸣"]
+        assert saved[-1].commission_target == "无惧之战砧"
+        assert (
+            "委托每日（首领挑战 · 无惧之战砧→凋零的挽歌→温和的雷鸣（轮换） · 难度 VI）"
+            in options.summary_labels()
+        )
+        options.boss_list.setCurrentRow(options.boss_list.row(boss_item("凋零的挽歌")))
+        options._move_boss(-1)
+        assert options._boss_order() == ["凋零的挽歌", "无惧之战砧", "温和的雷鸣"]
+        assert saved[-1].commission_target == "凋零的挽歌"
+        assert boss_item("凋零的挽歌").text() == "1. 凋零的挽歌"
+        assert boss_item("无惧之战砧").text() == "2. 无惧之战砧"
+        assert boss_item("温和的雷鸣").text() == "3. 温和的雷鸣"
+        # 进度显示读取轮换进度文件：今日已打与下一次起点。
+        boss_rotation.record_clear(
+            ["凋零的挽歌", "无惧之战砧", "温和的雷鸣"], "凋零的挽歌", path=state_path
+        )
+        options.refresh_boss_progress()
+        assert "今日已打：凋零的挽歌 ×1" in options.boss_progress.text()
+        assert "下次从 无惧之战砧 开始" in options.boss_progress.text()
+        # 至少保留一个勾选的首领关卡；取消最后一个时自动恢复。
+        boss_item("温和的雷鸣").setCheckState(Qt.CheckState.Unchecked)
+        boss_item("无惧之战砧").setCheckState(Qt.CheckState.Unchecked)
+        assert options._boss_order() == ["凋零的挽歌"]
+        boss_item("凋零的挽歌").setCheckState(Qt.CheckState.Unchecked)
+        assert options._boss_order() == ["凋零的挽歌"]
+        assert saved[-1].commission_boss_order == ["凋零的挽歌"]
+        boss_item("无惧之战砧").setCheckState(Qt.CheckState.Checked)
+        assert options._boss_order() == ["凋零的挽歌", "无惧之战砧"]
         # 取消全部分类后不执行委托每日，附加任务仍作为独立任务运行。
         options.commission_checks["daily_boss"].setChecked(False)
         assert "ap_commission_daily" not in options.selected_tasks()
         assert saved[-1].daily_tasks == []
         assert options.commission_detail.isHidden()
+        assert saved[-1].commission_boss_order == ["凋零的挽歌", "无惧之战砧"]
         assert page.daily.selected_keys() == [
             "ap_home_daily",
             "ap_claim_daily",
-            "ap_home_order",
+            "ap_home_production",
         ]
         options.commission_checks["daily_material"].setChecked(True)
         assert "ap_commission_daily" in options.selected_tasks()
         assert options.commission_combo.currentData() == "银光闪闪"
         assert page.daily.selected_keys()[0] == "ap_daily"
-        assert len(page.home.seed_checks) == 12
+        assert options.commission_difficulty.currentData() == 6
+        assert options.commission_difficulty.count() == 7
+        # 武备获取只有 I～V 五档：已选 VI 时保留并按 V 执行，可改选 I～V。
+        options.commission_checks["daily_equipment"].setChecked(True)
+        assert options.commission_checks["daily_equipment"].isChecked()
+        assert options.commission_combo.currentData() == "苍雷之卫"
+        assert [
+            options.commission_difficulty.itemData(index)
+            for index in range(options.commission_difficulty.count())
+        ] == [0, 1, 2, 3, 4, 5, 6]
+        assert options.commission_difficulty.currentData() == 6
+        assert "武备获取只有 I～V" in options.commission_difficulty.itemText(6)
+        assert "委托每日（武备获取 · 苍雷之卫 · 难度 VI（按 V））" in options.summary_labels()
+        assert saved[-1].commission_difficulty == 6
+        options.commission_difficulty.setCurrentIndex(options.commission_difficulty.findData(5))
+        assert saved[-1].commission_difficulty == 5
+        assert "委托每日（武备获取 · 苍雷之卫 · 难度 V）" in options.summary_labels()
+        # 活动委托不显示难度条，也不改写已保存的难度。
+        options.commission_checks["event"].setChecked(True)
+        assert options.commission_checks["event"].isChecked()
+        assert not options.commission_checks["daily_equipment"].isChecked()
+        assert options.commission_difficulty_box.isHidden()
+        assert options.commission_combo.currentData() == "祖灵战歌"
+        assert saved[-1].commission_difficulty == 5
+        assert options.selected_tasks()[0] == "ap_commission_daily"
+        options.commission_checks["daily_material"].setChecked(True)
+        assert not options.commission_difficulty_box.isHidden()
+        assert options.commission_combo.currentData() == "银光闪闪"
+        assert options.commission_difficulty.currentData() == 5
+        # 家园每日页（参照 ok-ap）：五个分段、默认制作/出售清单与自动保存。
+        home_page = page.home
+        assert [home_page.tabs.tabText(i) for i in range(5)] == [
+            "1  买种子",
+            "2  调整耕作小屋",
+            "3  家园订单",
+            "4  制作",
+            "5  出售",
+        ]
+        assert len(home_page.seed_limits) == 12 and home_page.seed_limits["金麦种子"].value() == 1000
+        assert len(home_page.crop_ratios) == 12 and home_page.crop_ratios["金麦"].value() == 9
+        assert [key for key, _spin in home_page._craft_rows] == [-18202002, -18203602]
+        assert home_page._sale_items == list(DEFAULT_SALE_ITEMS)
+        assert home_page.order_refresh_row.isHidden()
+        assert home_page.sell_lead_spin.isEnabled()
+        home_page.auto_buy_seeds.setChecked(True)
+        home_page.seed_limits["红茄种子"].setValue(40)
+        assert saved[-1].home_auto_buy_seeds is True and saved[-1].home_seed_limits["红茄种子"] == 40
+        home_page.home_orders_check.setChecked(True)
+        home_page.order_submit_normal.setChecked(True)
+        assert not home_page.order_refresh_row.isHidden()
+        assert saved[-1].home_orders is True and saved[-1].order_submit_normal is True
+        home_page.order_refresh_insufficient.setChecked(True)
+        assert saved[-1].order_refresh_insufficient is True
+        home_page.timed_collect_sell.setChecked(False)
+        assert not home_page.sell_lead_spin.isEnabled()
+        home_page.timed_collect_sell.setChecked(True)
+        home_page.sell_lead_spin.setValue(20)
+        assert saved[-1].home_sell_lead_minutes == 20
+        # 制作/出售清单：搜索选中后添加、预留份数、上移/删除。
+        picker = home_page.craft_picker
+        candidates = picker.items()
+        pick_index = next(i for i, item in enumerate(candidates) if "暖洋洋炖菜" in item.label and "低" in item.label)
+        picker.combo.setCurrentIndex(pick_index)
+        assert picker.selected_key() == candidates[pick_index].key
+        assert home_page.craft_add_button.isEnabled()
+        home_page.craft_add_button.click()
+        added_key = candidates[pick_index].key
+        assert saved[-1].home_craft_items[str(added_key)] == 0
+        assert [key for key, _spin in home_page._craft_rows] == [-18202002, -18203602, added_key]
+        home_page._craft_rows[0][1].setValue(5)
+        assert saved[-1].home_craft_items["-18202002"] == 5
+        home_page._move_craft(2, -1)
+        assert [key for key, _spin in home_page._craft_rows] == [-18202002, added_key, -18203602]
+        home_page._remove_craft(1)
+        assert [key for key, _spin in home_page._craft_rows] == [-18202002, -18203602]
+        assert str(added_key) not in saved[-1].home_craft_items
+        sale_picker = home_page.sale_picker
+        sale_candidates = sale_picker.items()
+        sale_index = next(i for i, item in enumerate(sale_candidates) if item.key == 9004501)
+        sale_picker.combo.setCurrentIndex(sale_index)
+        home_page.sale_add_button.click()
+        assert saved[-1].home_sale_items[-1] == "9004501"
+        sale_pos = home_page._sale_items.index(9004501)
+        home_page._move_sale(sale_pos, -1)
+        assert saved[-1].home_sale_items[sale_pos - 1] == "9004501"
+        home_page._remove_sale(sale_pos - 1)
+        assert "9004501" not in saved[-1].home_sale_items
+        home_page.reset_ratios_button.click()
+        assert saved[-1].home_crop_ratios == DEFAULT_HOME_CROP_RATIOS
+        home_page._run_production()
+        assert home_page.selected_keys() == ["ap_home_production"]
+        home_page._run_home_daily()
+        assert home_page.selected_keys() == ["ap_home_daily"]
         # 运行台状态映射：委托每日先收尾，附加任务依次推进，单个任务「已完成」不会提前结束整个流程。
         page.daily.set_running(True)
         page.daily.set_status("委托每日")
@@ -326,7 +960,8 @@ def check_ap_page() -> None:
         page.daily.set_status("已完成")
         page.daily.set_status("每日收菜")
         page.daily.set_status("已完成")
-        page.daily.set_status("一键家园订单")
+        page.daily.set_status("制作出售")
+        assert page.daily._step_states.get("ap_home_production") == "running"
         page.daily.set_status("已完成")
         page.daily.set_running(False)
         page.daily.set_status("已完成")
@@ -341,8 +976,14 @@ def check_ap_page() -> None:
     finally:
         ap_daily_ui.load_settings = original_load
         ap_daily_ui.save_settings = original_save
+        ap_weekly_ui.load_settings = original_weekly_load
+        ap_weekly_ui.save_settings = original_weekly_save
+        ap_home_ui.load_settings = original_home_load
+        ap_home_ui.save_settings = original_home_save
+        boss_rotation.STORE_PATH = original_store
         page.deleteLater()
         app.processEvents()
+        temp_dir.cleanup()
 
 
 def check_ap_module_specs() -> None:
@@ -356,21 +997,32 @@ def check_ap_module_specs() -> None:
         "ap_home_daily",
         "ap_commission_daily",
         "ap_claim_daily",
-        "ap_home_order",
+        "ap_home_production",
+        "ap_shiny_treasure",
+        "ap_weekly_wange",
+        "ap_weekly_crisis",
     ]
+    from garden_pilot.modules.ap import AP_WEEKLY_KEYS
+
+    weekly_specs = [spec for spec in AP_TASKS if spec.key in AP_WEEKLY_KEYS]
+    assert [spec.key for spec in weekly_specs] == ["ap_weekly_wange", "ap_weekly_crisis"]
+    assert all(spec.weekly and spec.weekly_day is None and spec.group == "周常任务" for spec in weekly_specs)
     assert module.daily_entry() == "ap_daily"
     assert module.daily_label() == "蓝色星原每日"
     assert module.daily_group_keys() == AP_DAILY_KEYS
+    # 周常独立任务不进入每日入口与计划模块。
+    assert "ap_weekly_wange" not in [key for key, _name, _desc in module.schedule_modules()]
+    assert "ap_weekly_crisis" not in [key for key, _name, _desc in module.schedule_modules()]
     # 每日入口按配置展开附加任务（与异环一致）。
     from garden_pilot.ap import settings as ap_settings_module
     from garden_pilot.ap.settings import ApSettings
 
     original_loader = ap_settings_module.load_settings
     ap_settings_module.load_settings = lambda **kwargs: ApSettings(
-        extra_tasks=["ap_home_daily", "ap_home_order"]
+        extra_tasks=["ap_home_daily", "ap_home_production"]
     )
     try:
-        assert module.daily_expansion("ap_daily") == ["ap_home_daily", "ap_home_order"]
+        assert module.daily_expansion("ap_daily") == ["ap_home_daily", "ap_home_production"]
         assert module.daily_expansion("ap_home_daily") == []
         ap_settings_module.load_settings = lambda **kwargs: ApSettings(extra_tasks=[])
         assert module.daily_expansion("ap_daily") == []
@@ -386,7 +1038,19 @@ def check_ap_module_specs() -> None:
     assert module.launch_checks_existing_window is True
     assert module.hoists_daily_label() and module.collapses_daily_labels()
     assert module.task_class("ap_daily") is not None
-    assert module.task_class("ap_home_order") is not None
+    assert module.task_class("ap_home_production") is not None
+    assert module.task_class("ap_shiny_treasure") is not None
+    assert module.task_class("ap_home_order") is None
+    # 测试页：AP 声明「往厄残影解锁难度」一次性测试项。
+    ap_tests = {spec.key: spec for spec in module.test_specs()}
+    assert set(ap_tests) == {"ap_weekly_wange_unlock"}
+    unlock_spec = ap_tests["ap_weekly_wange_unlock"]
+    assert unlock_spec.game == "ap" and unlock_spec.task_key == "ap_weekly_wange_unlock"
+    assert unlock_spec.runner == "garden_pilot.test_center:run_ap_engine_test"
+    assert "不消耗体力" in unlock_spec.resource
+    from garden_pilot.test_center import all_test_specs
+
+    assert "ap_weekly_wange_unlock" in {spec.key for spec in all_test_specs()}
     assert all(isinstance(spec, TaskSpec) and spec.game == "ap" for spec in AP_TASKS)
     from garden_pilot.modules.base import RunContext
 
@@ -417,9 +1081,13 @@ def check_ap_module_specs() -> None:
     assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务", "家园"]
     assert module.board_for_keys(page, ["ap_home_daily"]) in page.panels
     assert module.board_for_keys(page, ["ap_daily"]) is page.panels[0]
+    assert module.board_for_keys(page, ["ap_weekly_wange"]) is page.panels[1]
+    assert module.board_for_keys(page, ["ap_weekly_crisis"]) is page.panels[1]
     # 每日展开后的附加任务一起执行时仍定位到每日页。
     assert module.board_for_keys(page, ["ap_daily", "ap_home_daily"]) is page.panels[0]
-    assert module.board_for_keys(page, ["ap_home_order"]) is page.panels[2]
+    assert module.board_for_keys(page, ["ap_home_production"]) is page.panels[2]
+    assert module.board_for_keys(page, ["ap_home_daily"]) is page.panels[2]
+    assert module.board_for_keys(page, ["ap_shiny_treasure"]) is page.panels[2]
     _qt_app().processEvents()
     page.deleteLater()
 
@@ -456,7 +1124,7 @@ def check_ap_find_one_api() -> None:
     engine_config.prepare_paths()
     from gpcore.feature.FeatureSet import FeatureSet
     from gpcore.task.task import BaseTask
-    from ap_engine.core.base_mixin.framework_override_mixin import FrameworkOverrideMixin
+    from garden_pilot.ap.engine.core.base_mixin.framework_override_mixin import FrameworkOverrideMixin
 
     template_path = ASSETS_DIR / "templates" / "login_setting_1920x1080_1825_466.png"
     template = cv2.imread(str(template_path), cv2.IMREAD_COLOR)
@@ -510,8 +1178,8 @@ def check_ap_home_claim_only_and_background() -> None:
     from garden_pilot.ap import engine_config
 
     engine_config.prepare_paths()
-    from ap_engine.home.reading import ratio_candidates
-    from ap_engine.interaction.game_interaction import GameInteraction
+    from garden_pilot.ap.engine.home.reading import ratio_candidates
+    from garden_pilot.ap.engine.interaction.game_interaction import GameInteraction
 
     assert ratio_candidates("0/60") == [("0", 60)]
     # OCR 把斜杠读成 1 时仍应能给出可核对的候选读法。
@@ -522,12 +1190,13 @@ def check_ap_home_claim_only_and_background() -> None:
     assert ratio_candidates("O/6O") == [("0", 60)]
     assert ratio_candidates("0/0") == []
 
-    # 家园订单看板：卡片右上角刷新按钮坐标固定；普通（tier 1）材料不足的订单会被点刷新。
+    # 家园订单看板：卡片右上角刷新按钮坐标固定；看板计数、普通订单刷新与交单回执。
     import numpy as np
+    from unittest.mock import Mock, patch
 
-    import ap_engine.home.orders.board as board_mod
-    from ap_engine.home.planner import Order, plan_items
-    from ap_engine.image.home_order_board import Card as OrderCard
+    import garden_pilot.ap.engine.home.orders.board as board_mod
+    from garden_pilot.ap.engine.home.planner import Order, plan_items
+    from garden_pilot.ap.engine.image.home_order_board import Card as OrderCard
 
     refresh_card = OrderCard(793, 810, 3, False)
     assert abs(refresh_card.refresh_button[0] * 1920 - 889) < 1
@@ -568,63 +1237,46 @@ def check_ap_home_claim_only_and_background() -> None:
             return True
 
     fake_task = _FakeOrderBoardTask()
-    tier1_card = OrderCard(793, 323, 1, False)
-    real_board_row = board_mod.board_row
-    real_reference = board_mod.reference_frame
-    real_recognize = board_mod.recognize
-    real_ratios = board_mod.ratio_candidates
-
-    def _fake_recognize(task, crops):
-        if crops and crops[0].shape[0] == 45:
-            return ["材料不足"]
-        if crops and crops[0].shape[0] == 39:
-            if crops[0].shape[1] == 37:
-                return [str(6 - len(task.clicks)), ""]
-            return ["0/25", "0/83"]
-        return ["1/15" if crop.shape[0] == 29 else "" for crop in crops]
-
-    board_mod.board_row = lambda image: [tier1_card]
-    board_mod.reference_frame = lambda frame: frame
-    board_mod.recognize = _fake_recognize
-    board_mod.ratio_candidates = lambda text: [("0", int(text.split("/")[1]))] if "/" in text else []
-    try:
-        board = board_mod.OrderBoard(fake_task)
-        assert board.refresh_infeasible({}, max_count=1) == 1
-    finally:
-        board_mod.board_row = real_board_row
-        board_mod.reference_frame = real_reference
-        board_mod.recognize = real_recognize
-        board_mod.ratio_candidates = real_ratios
-    assert fake_task.clicks and fake_task.clicks[0][0] == tier1_card.refresh_button, fake_task.clicks
-    assert any("刷新后重新检查提交按钮" in line for line in fake_task.logs)
-    # 连续三帧无回执、重启仍是同一余额时，合计只能提交一次。
-    from tempfile import TemporaryDirectory
-    from unittest.mock import patch
-    from garden_pilot import weekly
-
     ready = OrderCard(793, 323, 1, True)
-    with (TemporaryDirectory() as folder,
-          patch.object(weekly, "LOG_DIR", Path(folder)),
-          patch.object(board_mod, "board_row", return_value=[ready])):
-        task = _FakeOrderBoardTask()
-        for _ in range(2):
-            board = board_mod.OrderBoard(task)
-            board._count = lambda image: 3
-            try:
-                board._submit(ready, 3, None)
-                raise AssertionError("剩余订单数没变不能算成功")
-            except (board_mod.HomeReadError, RuntimeError):
-                pass
-        assert len(task.clicks) == 1
-        counts = iter([2, 1])
-        board._count = lambda image: next(counts)
-        assert board._submit(ready, 2, None)[0]
-        assert len(task.clicks) == 2
+    board = board_mod.OrderBoard(fake_task)
+    with patch.object(board_mod, "recognize", return_value=["3/6"]):
+        assert board._count(np.zeros((1080, 1920, 3), np.uint8)) == 3
+    with patch.object(board_mod, "recognize", return_value=["7/6"]):
+        assert board._count(np.zeros((1080, 1920, 3), np.uint8)) is None
+    with patch.object(board_mod, "recognize", side_effect=[["6"], ["总刷新次数:6"]]):
+        assert board._refresh_count(np.zeros((1080, 1920, 3), np.uint8)) == 6
+    # 剩余订单数没有减少时只点击一次并报错；数量减少后立即确认。
+    with patch.object(board_mod, "board_row", return_value=[ready]):
+        board = board_mod.OrderBoard(fake_task)
+        board._count = Mock(side_effect=[3, 3, 3])
+        try:
+            board._submit(ready, 3, None)
+            raise AssertionError("剩余订单数没变不能算成功")
+        except board_mod.HomeReadError:
+            pass
+        assert len(fake_task.clicks) == 1
+        board._count = Mock(side_effect=[3, 2])
+        assert board._submit(ready, 3, None)[0]
+        assert len(fake_task.clicks) == 2
+    # 普通订单缺料时先刷新同一张卡，刷成可提交或次数用完后继续扫描。
+    board = board_mod.OrderBoard(fake_task)
+    board._read_count = Mock(return_value=1)
+    board._row = Mock(return_value=(np.zeros((1080, 1920, 3), np.uint8), [ready]))
+    board._refresh_until_ready = Mock(return_value=False)
+    board._submit = Mock(return_value=(False, None))
+    result = board.scan(ordinary=True, refresh_ordinary=True)
+    board._refresh_until_ready.assert_called_once_with(ready, 1)
+    board._submit.assert_not_called()
+    assert result.submitted == 0
+    board._refresh_until_ready = Mock(return_value=True)
+    board._submit = Mock(return_value=(True, None))
+    submitted = []
+    result = board.scan(ordinary=True, refresh_ordinary=True, on_submit=submitted.append)
+    assert result.submitted == 1 and submitted == [1]
     # 家园每日不再进入孵化界面。
     home_daily = (
         Path(__file__).resolve().parent
-        / "vendor"
-        / "ap_engine"
+        / "engine"
         / "tasks"
         / "onetime"
         / "home_daily_task.py"
@@ -637,7 +1289,7 @@ def check_ap_home_claim_only_and_background() -> None:
 
     import win32con
 
-    import ap_engine.interaction.game_interaction as gi
+    import garden_pilot.ap.engine.interaction.game_interaction as gi
 
     cursor = [(5, 5)]
     events = []

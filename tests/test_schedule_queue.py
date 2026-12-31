@@ -70,6 +70,20 @@ class ScheduleTests(unittest.TestCase):
         garden_app.load_one_off_plans.assert_called_once_with(strict=True)
         self.win._start_background_plan.assert_called_once()
 
+    def test_waiting_past_midnight_respects_both_days_takeovers(self):
+        self.clock.now.return_value = datetime(2026, 12, 25, 23, 58)
+        self.plans.append(Plan("p", "晚间", "23:58", ["daily", "nte_routine", "ap_daily"], wait_previous=True))
+        self.one_offs.extend([OneOffPlan("first", "nte", "2026-12-25", "18:00"),
+                              OneOffPlan("next", "ap", "2026-12-26", "06:00")])
+        self.win._step = object()
+        self.win._check_schedule_times()
+        self.clock.now.return_value = datetime(2026, 12, 26, 0, 3)
+        self.win._step = None
+        self.win._pump_schedule_queue()
+        self.win._start_background_plan.assert_called_once()
+        self.assertEqual(self.win._start_background_plan.call_args.args[0], ["daily"])
+        self.assertEqual(self.plans[0].active_task_keys, ["daily", "nte_routine", "ap_daily"])
+
     def test_partial_read_neither_consumes_due_time_nor_loses_waiting_plan(self):
         self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
         garden_app.load_one_off_plans.side_effect = ValueError("broken")

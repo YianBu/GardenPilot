@@ -278,7 +278,7 @@ def save_proxy(proxy: str, path: Path | None = None) -> str:
     return text
 
 
-def _proxy_opener(proxy: str):
+def proxy_opener(proxy: str):
     text = normalize_proxy(proxy)
     if not text:
         return None
@@ -320,7 +320,7 @@ def download_file(
     if opener is not None:
         open_url = opener
     else:
-        custom_opener = _proxy_opener(proxy)
+        custom_opener = proxy_opener(proxy)
         open_url = custom_opener or urllib.request.urlopen
     hasher = hashlib.sha256()
     done = 0
@@ -694,8 +694,13 @@ if (-not (Wait-ParentExit)) {
 }
 Start-Sleep -Milliseconds 800
 
-$install = [string]$script:plan.install_dir
-$stage = [string]$script:plan.stage_root
+function Get-FullPath([string]$Path) {
+    # 8.3 短路径（如 ADMINI~1）和 Get-ChildItem 返回的 FullName 前缀长度不同，先统一成实际完整路径。
+    try { return (Get-Item -LiteralPath $Path -Force -ErrorAction Stop).FullName }
+    catch { return $Path }
+}
+$install = Get-FullPath ([string]$script:plan.install_dir)
+$stage = Get-FullPath ([string]$script:plan.stage_root)
 $package = [string]$script:plan.mode -eq 'package'
 $transaction = Join-Path $install (".update-" + [guid]::NewGuid().ToString("N"))
 $backup = Join-Path $transaction 'previous'

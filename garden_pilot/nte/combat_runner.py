@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gettext
 import re
 import sys
 import threading
@@ -11,7 +12,7 @@ from typing import Callable
 
 from ..engine_scope import engine_entry, preparing_imports
 from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
-from ..vendor_engine import HeadlessEngineSession
+from ..headless_engine import HeadlessEngineSession
 from ..window import ensure_game_window_size, watch_game_window_size
 from .assets import COMBAT_ASSETS, ensure_nte_home, nte_home
 
@@ -122,7 +123,7 @@ def _prepare_path() -> None:
 
 
 def _install_audio_stub() -> None:
-    """Combat runs without sound dodging; stub the optional audio probe."""
+    """Stub the optional device probe. Combat uses process loopback capture."""
     try:
         import sounddevice  # noqa: F401
 
@@ -153,6 +154,15 @@ def shutdown_combat_runtime() -> None:
     shutdown_runtime_services()
 
 
+def _combat_translations():
+    catalogs = sorted((nte_home() / "i18n" / "zh_CN" / "LC_MESSAGES").glob("*.mo"))
+    if not catalogs:
+        return gettext.NullTranslations()
+    catalog = catalogs[0]
+    with catalog.open("rb") as stream:
+        return gettext.GNUTranslations(stream)
+
+
 def build_config(onetime_tasks=None, trigger_tasks=None) -> dict:
     """Return a headless gpcore config for the NTE client."""
     _prepare_path()
@@ -170,6 +180,8 @@ def build_config(onetime_tasks=None, trigger_tasks=None) -> dict:
             "custom_tasks": False,
             "disable_console_log": True,
             "config_folder": str(CONFIG_DIR / "nte_engine"),
+            "locale": "zh_CN",
+            "translation_loader": _combat_translations,
             "screenshots_folder": str(LOG_DIR / "screenshots"),
             "gui_icon": str(ASSETS_DIR / "icon.png"),
             "log_file": str(ENGINE_LOG),
@@ -689,6 +701,50 @@ def run_volleyball_energy_task(
         "reason": reason,
         "error": error,
     }
+
+
+@engine_entry()
+def run_trackless_task(
+    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
+) -> bool:
+    """Run the upstream trackless-realm (轨外之境) task from the open world."""
+    _prepare_path()
+    from nte_combat.tasks.TracklessRealmTask import TracklessRealmTask  # noqa: PLC0415
+
+    config = build_config(onetime_tasks=[_task_entry(TracklessRealmTask)])
+    route = str(getattr(settings, "trackless_route", "限时环线") or "限时环线")
+    auto_start = bool(getattr(settings, "trackless_auto_start", True))
+    start_station = max(1, min(12, int(getattr(settings, "trackless_start_station", 1) or 1)))
+    station_count = max(1, min(12, int(getattr(settings, "trackless_station_count", 12) or 12)))
+    upper_team = max(1, min(4, int(getattr(settings, "trackless_upper_team", 2) or 2)))
+    lower_team = max(1, min(4, int(getattr(settings, "trackless_lower_team", 4) or 4)))
+    claim_reward = bool(getattr(settings, "trackless_claim_reward", False))
+    on_log(
+        f"轨外之境参数：路线 {route}，"
+        + ("从最低未满星站开始" if auto_start else f"起始站序 {start_station}")
+        + f"，连打 {station_count} 站；上行线预设 {upper_team}，下行线预设 {lower_team}"
+        + ("，满星后自动领取奖励" if claim_reward else "")
+    )
+
+    def prepare(task) -> None:
+        task.config["目标路线"] = route
+        task.config["从最低未满星站开始"] = auto_start
+        task.config["起始站序"] = start_station
+        task.config["连打站数"] = station_count
+        task.config["上行线预设队伍"] = upper_team
+        task.config["下行线预设队伍"] = lower_team
+        task.config["满星后自动领取奖励"] = claim_reward
+
+    return _run_headless_task(
+        "异环-轨外之境",
+        TracklessRealmTask,
+        config,
+        prepare,
+        on_log,
+        stop_requested,
+        max_seconds=0,
+        idle_timeout=1800.0,
+    )
 
 
 @engine_entry()

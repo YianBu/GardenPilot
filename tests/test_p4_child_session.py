@@ -182,12 +182,12 @@ class ChildSessionProtocolTests(unittest.TestCase):
 
     def test_first_terminal_event_wins_even_if_a_late_result_claims_success(self):
         from garden_pilot.child_session.client import RunnerClient
-        from garden_pilot.child_session.protocol import AGENT_VERSION
+        from garden_pilot.child_session.protocol import AGENT_VERSION, BUILD_ID
 
         client = RunnerClient()
         client._sock = object()
         client._closed = False
-        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION}
+        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION, "build": BUILD_ID}
 
         def replies(cmd, job_id, **kwargs):
             first = {"event": "finished", "job_id": job_id, "ok": False, "error": "first"}

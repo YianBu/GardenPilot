@@ -11,10 +11,10 @@ import warnings
 from concurrent.futures import CancelledError
 from typing import Optional, cast
 
-import librosa
 import numpy as np
 from gpcore import Logger
-from scipy.signal import butter, correlate, filtfilt
+from scipy.io import wavfile
+from scipy.signal import butter, correlate, filtfilt, resample_poly
 
 from nte_combat.game_window import game_window
 from nte_combat.sound_trigger.capture import MODE_PROCESS, AudioCaptureSource, create_capture_source
@@ -130,7 +130,17 @@ class SoundListener:
         if not os.path.exists(path):
             raise FileNotFoundError(path)
 
-        waveform, _ = librosa.load(path, sr=self.used_sr)
+        # 内置两段 WAV 分别为 48 kHz 和 44.1 kHz 双声道，统一到进程回环采样率。
+        rate, samples = wavfile.read(path)
+        waveform = samples.astype(np.float32)
+        if samples.dtype.kind == "u":
+            waveform -= 128
+        if samples.dtype.kind in "iu":
+            waveform /= 2 ** (8 * samples.itemsize - 1)
+        if waveform.ndim == 2:
+            waveform = waveform.mean(axis=1)
+        if rate != self.used_sr:
+            waveform = resample_poly(waveform, self.used_sr, rate)
         self._check_initialization_stopped()
         waveform = self._filtering(waveform)
         self._check_initialization_stopped()

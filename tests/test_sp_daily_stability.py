@@ -8,10 +8,10 @@ import numpy as np
 from garden_pilot.sp import engine_config
 
 engine_config.prepare_paths()
-from sp_engine.estate import ESTATE, View
-from sp_engine.estate_run import EstateRun, INCOME, ESC, income_progress
-from sp_engine.daily_flow.modules import menu_rewards as menu
-from sp_engine.daily import Word
+from garden_pilot.sp.engine.estate import ESTATE, View
+from garden_pilot.sp.engine.estate_run import EstateRun, INCOME, ESC, income_progress
+from garden_pilot.sp.engine.daily_flow.modules import menu_rewards as menu
+from garden_pilot.sp.engine.daily import Word
 
 
 class EstateGrowthTests(unittest.TestCase):
@@ -64,6 +64,45 @@ class EstateGrowthTests(unittest.TestCase):
             self.assertFalse(income_progress(self.base, replace(self.base, **change), 3), change)
         for elapsed in (-1, 0, 11):
             self.assertFalse(income_progress(self.base, replace(self.base, amount=(3839, 204)), elapsed))
+
+    def run_precheck(self, reads):
+        from garden_pilot.sp.engine.daily_flow import estate_runner, reconnect
+        from garden_pilot.sp.engine.daily_flow.actions import ActionGateway
+        flow = EstateRun(0, stop_uncertain=True, income_status_only=True)
+        flow._send('地产', ESTATE, 0)
+        task, driver = Mock(), Mock(pending=None)
+        driver.send.side_effect = lambda *_: setattr(flow, "finished", True)
+        gateway = ActionGateway(task, Mock(spec=["assert_clear"]))
+        button = Mock()
+        button.name = INCOME
+        button.center.return_value = (360, 109)
+        frames = iter([self.base, self.base, *reads])
+        clock = [0.]
+        def read():
+            clock[0] += 1
+            return next(frames), [button], []
+        with patch.object(reconnect, "wall_time", side_effect=lambda: clock[0]):
+            result = estate_runner.run_estate_cycle(task, flow, driver, read, gateway=gateway,
+                                                    lease=Mock(spec=["assert_valid"]), live=True, scope="测试")
+        return result, driver
+
+    def test_recheck_income_with_original_baseline_before_one_dispatch(self):
+        jump = replace(self.base, amount=(3853, 204))
+        result, driver = self.run_precheck([jump, jump, jump, jump])
+        self.assertFalse(result.error)
+        driver.send.assert_called_once()
+        self.assertEqual(result.mutating_actions, 1)
+        partial = replace(self.base, balance=(None, 394492))
+        _, driver = self.run_precheck([partial, self.base])
+        driver.send.assert_called_once()
+
+    def test_recheck_never_clicks_on_conflicts_or_persistent_gaps(self):
+        for frames in ([replace(self.base, stage=3)], [replace(self.base, balance=(1, 2))],
+                       [replace(self.base, amount=(3837, 204))], [replace(self.base, available=False)],
+                       [View()], [replace(self.base, amount=(None, 204))] * 4):
+            result, driver = self.run_precheck(frames)
+            driver.send.assert_not_called()
+            self.assertIn("未点击", result.error)
 
 
 class MenuTests(unittest.TestCase):

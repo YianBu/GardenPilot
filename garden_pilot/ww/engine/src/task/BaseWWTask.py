@@ -9,6 +9,7 @@ import numpy as np
 from gpcore import BaseTask, Logger, find_boxes_by_name, og, find_color_rectangles, mask_white, Box
 from gpcore import CannotFindException
 from gpcore.core.events import communicate
+from gpcore.task.exceptions import WaitFailedException
 import cv2
 
 from src.Labels import Labels
@@ -17,6 +18,7 @@ from src.scene.WWScene import WWScene
 
 logger = Logger.get_logger(__name__)
 number_re = re.compile(r'(\d+)')
+REWARD_TEXT = re.compile(r'(?:领取(?:奖励)?|領取(?:獎勵)?|Claim(?:\s+Rewards?)?)', re.I)
 stamina_re = re.compile(r'(\d+)/(\d+)')
 LOGIN_TEXTS = ["登录", re.compile('Log|点击连接|Click to Connect', re.IGNORECASE), '登入']
 # OCR auto_simplify can turn 連線 and 連接 into 联线 and 联接.
@@ -59,6 +61,21 @@ BOOK_SCROLL_X = 0.973
 BOOK_SCROLL_BOTTOM = 0.8806
 BOOK_VISIBLE_ROWS = 4
 FIELD_BOSS_COUNT = 25
+
+
+def _dim_reward_key(frame, key):
+    """子会话画面白点被压低时，按同帧白点核对 F 键底色和深色笔画。"""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or key.confidence < .90:
+        return False
+    crop = frame[key.y:key.y + key.height, key.x:key.x + key.width, :3]
+    if not crop.size:
+        return False
+    white = np.percentile(frame[::8, ::8, :3].min(axis=2), 99.9)
+    if not 110 <= white <= 180:
+        return False
+    low, high = crop.min(axis=2), crop.max(axis=2)
+    return (((low >= white * .90) & (high - low <= 12)).mean() >= .5
+            and (high < white * .60).mean() >= .05)
 
 
 def _login_window(task):
@@ -174,7 +191,45 @@ class BaseWWTask(BaseTask):
         return f_search_box
 
     def find_f_with_claim_text(self):
-        return self.find_f_with_text(target_text=[re.compile('领取|領取|Claim', re.IGNORECASE)])
+        if not self.find_f_with_text():
+            return None
+        anchor = None
+        scrolled = False
+
+        def ready():
+            nonlocal anchor, scrolled
+            f = self.find_f_with_text()
+            if not f:
+                anchor = None
+                return None
+            dim = self.calculate_color_percentage(f_white_color, f) < 0.5
+            if dim and not _dim_reward_key(self.frame, f):
+                anchor = None
+                return None
+            # 下方的领取选项只能用于切换，必须在新画面确认它已经对齐 F 键。
+            region = f.copy(x_offset=f.width * 4.6, width_offset=f.width * 10,
+                            y_offset=-f.height, height_offset=f.height * 4.5, name='reward_prompt')
+            hits = self.ocr(box=region)
+            x, y = f.center()
+            row = [hit for hit in hits if abs(hit.center()[1] - y) <= f.height * .75]
+            if dim and (len(row) != 1 or row[0].name.strip() not in ("领取奖励", "領取獎勵", "Claim Rewards")):
+                anchor = None
+                return None
+            if len(row) != 1 or not REWARD_TEXT.fullmatch(row[0].name.strip()):
+                anchor = None
+                if not scrolled and any(hit.center()[1] > y + f.height and
+                                        REWARD_TEXT.fullmatch(hit.name.strip()) for hit in hits):
+                    self.scroll_relative(0.5, 0.5, 1)
+                    scrolled = True
+                return None
+            if anchor and (anchor[0] != row[0].name or abs(anchor[1] - x) > f.width * .25
+                           or abs(anchor[2] - y) > f.height * .25):
+                anchor = None
+                return None
+            anchor = row[0].name, x, y
+            return f
+
+        return self.wait_until(ready, time_out=2, settle_time=.18)
 
     def find_f_with_text(self, target_text=None):
         f = self.find_one(Labels.pick_up_f_hcenter_vcenter, box=self.f_search_box, threshold=0.8)
@@ -266,91 +321,96 @@ class BaseWWTask(BaseTask):
 
     def walk_to_box(self, find_function, time_out=30, end_condition=None, y_offset=0.05, x_threshold=0.07,
                     use_hook=False):
-        start = time.time()
-        while time.time() - start < time_out:
-            if ended := self.do_walk_to_box(find_function, time_out=time_out - (time.time() - start),
+        deadline = time.monotonic() + time_out
+        while (remaining := deadline - time.monotonic()) > 0:
+            if ended := self.do_walk_to_box(find_function, time_out=remaining,
                                             end_condition=end_condition, y_offset=y_offset,
                                             x_threshold=x_threshold, use_hook=use_hook):
                 return ended
 
     def do_walk_to_box(self, find_function, time_out=30, end_condition=None, y_offset=0.05, x_threshold=0.07,
                        use_hook=False):
+        deadline = time.monotonic() + time_out
         if find_function:
             self.wait_until(lambda: (not end_condition or end_condition()) or find_function(), raise_if_not_found=True,
                             time_out=time_out)
         last_direction = None
-        start = time.time()
         ended = False
         running = False
         last_target = None
         centered = False
-        while time.time() - start < time_out:
-            self.next_frame()
-            if end_condition:
-                ended = end_condition()
-                if ended:
-                    logger.info(f'do_walk_to_box ended {ended}')
+        try:
+            while time.monotonic() < deadline:
+                if self.next_frame() is None or time.monotonic() >= deadline:
                     break
-            treasure_icon = find_function()
-            if isinstance(treasure_icon, list):
-                if len(treasure_icon) > 0:
-                    treasure_icon = treasure_icon[0]
+                if end_condition:
+                    ended = end_condition()
+                    if ended:
+                        logger.info(f'do_walk_to_box ended {ended}')
+                        break
+                treasure_icon = find_function()
+                if isinstance(treasure_icon, list):
+                    if len(treasure_icon) > 0:
+                        treasure_icon = treasure_icon[0]
+                    else:
+                        treasure_icon = None
+                if treasure_icon:
+                    last_target = treasure_icon
+                if last_target is None:
+                    next_direction = self.opposite_direction(last_direction)
+                    self.log_info(self.tr('find_function not found, change to opposite direction'))
                 else:
-                    treasure_icon = None
-            if treasure_icon:
-                last_target = treasure_icon
-            if last_target is None:
-                next_direction = self.opposite_direction(last_direction)
-                self.log_info(self.tr('find_function not found, change to opposite direction'))
-            else:
-                x, y = last_target.center()
-                y = max(0, y - self.height_of_screen(y_offset))
-                x_abs = abs(x - self.width_of_screen(0.5))
-                threshold = 0.04 if not last_direction else x_threshold
-                centered = centered or x_abs <= self.width_of_screen(threshold)
-                if not centered:
-                    if x > self.width_of_screen(0.5):
-                        next_direction = 'd'
+                    x, y = last_target.center()
+                    y = max(0, y - self.height_of_screen(y_offset))
+                    x_abs = abs(x - self.width_of_screen(0.5))
+                    threshold = 0.04 if not last_direction else x_threshold
+                    centered = centered or x_abs <= self.width_of_screen(threshold)
+                    if not centered:
+                        if x > self.width_of_screen(0.5):
+                            next_direction = 'd'
+                        else:
+                            next_direction = 'a'
                     else:
-                        next_direction = 'a'
+                        if last_direction == 's':
+                            center = 0.45
+                        elif last_direction == 'w':
+                            center = 0.6
+                        else:
+                            center = 0.5
+                        if y > self.height_of_screen(center):
+                            next_direction = 's'
+                        else:
+                            next_direction = 'w'
+                if next_direction != last_direction:
+                    if last_direction:
+                        self.send_key_up(last_direction)
+                        self.sleep(0.001)
+                    last_direction = next_direction
+                    if next_direction:
+                        self.send_key_down(next_direction)
+                if running:
+                    if not self.find_one('on_the_wall', threshold=0.7):
+                        self.log_info(self.tr('not on the wall, stop running'))
+                        self.mouse_up(key='right')
+                        running = False
                 else:
-                    if last_direction == 's':
-                        center = 0.45
-                    elif last_direction == 'w':
-                        center = 0.6
-                    else:
-                        center = 0.5
-                    if y > self.height_of_screen(center):
-                        next_direction = 's'
-                    else:
-                        next_direction = 'w'
-            if next_direction != last_direction:
+                    if next_direction == 'w' and self.find_one('on_the_wall', threshold=0.7):
+                        self.log_info(self.tr('on the wall, start running'))
+                        running = True
+                        self.mouse_down(key='right')
+                        self.sleep(0.1)
+                if use_hook and next_direction == 'w':
+                    if self.find_one('tool_teleport', 0.75):
+                        self.send_key(self.key_config['Tool Key'])
+                        self.sleep(3)
+                        continue
+        finally:
+            try:
                 if last_direction:
                     self.send_key_up(last_direction)
-                    self.sleep(0.001)
-                last_direction = next_direction
-                if next_direction:
-                    self.send_key_down(next_direction)
-            if running:
-                if not self.find_one('on_the_wall', threshold=0.7):
-                    self.log_info(self.tr('not on the wall, stop running'))
+            finally:
+                if running:
                     self.mouse_up(key='right')
-            else:
-                if next_direction == 'w' and self.find_one('on_the_wall', threshold=0.7):
-                    self.log_info(self.tr('on the wall, start running'))
-                    running = True
-                    self.mouse_down(key='right')
-                    self.sleep(0.1)
-            if use_hook and next_direction == 'w':
-                if self.find_one('tool_teleport', 0.75):
-                    self.send_key(self.key_config['Tool Key'])
-                    self.sleep(3)
-                    continue
-        if last_direction:
-            self.send_key_up(last_direction)
-            self.sleep(0.001)
-        if running:
-            self.send_key_up(self.key_config.get('Dodge Key'))
         if not end_condition:
             return last_direction is not None
         else:
@@ -583,6 +643,29 @@ class BaseWWTask(BaseTask):
             logger.info(f"handle_claim_button found a claim reward")
             return True
 
+    def wait_rechallenge_button(self, region, time_out):
+        """结算页只允许唯一且停稳的重新挑战按钮，排除过渡动画中的漂移。"""
+        anchor = None
+
+        def ready():
+            nonlocal anchor
+            hits = self.ocr(*region, match=RECHALLENGE_TEXT)
+            if not hits or len(hits) != 1:
+                anchor = None
+                return None
+            button = hits[0]
+            x, y = button.center()
+            if (not anchor or anchor[0] != button.name or abs(anchor[1] - x) > self.width * .005
+                    or abs(anchor[2] - y) > self.height * .005):
+                anchor = button.name, x, y
+                return None
+            return button
+
+        button = self.wait_until(ready, time_out=time_out, settle_time=.25, raise_if_not_found=False)
+        if not button:
+            raise RuntimeError("未确认重新挑战按钮，停止刷取")
+        return button
+
     def has_claim_stamina(self):
         return not self.in_team()[0] and self.find_one('claim_stamina_sign')
 
@@ -662,12 +745,27 @@ class BaseWWTask(BaseTask):
 
     def walk_to_treasure(self, send_f=True, raise_if_not_found=True):
         self.log_info(self.tr('start walk_to_treasure'))
-        if not self.walk_to_box(self.find_treasure_icon, end_condition=self.find_f_with_claim_text):
-            if not self.walk_to_box(self.find_treasure_icon, end_condition=self.find_f_with_text):
-                raise Exception(self.tr('can not walk to treasure!'))
-        if send_f:
-            self.walk_until_f(time_out=2, backward_time=0, raise_if_not_found=raise_if_not_found)
-        self.sleep(1)
+        # 先松开移动键再做 OCR，避免识别期间跑出交互范围。按 F 仍由调用者负责。
+        deadline = time.monotonic() + 60
+        resume_until = 0
+
+        def nearby():
+            return time.monotonic() >= resume_until and self.find_f_with_text()
+
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not self.walk_to_box(self.find_treasure_icon, time_out=min(30, remaining), end_condition=nearby):
+                continue
+            if self.find_f_with_claim_text():
+                return True
+            if self.game_lang == 'unknown_lang' and self.wait_until(
+                    self.find_f_with_text, time_out=2, settle_time=.3):
+                return True
+            # 路过其他交互点时，仅在有宝箱指引时继续短距离寻路。
+            if self.find_treasure_icon():
+                resume_until = time.monotonic() + .4
+        if raise_if_not_found:
+            raise WaitFailedException("接近宝箱超时，未能连续确认 F 键与同排领取奖励提示")
+        return False
 
     def yolo_find_echo(self, use_color=False, turn=True, update_function=None, time_out=8, threshold=0.5):
         max_echo_count = 0
@@ -746,14 +844,14 @@ class BaseWWTask(BaseTask):
         self.click_dialog_right_button()
         self.wait_in_team_and_world(time_out=120)
 
-    def click_dialog_right_button(self):
+    def click_dialog_right_button(self, *, after_sleep=2):
         confirm = self.find_one([
             Labels.confirm_btn_hcenter_vcenter,
             Labels.confirm_btn_highlight_hcenter_vcenter,
         ])
         if not confirm:
             raise CannotFindException(self.tr("can't find dialog right button"))
-        self.click(confirm, after_sleep=2)
+        self.click(confirm, after_sleep=after_sleep)
         return confirm
 
     def esc_cancel(self, send_esc=True):
@@ -762,14 +860,14 @@ class BaseWWTask(BaseTask):
         self.click_dialog_left_button()
         self.wait_in_team_and_world(time_out=120)
 
-    def click_dialog_left_button(self) -> Box:
+    def click_dialog_left_button(self, *, after_sleep=2) -> Box:
         cancel = self.find_one([
             Labels.cancel_button_hcenter_vcenter,
             Labels.cancel_button_highlight_hcenter_vcenter,
         ])
         if not cancel:
             raise CannotFindException(self.tr("can't find dialog left button"))
-        self.click(cancel, after_sleep=2)
+        self.click(cancel, after_sleep=after_sleep)
         return cancel
 
     def ensure_main(self, esc=True, time_out=30):

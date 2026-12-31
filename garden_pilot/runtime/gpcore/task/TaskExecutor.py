@@ -184,8 +184,10 @@ class TaskExecutor:
         locale_name = self.locale.name() if hasattr(self.locale, "name") else str(self.locale)
         try:
             from gpcore.core.translation import get_ocr_translations
-            self.ocr_po_translation = get_ocr_translations(locale_name)
-            self.ocr_po_translation.install()
+            directory = self.config.get("i18n_dir")
+            self.ocr_po_translation = get_ocr_translations(locale_name, directory)
+            if not directory:
+                self.ocr_po_translation.install()
             logger.info(f'translation ocr installed for {locale_name}')
         except:
             logger.info(f'install ocr translations error for {locale_name}')
@@ -685,7 +687,7 @@ class TaskExecutor:
     def wait_condition(self, condition, time_out=0, pre_action=None, post_action=None, settle_time=-1,
                        raise_if_not_found=False):
         self.reset_scene()
-        start = time.time()
+        start = time.monotonic()
         if time_out == 0:
             time_out = self.wait_scene_timeout
         before_delay = getattr(self, "wait_until_before_delay", 0.0)
@@ -694,40 +696,52 @@ class TaskExecutor:
             if not self.exit_event.is_set():
                 self.reset_scene()
         check_delay = getattr(self, "wait_until_check_delay", 0.0)
-        settled = 0
+        settled = None
         while not self.exit_event.is_set():
+            if time.monotonic() - start >= time_out:
+                break
             if pre_action is not None:
                 pre_action()
-            self.next_frame()
-            result = condition()
+            remaining = time_out - (time.monotonic() - start)
+            if remaining <= 0 or self.exit_event.is_set():
+                break
+            # 缺帧不能沿用上次结果，也不能按“识别失败”触发后续点击。
+            frame = self.next_frame(time_out=min(6, remaining))
+            if self.exit_event.is_set() or time.monotonic() - start >= time_out:
+                break
+            result = condition() if frame is not None else None
             settling = False
             if result:
                 result_str = list_or_obj_to_str(result)
                 if settle_time == -1:
                     settle_time = self.wait_until_settle_time
                 if settle_time > 0:
-                    now = time.time()
-                    if settled > 0 and now - settled > settle_time:
+                    now = time.monotonic()
+                    if now - start >= time_out or self.exit_event.is_set():
+                        break
+                    if settled is not None and now - settled > settle_time:
                         logger.debug(f"found result {result_str} {(now - start):.3f}")
                         return result
-                    if settled == 0:
+                    if settled is None:
                         logger.debug(f"found result {result_str} {(now - start):.3f}")
                         settled = now
                     settling = True
                 else:
-                    logger.debug(f"found result {result_str} {(time.time() - start):.3f}")
+                    logger.debug(f"found result {result_str} {(time.monotonic() - start):.3f}")
                     return result
             else:
-                settled = 0
-            if not settling and post_action is not None:
+                settled = None
+            if (frame is not None and not settling and post_action is not None
+                    and not self.exit_event.is_set() and time.monotonic() - start < time_out):
                 post_action()
-            elapsed = time.time() - start
-            if elapsed > time_out:
-                logger.info(f"wait_until timeout {condition} {time_out} seconds")
+            elapsed = time.monotonic() - start
+            if elapsed >= time_out:
                 break
             if check_delay > 0:
                 # 两次求值之间按配置间隔等待；不调用 reset_scene，避免把刚抓的帧清掉。
                 self._wait_for_activity(min(check_delay, max(0.0, time_out - elapsed)))
+        if not self.exit_event.is_set():
+            logger.info(f"wait_until timeout {condition} {time_out} seconds")
         if raise_if_not_found:
             raise WaitFailedException()
         return None

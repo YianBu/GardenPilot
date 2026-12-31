@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gettext
 import os
 from pathlib import Path
 
@@ -70,6 +71,8 @@ def build_config() -> dict:
         "custom_tasks": False,
         "use_gui": False,
         "config_folder": str(CONFIG_HOME),
+        "locale": "zh_CN",
+        "translation_loader": gettext.NullTranslations,  # 引擎直接提供中文文案
         "game_name": "二重螺旋",
         "gui_icon": str(ICON_PATH),
         "global_configs": _global_configs(),

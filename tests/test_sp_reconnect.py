@@ -10,8 +10,8 @@ import numpy as np
 from garden_pilot.sp import engine_config
 
 engine_config.prepare_paths()
-from sp_engine.daily_flow import frame_gate, reconnect
-from sp_engine.daily_flow.modules import training_run
+from garden_pilot.sp.engine.daily_flow import frame_gate, reconnect
+from garden_pilot.sp.engine.daily_flow.modules import training_run
 
 
 class ReconnectTests(unittest.TestCase):

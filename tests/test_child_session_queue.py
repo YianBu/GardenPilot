@@ -2,7 +2,7 @@
 
 import threading
 import unittest
-from garden_pilot.child_session.protocol import AGENT_VERSION
+from garden_pilot.child_session.protocol import AGENT_VERSION, BUILD_ID
 from unittest.mock import Mock, patch
 
 from garden_pilot import child_session
@@ -17,9 +17,19 @@ class CommandQueueTests(unittest.TestCase):
         self.client = RunnerClient()
         self.client._sock = object()
         self.client._closed = False
-        self.client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION}
+        self.client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION, "build": BUILD_ID}
         self.client.call = Mock(return_value={"ok": True})
         self.client.fire = Mock(return_value=True)
+
+    def test_old_build_cannot_launch_or_run_but_can_close(self):
+        self.client._info["build"] = "old"
+        self.client.call.return_value = {"ok": True, "finished": True}
+        for cmd in ("launch", "run_test", "run_worker", "run_engine"):
+            result = self.client.run_command(cmd)
+            self.assertFalse(result["ok"])
+            self.assertIn("重新连接", result["error"])
+        self.client.call.assert_not_called()
+        self.assertTrue(self.client.run_command("close_session")["ok"])
 
     def test_remote_exceptions_always_finish_once(self):
         for worker in (ChildPilotWorker(["nte_routine"], True, False), ChildLaunchWorker("sp")):
@@ -87,6 +97,24 @@ class CommandQueueTests(unittest.TestCase):
             self.assertTrue(result["stopped"])
             proc.terminate.assert_not_called()
         self.client.call.assert_not_called()
+
+    def test_preview_separates_task_failures_from_connection_errors(self):
+        manager = ChildSessionManager()
+        manager.ensure_ready = Mock(return_value=(True, ""))
+        manager._emit_status = Mock()
+        manager._last_error = "之前的连接错误"
+        error = "白银之城历练失败；城市地产失败；未确认可继续的界面"
+        failed = dict(event="finished", ok=False, error=error, failures=[error])
+        def execute(cmd, params, **kwargs):
+            kwargs["on_active"](cmd)
+            kwargs["on_active"]("")
+            return failed
+        manager._client.run_command = execute
+        self.assertEqual(manager.run_step("run_worker")["error"], error)
+        self.assertEqual(manager._last_error, "")
+        manager._client.run_command = Mock(return_value=dict(ok=False, error="子会话连接已断开"))
+        manager.run_step("run_worker")
+        self.assertEqual(manager._last_error, "子会话连接已断开")
 
     def test_cancel_before_and_during_ready(self):
         manager = Mock()

@@ -157,8 +157,7 @@ class CultivationTask(DomainTask):
     def read_stable(self, reader, label):
         previous = None
         for _ in range(self.READ_ATTEMPTS):
-            self.next_frame()
-            value = reader()
+            value = reader() if self.next_frame() is not None else None
             if value is not None and value == previous:
                 return value
             previous = value
@@ -168,8 +167,8 @@ class CultivationTask(DomainTask):
 
     def open_cultivation(self):
         self.openF2Book('gray_book_boss')
-        self.click(0.24, 0.17, after_sleep=1)
-        if not self.wait_until(self.is_cultivation_page, time_out=5):
+        self.click(0.24, 0.17)
+        if not self.wait_until(self.is_cultivation_page, time_out=6, settle_time=.3):
             raise CultivationError(
                 self.tr('Cultivation target page did not open. Select a cultivation target in the Guidebook.'))
 
@@ -432,16 +431,27 @@ class CultivationTask(DomainTask):
                 self.send_key_up(key)
 
     def result_buttons(self):
-        buttons = {compact_text(b.name): b for b in self.ocr(0.25, 0.78, 0.76, 0.90)}
-        if '退出副本' in buttons and '重新挑战' in buttons:
+        buttons = {}
+        for box in self.ocr(0.25, 0.78, 0.76, 0.90):
+            label = compact_text(box.name)
+            if label not in ('退出副本', '重新挑战'):
+                continue
+            if label in buttons:
+                return None
+            buttons[label] = box
+        if len(buttons) != 2:
+            return None
+        left, right = buttons['退出副本'].center(), buttons['重新挑战'].center()
+        if left[0] < self.width / 2 < right[0] and abs(left[1] - right[1]) < .04 * self.height:
             return buttons
         return None
 
     def read_claim_cost(self):
-        for box in self.ocr(0.25, 0.4, 0.75, 0.55, match=self.CLAIM_COST_PATTERN):
-            if match := self.CLAIM_COST_PATTERN.search(box.name):
-                return int(match[1])
-        return None
+        amounts = {int(match[1]) for box in self.ocr(0.25, 0.4, 0.75, 0.55, match=self.CLAIM_COST_PATTERN)
+                   for match in self.CLAIM_COST_PATTERN.finditer(box.name)}
+        if len(amounts) > 1:
+            raise CultivationError('领取窗口的波片消耗读数冲突，未点击')
+        return next(iter(amounts), None)
 
     def has_claim_stamina(self):
         # 部分培养目标副本的领奖弹窗没有 claim_stamina_sign，改认弹窗文字。
@@ -449,17 +459,38 @@ class CultivationTask(DomainTask):
                                           self.read_claim_cost() is not None)
 
     def confirm_single_claim(self):
-        self.sleep(1)
-        claim_cost = self.read_claim_cost()
-        if claim_cost is None:
-            # 带双倍选项的弹窗，左键为单倍领取。
-            self.click_dialog_left_button()
-        elif claim_cost == self.COST:
-            self.click_dialog_right_button()
+        previous = None
+        saw_cost = False
+
+        def choice():
+            nonlocal previous, saw_cost
+            if self.in_team()[0]:
+                previous = None
+                return None
+            cost = self.read_claim_cost()
+            if cost is not None:
+                if cost != self.COST:
+                    raise CultivationError(
+                        self.tr('Claim costs {cost} Waveplates, expected {expected}. Stopped.').format(
+                            cost=cost, expected=self.COST))
+                saw_cost = True
+                side = 'right'
+            elif not saw_cost and self.find_one('claim_stamina_sign'):
+                # 双倍选择框左键为单倍。读到过费用后，缺字不能改变点击方向。
+                side = 'left'
+            else:
+                previous = None
+                return None
+            last, previous = previous, side
+            return side if last == side else None
+
+        side = self.wait_until(choice, time_out=3, settle_time=.25)
+        if side == 'right':
+            self.click_dialog_right_button(after_sleep=0)
+        elif side == 'left':
+            self.click_dialog_left_button(after_sleep=0)
         else:
-            raise CultivationError(
-                self.tr('Claim costs {cost} Waveplates, expected {expected}. Stopped.').format(
-                    cost=claim_cost, expected=self.COST))
+            raise CultivationError('未连续确认单倍领取窗口，未消耗波片')
 
     def claim_reward(self):
         for _ in range(2):
@@ -487,7 +518,7 @@ class CultivationTask(DomainTask):
             raise CultivationError(self.tr('Waveplates below {cost}. Claim cancelled.').format(cost=self.COST))
         self.confirm_single_claim()
         # 确认后只等待领取结果，避免延迟到账时重复扣费。
-        if not self.wait_until(self.result_buttons, time_out=15):
+        if not self.wait_until(self.result_buttons, time_out=17, settle_time=.3):
             raise CultivationError(
                 self.tr('Claim result not confirmed. Stopped. Check the rewards before running again.'))
         return before
@@ -582,8 +613,8 @@ class CultivationTask(DomainTask):
 
     def leave_challenge(self):
         if buttons := self.result_buttons():
-            self.click(buttons['退出副本'], after_sleep=1)
-            if not self.wait_until(self.in_world, time_out=self.teleport_timeout):
+            self.click(buttons['退出副本'])
+            if not self.wait_until(self.in_world, time_out=self.teleport_timeout + 1, settle_time=.35):
                 raise CultivationError(self.tr('Leaving the challenge timed out. Return to the open world manually.'))
         else:
             self.make_sure_in_world()

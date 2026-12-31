@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.test_sp_hotel import FakeJournal
-from sp_engine.daily_flow.modules import hotel, hotel_walk
-from sp_engine.daily_flow.modules.hotel_wait import DoorWait, MAX_PASSES, PauseWait
+from garden_pilot.sp.engine.daily_flow.modules import hotel, hotel_walk
+from garden_pilot.sp.engine.daily_flow.modules.hotel_wait import DoorWait, MAX_PASSES, PauseWait
 
 
 class HotelTransitionTests(unittest.TestCase):

@@ -69,6 +69,41 @@ class TemporaryReports(unittest.TestCase):
                          {"missing": 0, "repaired": 0, "damaged": 0, "legacy": 1})
         self.assertEqual(reports.load_history()[0]["id"], rec.report_id)
 
+    def test_broken_index_is_backed_up_and_rebuilt_before_append(self):
+        first = self.recorder()
+        first.finish("success")
+        reports.HISTORY_PATH.write_bytes(b'{"reports":[')
+        self.assertEqual(reports.load_history(), [])
+        with self.assertRaises(OSError):
+            reports.prune_reports()
+        second = self.recorder()
+        second.finish("failed")
+        self.assertEqual({row["id"] for row in reports.load_history()}, {first.report_id, second.report_id})
+        self.assertEqual([p.read_bytes() for p in self.root.glob("history-damaged-*.bak")], [b'{"reports":['])
+
+    def test_unreadable_index_never_clobbered_by_append_or_prune(self):
+        from garden_pilot.report_store import ReportStore
+        store = ReportStore(self.root)
+        store.path.write_bytes(b'[{"id":"old"}]')
+        with patch.object(Path, "read_text", side_effect=PermissionError("busy")):
+            self.assertEqual(store.load(), [])
+            with self.assertRaises(PermissionError):
+                store.append({"id": "new"})
+            with self.assertRaises(PermissionError):
+                store.prune()
+        self.assertEqual(store.load(), [{"id": "old"}])
+        self.assertFalse(list(self.root.glob("*.bak")))
+
+    def test_report_highlights_unconfirmed_action_before_other_failures(self):
+        rec = self.recorder()
+        rec.results = [task_result("nte_routine", "failed", "登录超时"),
+                       task_result("nte_routine", "uncertain", "领取结果不明")]
+        rec.add_issue("清理", "退出超时")
+        rec.finish("failed")
+        entry = reports.load_history()[0]
+        self.assertEqual(entry["failure"]["category"], "uncertain")
+        self.assertIn("领取结果不明", reports.issue_summary(entry))
+
     def test_active_folder_not_pruned(self):
         recorder = self.recorder()
         old = time.time() - 10 * 86400

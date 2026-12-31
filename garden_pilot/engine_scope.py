@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 from inspect import signature
+from pathlib import Path
 
 _gate = threading.RLock()
 _local = threading.local()
@@ -28,6 +29,19 @@ def preparing_imports():
         yield
     finally:
         _gate.release()
+
+
+def prepare_runtime() -> None:
+    """AP、SP 使用内部包名，仅共享运行时需要顶层导入路径。"""
+    with preparing_imports():
+        runtime = str(Path(__file__).resolve().parent / "runtime")
+        while runtime in sys.path:
+            sys.path.remove(runtime)
+        sys.path.insert(0, runtime)
+        for name, module in _aliases().items():
+            loader = getattr(getattr(module, "__spec__", None), "loader", None)
+            if type(loader).__name__ == "_ExternalAliasLoader":
+                sys.modules.pop(name, None)
 
 
 @contextmanager

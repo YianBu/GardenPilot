@@ -220,6 +220,13 @@ class NteSettings:
     pilgrimage_start_day: str = "周五"
     hunter_target: str = DEFAULT_HUNTER_TARGET
     hunter_keep_dungeon: bool = False
+    trackless_route: str = "限时环线"
+    trackless_auto_start: bool = True
+    trackless_start_station: int = 1
+    trackless_station_count: int = 12
+    trackless_upper_team: int = 2
+    trackless_lower_team: int = 4
+    trackless_claim_reward: bool = False
     city_delivery_limit: int = 3
     exit_after_task: bool = False
     routine_steps: list[str] = field(
@@ -304,6 +311,20 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
     )
     values["hunter_target"] = normalize_hunter_target(
         values.get("hunter_target", defaults.hunter_target)
+    )
+    if values.get("trackless_route") not in ("限时环线", "节理环线"):
+        values["trackless_route"] = defaults.trackless_route
+    values["trackless_start_station"] = max(
+        1, min(12, int(values.get("trackless_start_station", defaults.trackless_start_station)))
+    )
+    values["trackless_station_count"] = max(
+        1, min(12, int(values.get("trackless_station_count", defaults.trackless_station_count)))
+    )
+    values["trackless_upper_team"] = max(
+        1, min(4, int(values.get("trackless_upper_team", defaults.trackless_upper_team)))
+    )
+    values["trackless_lower_team"] = max(
+        1, min(4, int(values.get("trackless_lower_team", defaults.trackless_lower_team)))
     )
     if values.get("pilgrimage_start_day") not in (
         "周一",

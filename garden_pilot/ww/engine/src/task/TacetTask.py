@@ -1,11 +1,14 @@
+from contextvars import ContextVar
+
 from gpcore import Logger
 from gpcore.task.exceptions import WaitFailedException
 from src.task import guide_targets as guide
 from src.task.BaseCombatTask import BaseCombatTask, CharRevivedException
-from src.task.BaseWWTask import RECHALLENGE_TEXT
 from src.task.WWOneTimeTask import WWOneTimeTask
 
 logger = Logger.get_logger(__name__)
+# 培养目标会复用同一执行器中的无音区任务，计时只跟随当前调用链。
+tacet_phase = ContextVar("tacet_phase", default=lambda name: None)
 
 
 class TacetTask(WWOneTimeTask, BaseCombatTask):
@@ -73,8 +76,10 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
         stamina_spent = 0
         self.info_incr('used stamina', 0)
         recovery_retries = 0
+        phase = tacet_phase.get()
         self.realm_entry_at_heal_point = False
         while True:
+            phase("副本入口与波片核对")
             self.sleep(1)
             if open_entry is None:
                 self.openF2Book("gray_book_boss")
@@ -101,6 +106,7 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
                 enter_tacet()
             self.click_team_challenge()
             while True:
+                phase("等待副本加载")
                 self.wait_in_team_and_world(time_out=120)
                 try:
                     self.clear_tacet_and_reach_reward()
@@ -113,45 +119,51 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
                     self.log_info(self.tr('farm_tacet: death recovered, re-enter from F2 book'))
                     self.realm_entry_at_heal_point = True  # 恢复后站在信标上, 从 F2 直接进本
                     break
+                phase("确认领奖面板")
                 self.pick_f(handle_claim=False)
-                self.sleep(2)
-                if not self.has_claim_stamina():
-                    self.esc_cancel()
-                    self.log_info(self.tr('is not claim treasure, restart challenge'))
-                    continue
+                # 连续新帧确认领奖面板，加载或短暂误识别时不按 Esc、不消耗波片。
+                self.wait_until(self.has_claim_stamina, time_out=5, settle_time=0.3, raise_if_not_found=True)
+                phase("消耗波片与结算")
                 can_continue, used = self.use_stamina(once=self.stamina_once, must_use=must_use)
                 stamina_spent += used
                 self.info_incr('used stamina', used)
-                self.sleep(2)
                 if not can_continue:
+                    phase("返回大世界")
+                    self.sleep(2)
                     self.click_relative(0.365, 0.853, hcenter=True)
                     self.wait_in_team_and_world(time_out=120)
                     return stamina_spent
+                phase("重新挑战")
                 self.rechallenge_tacet()
                 must_use -= used
 
+    def retarget_end_marker(self):
+        """失锁本身不是胜利。只在副本 HUD 上确认无敌方血条、无复活弹窗的宝箱。"""
+        if not self.in_realm() or self.check_health_bar() or self.find_one('revive_confirm_hcenter_vcenter', threshold=.8):
+            return None
+        return self.find_treasure_icon()
+
     def clear_tacet_and_reach_reward(self):
+        phase = tacet_phase.get()
+        phase("副本战斗")
         self.combat_once(target=True)
         try:
+            phase("接近并核对奖励")
             self.walk_to_treasure()
         except WaitFailedException:
+            phase("复核战斗状态")
             if not self.in_realm() or not self.wait_combat(target=True, time_out=5, raise_if_not_found=False):
                 raise
             logger.info("Tacet reward is unavailable and combat is still active. Resuming in the same arena.")
+            phase("副本续战")
             self.combat_once(target=True, wait_combat_time=5)
+            phase("接近并核对奖励")
             self.walk_to_treasure()
 
-    def find_rechallenge_button(self):
-        buttons = self.ocr(0.54, 0.81, 0.72, 0.90, match=RECHALLENGE_TEXT)
-        return buttons[0] if buttons else None
-
     def rechallenge_tacet(self):
-        button = self.wait_until(self.find_rechallenge_button, time_out=3, raise_if_not_found=False)
-        if button:
-            self.click(button, after_sleep=0.2)
-        else:
-            # Keep the existing button position for game languages outside the OCR patterns.
-            self.click_relative(0.640, 0.851, hcenter=True, after_sleep=0.2)
+        # 把原先 2 秒结算等待计入识别窗口，避免刚消耗波片就点到过渡页。
+        button = self.wait_rechallenge_button((0.54, 0.81, 0.72, 0.90), time_out=5)
+        self.click(button, after_sleep=0.2)
         self.wait_click_skip_dialog_confirm()
 
     def not_enough_stamina(self, back=True):

@@ -55,7 +55,6 @@ COORD_NIGHT_MANUAL = (465, 140)
 COORD_LV80 = (121, 737)
 COORD_ROW_TOP = (992, 233)
 COORD_ROW_BOTTOM = (992, 326)
-COORD_CONFIRM_SELECT = (1253, 806)
 COORD_RESULT_EXIT = (1400, 790)
 COORD_CLAIM_ALL = (922, 736)
 COORD_REWARD_200 = (295, 552)
@@ -212,11 +211,39 @@ class _DailyOcrMixin:
                 return True
         return False
 
+    def _wait_transition(self, seconds, read_ready):
+        """只在两个独立画面识别到同一目标页时提前结束。过渡期间不发送输入。"""
+        end = time.monotonic() + seconds
+        previous = last_frame = None
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            delay = .5 if previous else .25
+            self.sleep(min(remaining, delay))
+            if remaining <= delay:
+                return
+            frame = self.next_frame()
+            if frame is None or frame is last_frame:
+                previous = None
+                continue
+            last_frame = frame
+            # 不把操作前或节流窗口内缓存的 OCR 当成第二帧。
+            self._daily_ocr_cache = None
+            getattr(self, "_nav_ocr_cache", {}).pop("MAIN_MENU_TILES", None)
+            ready = read_ready(frame)
+            if ready and ready == previous:
+                return
+            previous = ready
+
     def _open_menu(self):
         self.release_pointer_lock()
         self.release_modifiers()
         self.send_key("esc", down_time=0.12)
-        self.sleep(1.2)
+        if isinstance(self, DnaMenuNavigationMixin):
+            self._wait_transition(1.2, lambda _: self.scan_main_menu_items()[0])
+        else:
+            self.sleep(1.2)
 
     def _leave_mission(self):
         """失败重试时从局内退到结算/列表：优先退出结算，其次放弃挑战。"""
@@ -280,6 +307,7 @@ class DnaDailyEntryTask(_DailyOcrMixin, DnaMenuNavigationMixin, AutoRoundsMixin,
         if self.recovering:
             self._lv80_selected = False
         deadline = time.time() + 300
+        missing_title = 0
         while time.time() < deadline:
             if time.time() < self._pause_until:
                 self.sleep(0.5)
@@ -329,32 +357,20 @@ class DnaDailyEntryTask(_DailyOcrMixin, DnaMenuNavigationMixin, AutoRoundsMixin,
                     self._lv80_selected = True
                     self.sleep(1.0)
                     continue
-                self.daily_mode = mode
                 self._set_state("识别到模式页：" + ("避险" if mode == MODE_HEDGE else "扼守/无尽"))
-                self.ensure_auto_rounds_off()
-                if not self._click_text(texts, "确认选择"):
-                    self.click_ui_coord(COORD_CONFIRM_SELECT, name="daily_confirm_select",
-                                        after_sleep=1.0)
-                self.info_set("daily_mode", mode)
-                self.sleep(2.0)
+                self._confirm_mode(mode)
                 return
 
             if any("确认选择" in name for name in names) and any(
                 "自动轮次" in name for name in names
             ):
-                mode = self.daily_mode or MODE_HEDGE
-                self.daily_mode = mode
-                self._set_state(
-                    "模式页标题未识别，按当前模式兜底："
-                    + ("避险" if mode == MODE_HEDGE else "扼守/无尽")
-                )
-                self.ensure_auto_rounds_off()
-                if not self._click_text(texts, "确认选择"):
-                    self.click_ui_coord(COORD_CONFIRM_SELECT,
-                                        name="daily_confirm_select", after_sleep=1.0)
-                self.info_set("daily_mode", mode)
-                self.sleep(2.0)
-                return
+                self._set_state("等待确认模式页标题")
+                missing_title += 1
+                if missing_title >= 6:
+                    raise RuntimeError("未读清模式页标题，未启动战斗")
+                self.sleep(.5)
+                continue
+            missing_title = 0
 
             if self._handle_blank(texts):
                 self._set_state("关闭空白提示")
@@ -531,6 +547,38 @@ class DnaDailyEntryTask(_DailyOcrMixin, DnaMenuNavigationMixin, AutoRoundsMixin,
         self.log_info("每日入口：超时未进入夜航手册模式页")
         raise RuntimeError("每日入口超时")
 
+    def _confirm_mode(self, mode):
+        if self.forced_mode and mode != self.forced_mode:
+            raise RuntimeError("当前模式与目标不符，未确认选择")
+        if not self.ensure_auto_rounds_off():
+            raise RuntimeError("自动轮次未确认关闭，未确认选择")
+        # 关闭开关后面板会移位。只使用同一新帧上的标题、关闭状态和唯一确认按钮。
+        for attempt in range(4):
+            if attempt:
+                self.sleep(.3)
+            frame = self.next_frame()
+            if frame is None:
+                continue
+            on, _ = self.find_auto_rounds(frame)
+            if on is not False:
+                continue
+            texts = list(self.ocr(frame=frame) or [])
+            buttons = [item for item in texts if item.name.strip() == "确认选择"]
+            if len(buttons) == 1 and self._mode_of_title(texts) == mode:
+                self.click_box_random(buttons[0], after_sleep=.6)
+                self.daily_mode = mode
+                self.info_set("daily_mode", mode)
+                self.sleep(2.0)
+                return
+        raise RuntimeError("未确认模式、自动轮次和选择按钮，未启动战斗")
+
+    def _ready_mode(self, frame):
+        texts = list(self.ocr(frame=frame) or [])
+        names = self._names(texts)
+        if "确认选择" in names and "自动轮次" in names:
+            return self._mode_of_title(texts)
+        return None
+
     def _select_mode_row(self, texts):
         """先点第一行前往，识别模式；失败再按 ESC 回来点第二行。"""
         rows = [
@@ -539,21 +587,15 @@ class DnaDailyEntryTask(_DailyOcrMixin, DnaMenuNavigationMixin, AutoRoundsMixin,
         ]
         if self.forced_mode:
             rows.sort(key=lambda row: 0 if row[2] == self.forced_mode else 1)
-        for label, coord, row_mode in rows:
+        for label, coord, _ in rows:
             self._set_state(f"点击 LV80 {label}前往")
             self.release_pointer_lock()
             self.release_modifiers()
-            self.click_ui_coord(coord, name=f"daily_row_{label}", after_sleep=1.5)
+            self.click_ui_coord(coord, name=f"daily_row_{label}", after_sleep=0)
+            self._wait_transition(1.5, self._ready_mode)
             for _ in range(30):
                 page = self._refresh_texts()
                 mode = self._mode_of_title(page)
-                if mode is None:
-                    page_names = self._names(page)
-                    if any("确认选择" in name for name in page_names) and any(
-                        "自动轮次" in name for name in page_names
-                    ):
-                        # OCR 没读到标题时按截图顺序兜底：第一行避险，第二行扼守。
-                        mode = MODE_HEDGE if label == "第一行" else MODE_DEFENCE
                 if mode:
                     if self.forced_mode and mode != self.forced_mode:
                         self._set_state(
@@ -562,16 +604,10 @@ class DnaDailyEntryTask(_DailyOcrMixin, DnaMenuNavigationMixin, AutoRoundsMixin,
                         self._open_menu()
                         self.sleep(0.8)
                         break
-                    self.daily_mode = mode
                     self._set_state(
                         "进入模式页：" + ("避险" if mode == MODE_HEDGE else "扼守/无尽")
                     )
-                    self.ensure_auto_rounds_off()
-                    if not self._click_text(page, "确认选择"):
-                        self.click_ui_coord(COORD_CONFIRM_SELECT,
-                                            name="daily_confirm_select", after_sleep=1.0)
-                    self.info_set("daily_mode", mode)
-                    self.sleep(2.0)
+                    self._confirm_mode(mode)
                     return True
                 self.sleep(0.5)
             self._open_menu()

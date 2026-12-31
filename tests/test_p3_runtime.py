@@ -20,7 +20,7 @@ from garden_pilot.modules.base import (
     BundleModule, DiagnosticModule, ExecutionModule, GameModule, PageModule, TaskCatalog,
 )
 from garden_pilot.run_timing import StepTiming, summarize
-from garden_pilot.vendor_engine import HeadlessEngineSession, run_headless_task
+from garden_pilot.headless_engine import HeadlessEngineSession, run_headless_task
 
 
 class ModuleTests(unittest.TestCase):

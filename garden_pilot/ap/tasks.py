@@ -10,7 +10,7 @@ from .settings import ApSettings, load_settings
 
 
 class ApEngineTask(PilotTask):
-    """Run one vendored 蓝色星原 task through the headless engine."""
+    """Run one built-in 蓝色星原 task through the headless engine."""
 
     key = "ap_daily"
     name = "蓝色星原每日"
@@ -106,7 +106,25 @@ class ApClaimDailyTask(ApEngineTask):
     group = "每日任务"
 
 
-class ApHomeOrderTask(ApEngineTask):
-    key = "ap_home_order"
-    name = "一键家园订单"
+class ApHomeProductionTask(ApEngineTask):
+    key = "ap_home_production"
+    name = "制作出售"
     group = "每日任务"
+
+
+class ApShinyTreasureTask(ApEngineTask):
+    key = "ap_shiny_treasure"
+    name = "闪亮奇珍"
+    group = "每日任务"
+
+
+class ApWeeklyWangeTask(ApEngineTask):
+    key = "ap_weekly_wange"
+    name = "蓝色星原-往厄残影"
+    group = "周常任务"
+
+
+class ApWeeklyCrisisTask(ApEngineTask):
+    key = "ap_weekly_crisis"
+    name = "蓝色星原-危机讨伐"
+    group = "周常任务"

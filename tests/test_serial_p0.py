@@ -5,7 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
-from garden_pilot.child_session.protocol import AGENT_VERSION
+from garden_pilot.child_session.protocol import AGENT_VERSION, BUILD_ID
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -236,7 +236,7 @@ class RunnerFailureTests(unittest.TestCase):
     def test_cancel_during_ack_targets_only_sent_command(self):
         client = RunnerClient()
         client._sock, client._closed = Mock(), False
-        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION}
+        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION, "build": BUILD_ID}
         flag = threading.Event()
         with patch("garden_pilot.child_session.client.protocol.send_message",
                    side_effect=lambda *_: flag.set()) as send:
@@ -395,7 +395,7 @@ class LocationTests(unittest.TestCase):
     def send_frame(self, recorder):
         client = RunnerClient()
         client._sock, client._closed = object(), False
-        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION}
+        client._info = {"session": 7, "pid": 15, "version": AGENT_VERSION, "build": BUILD_ID}
         server = RunnerServer.__new__(RunnerServer)
         server.log = Mock()
         server._send_to = lambda conn, msg, payload: client._handler(msg, payload)

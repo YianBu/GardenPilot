@@ -359,7 +359,7 @@ class CombatCheck(BaseNTETask):
             self._lv_async = None
             self.openvino_clear_cache(self._TARGET_MODEL)
             return self._set_in_combat("wave_grace")
-        logger.error("target_enemy failed, try recheck break out of combat")
+        logger.info("No target or combat indicators after wave grace period, leaving combat")
         return self.reset_to_false()
 
     def _boss_or_combat_visible(self) -> bool:

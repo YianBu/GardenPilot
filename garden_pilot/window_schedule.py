@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from garden_pilot.diagnostic_text import read_log_tail
 from garden_pilot.modules import REGISTRY
 from garden_pilot.orchestration.plan import select_plan
 from garden_pilot.orchestration.markers import PlanMarkers
@@ -237,7 +238,7 @@ class ScheduleWindowMixin:
         try:
             history = LOG_DIR / "schedule_progress.log"
             if history.is_file():
-                lines = history.read_text(encoding="utf-8", errors="replace").splitlines()
+                lines, _ = read_log_tail(history)
                 if lines:
                     self.schedule_log.setPlainText("\n".join(lines[-60:]))
                     scrollbar = self.schedule_log.verticalScrollBar()

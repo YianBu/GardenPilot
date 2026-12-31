@@ -190,7 +190,7 @@ SP_TEST_SPECS: tuple[TestSpec, ...] = (
         ),
         resource="不消耗精力",
         task_key="sp_training",
-        runner="garden_pilot.test_center:run_sp_vendor_test",
+        runner="garden_pilot.test_center:run_sp_engine_test",
         expect="日志出现「停在入场前（未消耗精力）」，精力与测试前一致",
         order=10,
     ),
@@ -321,7 +321,7 @@ class SpModule(BaseGameModule):
 
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
-        from ..sp.assets import ASSETS_DIR, VENDOR_ENGINE_DIR, sp_assets_ready
+        from ..sp.assets import ASSETS_DIR, ENGINE_SOURCE_DIR, sp_assets_ready
 
         if sp_assets_ready():
             count = sum(1 for _ in (ASSETS_DIR / "templates").glob("*.png"))
@@ -329,7 +329,7 @@ class SpModule(BaseGameModule):
                 CheckResult(
                     "白银之城引擎",
                     "ok",
-                    f"{VENDOR_ENGINE_DIR} · 模板 {count} 张",
+                    f"{ENGINE_SOURCE_DIR} · 模板 {count} 张",
                 )
             ]
         return [
@@ -341,4 +341,7 @@ class SpModule(BaseGameModule):
         ]
 
     def bundle_dirs(self) -> tuple[tuple[str, str], ...]:
-        return (("sp/vendor", "garden_pilot/sp/vendor"),)
+        return tuple(
+            (f"sp/{folder}", f"garden_pilot/sp/{folder}")
+            for folder in ("engine", "assets", "i18n/zh_CN", "licenses")
+        )
