@@ -1,162 +1,56 @@
+"""Foreground input using Win32 scan-code SendInput packets."""
 import ctypes
-import time
+from ctypes import wintypes
 
-import pydirectinput
+import win32api
+import win32con
 
-from gpcore.device.capture_methods.base import BaseCaptureMethod
-from gpcore.device.interaction_methods.base import BaseInteraction
-from gpcore.device.interaction_methods.keys import (
-    normalize_pydirect_key, is_mouse_button, get_mouse_button,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP
-)
-from gpcore.util.logger import Logger
-from gpcore.util.process import is_admin
+from .genshin import INPUT, SendInput
+from .keys import get_mouse_button, normalize_pydirect_key, vk_key_dict
+from .pynput import PynputInteraction
 
-logger = Logger.get_logger(__name__)
-user32 = ctypes.windll.user32
 
-class PyDirectInteraction(BaseInteraction):
+class _Keyboard(ctypes.Structure):
+    _fields_ = [("vk", wintypes.WORD), ("scan", wintypes.WORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
 
-    def __init__(self, capture: BaseCaptureMethod, hwnd_window):
-        super().__init__(capture)
-        pydirectinput.FAILSAFE = False
 
-        import ctypes
-        if hasattr(pydirectinput, 'SendInput'):
-            pydirectinput.SendInput.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
+class _ScanPacket(ctypes.Union):
+    _fields_ = [("mouse", INPUT), ("keyboard", _Keyboard)]
 
-        self.hwnd_window = hwnd_window
-        self.check_clickable = True
-        if not is_admin():
-            logger.error(f"You must be an admin to use Win32Interaction")
 
-    def clickable(self):
-        if self.check_clickable:
-            return self.hwnd_window.is_foreground()
-        else:
-            return True
+class _Device:
+    """Provide the same press and release contract as a pynput controller."""
 
-    def send_key(self, key, down_time=0.01):
-        if not self.clickable():
-            logger.error(f"can't click on {key}, because capture is not clickable")
-            return
-        if is_mouse_button(key):
-            btn = get_mouse_button(key)
-            user32.mouse_event(MOUSEEVENTF_XDOWN, 0, 0, btn, 0)
-            time.sleep(down_time)
-            user32.mouse_event(MOUSEEVENTF_XUP, 0, 0, btn, 0)
-            return
-        key = normalize_pydirect_key(key)
-        pydirectinput.keyDown(key)
-        time.sleep(down_time)
-        pydirectinput.keyUp(key)
+    @staticmethod
+    def _send(code, up):
+        scan = win32api.MapVirtualKey(code, 4)
+        flags = 0x0008 | (win32con.KEYEVENTF_KEYUP if up else 0)
+        if scan >> 8 == 0xE0:
+            flags |= win32con.KEYEVENTF_EXTENDEDKEY
+        packet = INPUT()
+        packet.type = 1
+        data = _ScanPacket.from_address(ctypes.addressof(packet) + INPUT.mi.offset)
+        data.keyboard = _Keyboard(0, scan & 0xFF, flags, 0, 0)
+        if SendInput(1, ctypes.byref(packet), ctypes.sizeof(packet)) != 1:
+            raise OSError("未能发送前台按键")
 
-    def send_key_down(self, key):
-        if not self.clickable():
-            logger.error(f"can't click on {key}, because capture is not clickable")
-            return
-        if is_mouse_button(key):
-            btn = get_mouse_button(key)
-            user32.mouse_event(MOUSEEVENTF_XDOWN, 0, 0, btn, 0)
-            return
-        pydirectinput.keyDown(normalize_pydirect_key(key))
+    def press(self, code):
+        self._send(code, False)
 
-    def send_key_up(self, key):
-        if not self.clickable():
-            logger.error(f"can't click on {key}, because capture is not clickable")
-            return
-        if is_mouse_button(key):
-            btn = get_mouse_button(key)
-            user32.mouse_event(MOUSEEVENTF_XUP, 0, 0, btn, 0)
-            return
-        pydirectinput.keyUp(normalize_pydirect_key(key))
+    def release(self, code):
+        self._send(code, True)
 
-    def scroll(self, x, y, scroll_amount):
-        import mouse
-        if scroll_amount < 0:
-            sign = -1
-        elif scroll_amount > 0:
-            sign = 1
-        else:
-            sign = 0
-        logger.debug(f'pydirect do_scroll {x}, {y}, {scroll_amount}')
-        self.move(x, y)
-        time.sleep(0.001)
-        for i in range(abs(scroll_amount)):
-            mouse.wheel(sign)
-            time.sleep(0.001)
-        time.sleep(0.02)
 
-    def move(self, x, y):
-        import mouse
-        if not self.clickable():
-            return
-        x, y = self.capture.get_abs_cords(x, y)
-        mouse.move(x, y)
-
-    def swipe(self, x1, y1, x2, y2, duration, settle_time=0):
-        x1, y1 = self.capture.get_abs_cords(x1, y1)
-        x2, y2 = self.capture.get_abs_cords(x2, y2)
-
-        pydirectinput.moveTo(x1, y1)
-        time.sleep(0.1)
-
-        pydirectinput.mouseDown()
-
-        dx = x2 - x1
-        dy = y2 - y1
-
-        steps = int(duration / 100)
-
-        step_dx = dx / steps
-        step_dy = dy / steps
-
-        for i in range(steps):
-            pydirectinput.moveTo(x1 + int(i * step_dx), y1 + int(i * step_dy))
-            time.sleep(0.01)
-        pydirectinput.mouseUp()
-
-    def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.01, move=False, key="left"):
-        super().click(x, y, name=name)
-        if not self.clickable():
-            logger.info(f"window in background, not clickable")
-            return
-        current_x, current_y = -1, -1
-        if move_back:
-            current_x, current_y = pydirectinput.position()
-        import mouse
-        if x != -1 and y != -1:
-            x, y = self.capture.get_abs_cords(x, y)
-            logger.info(f"left_click {x, y}")
-            mouse.move(x, y)
-        mouse.click(key)
-        if current_x != -1 and current_y != -1:
-            mouse.move(current_x, current_y)
-
-    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
-        if not self.clickable():
-            logger.info(f"window in background, not clickable")
-            return
-        if x != -1 and y != -1:
-            x, y = self.capture.get_abs_cords(x, y)
-            logger.info(f"left_click {x, y}")
-            pydirectinput.moveTo(x, y)
-        button = self.get_mouse_button(key)
-        pydirectinput.mouseDown(button=button)
-
-    def get_mouse_button(self, key):
-        button = pydirectinput.LEFT if key == "left" else pydirectinput.RIGHT
-        return button
-
-    def mouse_up(self, key="left"):
-        if not self.clickable():
-            logger.info(f"window in background, not clickable")
-            return
-        button = self.get_mouse_button(key)
-        pydirectinput.mouseUp(button=button)
-
-    def should_capture(self):
-        return self.clickable()
-
-    def on_run(self):
-        self.hwnd_window.bring_to_front()
+class PyDirectInteraction(PynputInteraction):
+    def _key_target(self, key):
+        if get_mouse_button(key):
+            return super()._key_target(key)
+        normalized = normalize_pydirect_key(key).upper()
+        code = vk_key_dict.get(key.upper(), vk_key_dict.get(normalized))
+        if code is None and len(key) == 1:
+            number = win32api.VkKeyScan(key)
+            code = number & 0xFF if number != -1 else None
+        if code is None:
+            raise ValueError(f"无法识别游戏键 {key}")
+        return _Device(), code

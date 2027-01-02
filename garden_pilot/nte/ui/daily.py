@@ -70,6 +70,9 @@ _EXTRA_STEP_KEYS = {
     "nte_volleyball_energy": "volleyball_energy",
 }
 _STEP_ORDER = (
+    "launch",
+    "login",
+    "monthly",
     "pilgrimage",
     "domain",
     "hunter",
@@ -83,6 +86,9 @@ _STEP_ORDER = (
     "volleyball_energy",
 )
 _STEP_LABELS = {
+    "launch": "游戏启动",
+    "login": "大世界",
+    "monthly": "月卡",
     "pilgrimage": "异象巡礼",
     "domain": "异象界域",
     "hunter": "异象追猎",
@@ -96,6 +102,9 @@ _STEP_LABELS = {
     "volleyball_energy": "排球清活力",
 }
 _STEP_DETAILS = {
+    "launch": "正在启动游戏并等待登录…",
+    "login": "等待进入大世界",
+    "monthly": "发现月卡提示时自动领取",
     "pilgrimage": "优先完成本周固定巡礼副本",
     "domain": "按所选类型刷取异象界域",
     "hunter": "挑战所选追猎目标",
@@ -306,6 +315,9 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
     run_requested = Signal(object)
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
+    daily_live_steps = ("launch", "login", "monthly")
+    _TARGET_STEPS = ("pilgrimage", "domain", "hunter")
+    _MONTHLY_LOG_MARKERS = ("检测到月卡弹窗",)
 
     TARGETS = (
         ("nte_pilgrimage", "异象巡礼"),
@@ -647,7 +659,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         return " + ".join(parts) if parts else "未选择日常目标"
 
     def _plan_steps(self, *, filter_weekday: bool = False) -> list[str]:
-        steps: list[str] = []
+        steps: list[str] = ["launch", "login", "monthly"]
         for key, _label in self.TARGETS:
             if self.target_buttons[key].isChecked():
                 steps.append(_TARGET_STEP_KEYS[key])
@@ -733,7 +745,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         keys = active_nte_extras(
             key for key, check in self.extra_checks.items() if check.isChecked()
         )
-        keys.insert(0, "nte_routine")
+        keys.insert(0, "nte_daily")
         return keys
 
     def remaining_daily_keys(self, keys) -> list[str]:
@@ -745,7 +757,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         routine_left = [step for step in routine_steps if step not in done]
         result: list[str] = []
         for key in keys:
-            if key == "nte_routine":
+            if key == "nte_daily":
                 if routine_steps and not routine_left:
                     continue
                 result.append(key)
@@ -765,17 +777,46 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
 
+    def _target_step_summary(self, key: str) -> str:
+        """目标步骤当前选择的配置，空闲时与进行中显示在步骤下方（同鸣潮「体力副本」）。"""
+        if key == "pilgrimage" and hasattr(self, "pil_target"):
+            return f"巡礼副本 · {self.pil_target.currentText()}"
+        if key == "hunter" and hasattr(self, "hunter_target"):
+            return f"追猎目标 · {self.hunter_target.currentText()}"
+        if key == "domain" and hasattr(self, "domain_type"):
+            kind = str(self.domain_type.currentData() or "exp")
+            if kind == "skill":
+                target = f"序号 {self.ability_id.value()}"
+            elif kind == "arc":
+                target = f"序号 {self.arc_id.value()}"
+            elif kind == "console":
+                target = f"序号 {self.console_id.value()}"
+            else:
+                target = self.domain_exp.currentText()
+            return f"{self.domain_type.currentText()} · {target}"
+        return ""
+
     def _render_flow(self) -> None:
         keys = self._run_step_keys
         for key in keys:
             state = self._step_states.get(key, "pending")
             detail = ""
-            if state in ("running", "failed", "stopped"):
+            if state == "skipped":
+                detail = self.optional_skip_detail
+            elif key in self._TARGET_STEPS:
+                summary = self._target_step_summary(key)
+                if state == "pending":
+                    detail = summary
+                elif state == "running":
+                    detail = "正在刷取：" + summary if summary else ""
+                elif state in ("failed", "stopped"):
+                    detail = _STEP_DETAILS.get(key, summary)
+            elif state in ("running", "failed", "stopped"):
                 detail = _STEP_DETAILS.get(key, "")
             self._step_widgets[key].update_step(_STEP_LABELS[key], state, detail)
         self._refresh_timeline()
 
-    result_keys = {**_TARGET_STEP_KEYS, **_EXTRA_STEP_KEYS, "nte_daily": "claim", "nte_coffee": "coffee"}
+    result_keys = {**_TARGET_STEP_KEYS, **_EXTRA_STEP_KEYS, "nte_claim_daily": "claim", "nte_coffee": "coffee"}
 
     def _apply_tone(self, tone: str) -> None:
         if tone == self._tone:
@@ -792,6 +833,9 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
     def _apply_running_status(self, text: str) -> None:
         if not self._flow_started or self._flow_finished:
             return
+        if text == "等待回到大世界":
+            self._advance_to("login")
+            return
         if text == "已完成":
             self._complete_current()
             return
@@ -802,7 +846,7 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
             return
         for name, key in _STATUS_STEP_NAMES:
             if name in text:
-                self._advance_to(key)
+                self._advance_to_step(key)
                 return
 
     def set_status(self, message: str) -> None:
@@ -811,6 +855,8 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
         self.status_label.setToolTip(text)
         tone = status_tone(text)
         self._apply_tone(tone)
+        if text == "启动完成" and self._complete_launch():
+            return
         if self._running:
             self._apply_running_status(text)
         elif tone == "done":
@@ -822,6 +868,8 @@ class NteDailyPage(DailyFlowMixin, NteConfigPageMixin, QWidget):
 
     def append_log(self, message: str) -> None:
         append_log_line(self.log_view, message)
+        if any(marker in str(message) for marker in self._MONTHLY_LOG_MARKERS):
+            self._advance_to("monthly")
 
     def show_frame(self, frame: np.ndarray) -> None:
         return None

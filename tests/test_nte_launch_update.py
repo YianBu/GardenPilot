@@ -77,3 +77,16 @@ class UpdateLaunchTests(unittest.TestCase):
         for text in ("确定", "取消更新", "不立即更新", "立即更新"):
             reader.detections.return_value = [(text, 600, 300, 80, 30)]
             self.assertEqual(bool(launcher._ocr_confirm_point(frame, reader)), text == "立即更新")
+
+    def test_button_ready_accepts_bright_neutral_button_of_new_launcher(self):
+        frame = np.full((1080, 1920, 3), 60, np.uint8)
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = launcher.BUTTON_READY_BOX
+        box = (slice(int(y1 * h), int(y2 * h)), slice(int(x1 * w), int(x2 * w)))
+        self.assertEqual(launcher._button_ready_ratio(frame), 0.0)
+        for value in (220, 239):
+            frame[box] = (value, value, value)
+            self.assertEqual(launcher._button_ready_ratio(frame), 1.0, value)
+        # 深色/彩色按钮仍不当作就绪，避免更新过程中误点。
+        frame[box] = (30, 40, 45)
+        self.assertEqual(launcher._button_ready_ratio(frame), 0.0)

@@ -86,6 +86,19 @@ HOTEL_DIFFICULTIES: tuple[str, ...] = (
 )
 HOTEL_DIFFICULTY_OFFSET_KEY = "X（降低档数）"
 HOTEL_POLICIES: tuple[str, ...] = ("生存优先", "输出优先", "固定中间")
+# 旅馆通关奖励自选（住宿激励）：每个层级可选的奖励名（从左到右的固定顺序），登记前选其中两个。
+HOTEL_REWARD_CHOICES: dict[str, tuple[str, ...]] = {
+    "辉煌岁月": ("莫戈街惨案", "荒岛生存记", "奉承与真心", "灰姑娘", "红舞鞋", "银中剑", "最后一叶"),
+    "窃语与秘辛": ("再见，骑士时代", "亡者归途", "丰草区的理发师", "变虫记", "少年的烦恼", "卑鄙者的王冠", "钻石项链"),
+    "摩登时代": ("枯朽之屋的倒塌", "圣骑士之歌", "魔犬的诅咒", "直到死亡分离我们", "雷霆之击", "小办事员之死", "杀死汝爱"),
+}
+# 与奖励一一对应的启示角色，仅用于界面显示「奖励名/角色名」。
+HOTEL_REWARD_CHARACTERS: dict[str, tuple[str, ...]] = {
+    "辉煌岁月": ("雾宁", "咯噔队长", "考狄莱", "厄什栗", "红蔷薇", "古科", "雾宁"),
+    "窃语与秘辛": ("库拉蒂", "法索", "尔阁", "馨西亚二世", "梭闪", "蓝舌", "菲斯"),
+    "摩登时代": ("摩戈", "汀思黎", "雷可司", "阿芙", "劳伦", "格林", "边沁"),
+}
+HOTEL_REWARD_COUNT = 2
 # 旅馆三档开关：关闭（只在周常页手动运行）/ 周常（达标前替代每日历练）/ 周常+日常（达标后每天继续跑旅馆）。
 HOTEL_MODES: tuple[str, ...] = ("off", "weekly", "daily")
 HOTEL_MODE_LABELS: dict[str, str] = {"off": "关闭", "weekly": "周常", "daily": "周常+日常"}
@@ -155,6 +168,8 @@ class SpSettings:
     hotel_free: bool = True
     hotel_claim_reward: bool = False
     hotel_four_floor: bool = False
+    # 每个层级选定的两个通关奖励（"名1,名2"）；未配置的层级不执行选择奖励步骤。
+    hotel_rewards: dict[str, str] = field(default_factory=dict)
     hotel_timeout: int = 1800
 
 
@@ -195,6 +210,43 @@ def training_selected(settings: SpSettings | None) -> bool:
     if settings is None:
         return False
     return bool(settings.training_by_goal or training_dungeon_valid(settings))
+
+
+def hotel_reward_label(level: str, name: str) -> str:
+    """配置下拉显示文本：奖励名/角色名（如「灰姑娘/厄什栗」）；未知名字原样返回。"""
+    choices = HOTEL_REWARD_CHOICES.get(level, ())
+    characters = HOTEL_REWARD_CHARACTERS.get(level, ())
+    if name in choices:
+        index = choices.index(name)
+        if index < len(characters):
+            return f"{name}/{characters[index]}"
+    return name
+
+
+def parse_hotel_reward_picks(level: str, value: object) -> tuple[str, str] | None:
+    """解析某层级配置的两个通关奖励：必须是该层级奖励表里的两个不同名字。"""
+    choices = HOTEL_REWARD_CHOICES.get(level)
+    if choices is None or not isinstance(value, str):
+        return None
+    names = [part.strip() for part in value.split(",") if part.strip()]
+    if len(names) != HOTEL_REWARD_COUNT or len(set(names)) != HOTEL_REWARD_COUNT:
+        return None
+    if any(name not in choices for name in names):
+        return None
+    return names[0], names[1]
+
+
+def hotel_reward_picks(settings: SpSettings | None) -> dict[str, tuple[str, str]]:
+    """按层级返回有效的两个通关奖励；无效或被改坏的值直接忽略。"""
+    raw = getattr(settings, "hotel_rewards", None)
+    if not isinstance(raw, dict):
+        return {}
+    picks: dict[str, tuple[str, str]] = {}
+    for level in HOTEL_REWARD_CHOICES:
+        value = parse_hotel_reward_picks(level, raw.get(level))
+        if value is not None:
+            picks[level] = value
+    return picks
 
 
 def weekly_review_configured(settings: SpSettings | None) -> bool:
@@ -364,6 +416,13 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
     ):
         if name in values and values[name] not in choices:
             values[name] = choices[0]
+    if "hotel_rewards" in values:
+        cleaned_rewards: dict[str, str] = {}
+        for level, value in values["hotel_rewards"].items():
+            picks = parse_hotel_reward_picks(level, value)
+            if picks is not None:
+                cleaned_rewards[level] = ",".join(picks)
+        values["hotel_rewards"] = cleaned_rewards
     if isinstance(values.get("hotel_mode"), str):
         values["hotel_mode"] = values["hotel_mode"].strip().lower()
     if "hotel_mode" not in raw or values.get("hotel_mode") not in HOTEL_MODES:

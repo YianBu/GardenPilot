@@ -1,5 +1,7 @@
 # 运行报告格式（report.json / history.json）
 
+新报告及索引行使用 `task_key_schema: 2` 标识任务键。较早的报告在读取时转换，其中 `daily` 对应 `ww_daily`，`nte_routine` 对应 `nte_daily`，旧的 `nte_daily` 对应 `nte_claim_daily`。
+
 手动运行、计划与测试页的报告目录包含以下机器可读文件，供离线诊断和回放使用。
 
 - `logs/reports/<report_id>-<label>/report.json`：完整结构化报告（schema 2）。

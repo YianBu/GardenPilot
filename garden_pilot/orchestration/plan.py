@@ -103,6 +103,7 @@ def report_keys(keys, original=(), board=None):
 
 def current_actions(keys, started_at, now=None):
     """切换客户端可能耗时很长，实际启动前丢弃上周的周常和已过期的待办。"""
+    from ..game_packs import availability_error
     from ..weekly import week_key, weekly_weekday
 
     now = now or datetime.now()
@@ -110,15 +111,18 @@ def current_actions(keys, started_at, now=None):
     return [
         key for key in keys
         if (weekly_weekday(key) is None or week == week_key(now))
+        and not availability_error(get_spec(key).game)
         and REGISTRY.get(get_spec(key).game).allows_scheduled(key, now)
     ]
 
 
 def pending_group(keys=None):
     """计划队尾只取本计划各模块的待办。空闲轮询可恢复重启前的待办。"""
+    from ..game_packs import availability_error
+
     allowed = {get_spec(key).game for key in keys} if keys is not None else None
     for module in REGISTRY.modules:
-        if allowed is not None and module.key not in allowed:
+        if (allowed is not None and module.key not in allowed) or availability_error(module.key):
             continue
         key = module.pending_task()
         if key:
@@ -133,7 +137,7 @@ def continues_same_game(keys, groups) -> bool:
 def has_following_client(keys, groups) -> bool:
     current = get_spec(keys[0]).game
     return any(
-        game != current and REGISTRY.plan_lane(game) == "client"
+        game != current and not REGISTRY.get(game).cloud_client
         for kind, group in groups if (game := plan_target_game(kind, group))
     )
 
@@ -150,6 +154,8 @@ def _expand(keys: list[str], *, nte_extras=None, issues=None) -> list[Step]:
     - 其余同游戏卡片合并进上一个 ``worker`` 步骤，保持计划卡片顺序。
     - ``nte_extras`` 仅供测试显式指定异环每日附加任务，否则读取 config/nte.json。
     """
+    from ..game_packs import availability_error
+
     plans: list[Step] = []
     ordered = keys
     # 兼容旧计划同时含每日入口和同一主任务的独立卡片。
@@ -168,13 +174,19 @@ def _expand(keys: list[str], *, nte_extras=None, issues=None) -> list[Step]:
                 raise
             issues.append(f"未识别的计划任务：{key}")
             continue
-        if issues is not None and module.key not in checked_games:
+        if module.key not in checked_games:
             checked_games.add(module.key)
-            try:
-                module.validate_run_settings()
-            except SettingsError as exc:
+            error = availability_error(module.key)
+            if error:
                 invalid_games.add(module.key)
-                issues.append(f"{module.profile.name}未启动：{exc}")
+                if issues is not None:
+                    issues.append(error)
+            elif issues is not None:
+                try:
+                    module.validate_run_settings()
+                except SettingsError as exc:
+                    invalid_games.add(module.key)
+                    issues.append(f"{module.profile.name}未启动：{exc}")
         if module.key in invalid_games:
             continue
         if module.daily_alias == key and module.daily_entry() in pending:

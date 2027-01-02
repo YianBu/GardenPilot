@@ -1,9 +1,8 @@
-from gpcore.core.events import communicate
+import logging
+
+def alert_error(message, *args, **kwargs):
+    logging.getLogger(__name__).error("%s", message)
 
 
-def alert_info(message, tray=False, show_tab=None):
-    communicate.notification.emit(message, None, False, tray, show_tab, None, None)
-
-
-def alert_error(message, tray=False, show_tab=None):
-    communicate.notification.emit(message, None, True, tray, show_tab, None, None)
+def alert_info(message, *args, **kwargs):
+    logging.getLogger(__name__).info("%s", message)

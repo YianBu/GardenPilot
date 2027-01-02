@@ -14,15 +14,6 @@ from gpcore import DoNothingInteraction
 from gpcore.util import window as win32_window
 
 
-def image_path(hwnd):
-    try:
-        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-        path = psutil.Process(pid).exe()
-        return os.path.basename(path), path, ''
-    except (psutil.Error, OSError, ValueError, pywintypes.error):
-        return '', '', ''
-
-
 class 只读(DoNothingInteraction):
     def __init__(self, capture, hwnd_window):
         # Windows 设备管理器额外传入窗口，原生空交互只需要截图对象。
@@ -76,7 +67,6 @@ def configure(config):
     if config.get('child_session'):
         from garden_pilot.sp.engine.child_session_runtime import install as install_child_session
         install_child_session()
-    win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
     if config.get('oksp_start_from_ui') and not config.get('child_session'):
         # 只用于宿主窗口。子会话有自己的尺寸核对，不能沿用这里的限制。

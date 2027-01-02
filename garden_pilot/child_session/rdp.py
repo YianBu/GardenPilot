@@ -169,6 +169,11 @@ class RdpView(QWidget):
         self._session_active = False
         self._sync_native_window()
 
+    @property
+    def session_active(self) -> bool:
+        """RDP 控件正在连接或保持着子会话（期间子会话声音由本进程播放）。"""
+        return bool(self._rdp is not None and self._session_active)
+
     def _create_control(self):
         if self._rdp is not None:
             return

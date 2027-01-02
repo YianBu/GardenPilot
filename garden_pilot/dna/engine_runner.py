@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Callable
 
 from ..paths import APP_DIR, LOG_DIR
+from ..runtime.engine.control import RunControl, StopReason
+from ..runtime.engine.headless import _tail_log
 from .engine_config import DNA_DIR, ENGINE_HOME, ENGINE_LOG, TASK_DEFS
 
 _RUN_LOCK = threading.Lock()
@@ -53,25 +55,38 @@ def simplify_engine_line(line: str) -> str | None:
     message = match.group("message").strip()
     if not message or _NOISE_RE.search(message):
         return None
+    if "check_monthly_card" in message and "ret True" in message:
+        # 二重螺旋进入大世界时识别到小月卡弹窗并点击，每日页据此点亮「月卡」步骤。
+        return "发现月卡提示，点击领取"
     if level not in ("WARNING", "ERROR") and not _CJK_RE.search(message):
         return None
     return message[:220]
 
 
-def _python_has_playwright(candidate: str) -> bool:
+_PROBE_CODE = (
+    "import importlib.util as u; "
+    "print(u.find_spec('playwright') is not None, u.find_spec('windows_capture') is not None)"
+)
+
+
+def _python_capabilities(candidate: str) -> tuple[bool, bool]:
+    """(has playwright, has windows_capture) for the DNA engine interpreter."""
     if not candidate or not Path(candidate).is_file():
-        return False
+        return False, False
     try:
         result = subprocess.run(
-            [candidate, "-c", "import playwright, sys; print(sys.version_info[:2])"],
+            [candidate, "-c", _PROBE_CODE],
             capture_output=True,
             text=True,
             timeout=25,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return result.returncode == 0
+        parts = result.stdout.split()
+        if result.returncode != 0 or len(parts) != 2:
+            return False, False
+        return parts[0] == "True", parts[1] == "True"
     except Exception:
-        return False
+        return False, False
 
 
 def find_dna_python() -> str:
@@ -92,44 +107,26 @@ def find_dna_python() -> str:
         if found:
             candidates.append(found)
     seen = set()
+    fallback = None
     for candidate in candidates:
         if not candidate or candidate in seen:
             continue
         seen.add(candidate)
-        if _python_has_playwright(candidate):
+        playwright, window_capture = _python_capabilities(candidate)
+        if playwright and window_capture:
             _PYTHON_CACHE = candidate
             return candidate
+        if playwright and fallback is None:
+            fallback = candidate
+    if fallback is not None:
+        # 没有带 windows-capture 的解释器时仍使用带 playwright 的版本，
+        # 由引擎启动时报出明确的截图方式缺失原因。
+        _PYTHON_CACHE = fallback
+        return fallback
     raise RuntimeError(
-        "没有找到带 Playwright 的 Python。请为二重螺旋安装 playwright"
-        "（pip install playwright），或用环境变量 GARDENPILOT_DNA_PYTHON 指定解释器。"
+        "没有找到带 Playwright 的 Python。请为二重螺旋安装 playwright 与 windows-capture"
+        "（pip install playwright windows-capture），或用环境变量 GARDENPILOT_DNA_PYTHON 指定解释器。"
     )
-
-
-def _tail_log(
-    path: Path,
-    start: int,
-    on_log: Callable[[str], None],
-    stop: threading.Event,
-) -> None:
-    position = start
-    while not stop.wait(0.3):
-        try:
-            if not path.is_file():
-                continue
-            size = path.stat().st_size
-            if size < position:
-                position = 0
-            if size == position:
-                continue
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                handle.seek(position)
-                for line in handle:
-                    message = simplify_engine_line(line)
-                    if message:
-                        on_log(message)
-                position = handle.tell()
-        except Exception:
-            continue
 
 
 def _read_json(path: Path) -> dict | None:
@@ -188,14 +185,18 @@ def _run_locked(
     skip_steps: list[str] | tuple[str, ...] = (),
 ) -> bool:
     label = TASK_DEFS[task_key][2]
-    try:
-        python = find_dna_python()
-    except RuntimeError as exc:
-        on_log(str(exc))
+    control = RunControl(stop_check or (lambda: False))
+    if control.reason() is StopReason.CANCELLED:
         return False
     if getattr(sys, "frozen", False):
-        on_log("打包版暂不支持二重螺旋云游戏引擎：请用源码版运行 GardenPilot")
-        return False
+        entry = [sys.executable, "--dna-engine"]
+    else:
+        try:
+            python = find_dna_python()
+        except RuntimeError as exc:
+            on_log(str(exc))
+            return False
+        entry = [python, "-u", str(DNA_DIR / "engine_main.py")]
 
     run_dir = LOG_DIR / "dna_runtime"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -217,9 +218,7 @@ def _run_locked(
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     command = [
-        python,
-        "-u",
-        str(DNA_DIR / "engine_main.py"),
+        *entry,
         "--task",
         task_key,
         "--stop-file",
@@ -237,13 +236,13 @@ def _run_locked(
     if on_frame is not None:
         command.append("--preview")
     on_log(f"二重螺旋引擎：{label} 开始（云游戏 Edge 会自动启动）")
-    on_log(f"二重螺旋引擎：解释器 {python}")
+    on_log(f"二重螺旋引擎：执行入口 {entry[0]}")
 
     done = threading.Event()
     tail_stop = threading.Event()
     tail_thread = threading.Thread(
         target=_tail_log,
-        args=(ENGINE_LOG, engine_log_start, on_log, tail_stop),
+        args=(ENGINE_LOG, engine_log_start, on_log, tail_stop, simplify_engine_line),
         daemon=True,
     )
     tail_thread.start()
@@ -262,11 +261,14 @@ def _run_locked(
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        control.begin()
 
         def stdout_reader() -> None:
             try:
                 assert process.stdout is not None
                 for line in process.stdout:
+                    if done.is_set():
+                        return
                     text = line.strip()
                     if text and _CJK_RE.search(text) and not _NOISE_RE.search(text):
                         on_log(text[:220])
@@ -279,7 +281,7 @@ def _run_locked(
         last_status: dict = {}
         last_info: dict = {}
         last_frame_mtime = 0.0
-        stop_sent_at = 0.0
+        stop_sent_at = None
         if on_frame is not None:
             import cv2
             import numpy as np
@@ -288,7 +290,7 @@ def _run_locked(
             if (status and status.get("run") == status_file.stem and status.get("task") == task_key
                     and status.get("seq", 0) > last_seq):
                 last_seq = status["seq"]
-                if status.get("state") == "finished" and not (stop_check and stop_check()):
+                if status.get("state") == "finished" and control.reason() is None:
                     status_file.with_suffix(".ack").touch()
                 stage = _stage_text(status.get("stage", ""))
                 state = status.get("state")
@@ -327,17 +329,17 @@ def _run_locked(
                 except Exception:
                     pass
 
-            stopping = bool(stop_check and stop_check())
+            stopping = control.reason() is StopReason.CANCELLED
             if process.poll() is not None:
                 break
-            if stopping and not stop_sent_at:
-                stop_sent_at = time.time()
+            if stopping and stop_sent_at is None:
+                stop_sent_at = time.monotonic()
                 try:
                     stop_file.write_text("1", encoding="utf-8")
                 except OSError:
                     pass
                 on_log(f"二重螺旋：正在停止 {label}…")
-            if stop_sent_at and time.time() - stop_sent_at > 30:
+            if stop_sent_at is not None and time.monotonic() - stop_sent_at >= 30:
                 on_log(
                     f"二重螺旋：{label} 未在 30 秒内退出，只结束引擎进程，"
                     "保留云游戏窗口"
@@ -345,7 +347,8 @@ def _run_locked(
                 _terminate_process_only(process)
                 break
 
-        code = process.wait(timeout=10)
+        code = process.wait()
+        reason = control.finish()
     except Exception as exc:  # noqa: BLE001 - reported to the task log
         on_log(f"二重螺旋引擎启动失败：{exc}")
         if process is not None:
@@ -367,7 +370,7 @@ def _run_locked(
     rows = final_status.get("results", []) if valid else []
     if results is not None:
         results.extend(rows)
-    if stop_check and stop_check():
+    if reason is StopReason.CANCELLED:
         on_log(f"二重螺旋：{label} 已停止")
         return False
     error = str(final_status.get("error") or last_status.get("error") or "").strip()
@@ -388,11 +391,14 @@ def _run_locked(
 
 def _terminate_process_only(process: subprocess.Popen) -> None:
     """手动停止兜底：只结束 Python 引擎，不连同 Edge/云游戏一起杀掉。"""
+    if process.poll() is not None:
+        return
     try:
         process.terminate()
         try:
             process.wait(timeout=5)
-        except Exception:
+        except subprocess.TimeoutExpired:
             process.kill()
-    except Exception:
-        pass
+    finally:
+        # Child exit is the boundary for releasing this step to the next game.
+        process.wait()

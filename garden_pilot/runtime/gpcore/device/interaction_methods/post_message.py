@@ -1,283 +1,251 @@
-import time
+"""Background Win32 input restricted to the bound game window and its children."""
 
+import time
+from threading import RLock
+
+import pywintypes
 import win32api
 import win32con
 import win32gui
 
-from gpcore.device.capture_methods.base import BaseCaptureMethod
-from gpcore.device.interaction_methods.base import BaseInteraction
-from gpcore.device.interaction_methods.keys import (
-    vk_key_dict, is_mouse_button, get_mouse_button,
-    XBUTTON1, MK_XBUTTON1, MK_XBUTTON2, WM_XBUTTONDOWN, WM_XBUTTONUP
-)
-from gpcore.util.logger import Logger
+from garden_pilot.runtime.engine.window_frames import window_owner, window_ready
+from .base import BaseInteraction
+from .keys import get_mouse_button, vk_key_dict
 
-logger = Logger.get_logger(__name__)
+
+_MOUSE = {
+    "left": (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP, win32con.MK_LBUTTON),
+    "right": (win32con.WM_RBUTTONDOWN, win32con.WM_RBUTTONUP, win32con.MK_RBUTTON),
+    "middle": (win32con.WM_MBUTTONDOWN, win32con.WM_MBUTTONUP, win32con.MK_MBUTTON),
+}
 
 
 class PostMessageInteraction(BaseInteraction):
-
-    def __init__(self, capture: BaseCaptureMethod, hwnd_window):
+    def __init__(self, capture, hwnd_window):
         super().__init__(capture)
         self.hwnd_window = hwnd_window
-        self.mouse_pos = (0, 0)
-        self.lparam = 0x1e0001
+        self.mouse_pos = self.bg_mouse_pos = (0, 0)
         self._dynamic_target_hwnd = 0
-        # hwnds that have received WM_ACTIVATE since the window last changed
-        # foreground state; activation is only re-sent when this is stale.
-        self._activated_hwnds = ()
-        self.hwnd_window.visible_monitors.append(self)
+        self._dispatch_lock = RLock()
+        self._keyboard_targets = {}
+        self._button_targets = {}
 
     @property
     def hwnd(self):
-        if self._dynamic_target_hwnd != 0:
-            if win32gui.IsWindow(self._dynamic_target_hwnd):
-                return self._dynamic_target_hwnd
-        return self.hwnd_window.top_hwnd if self.hwnd_window.top_hwnd else self.hwnd_window.hwnd
+        dynamic = self._dynamic_target_hwnd
+        if dynamic and self._valid_target(dynamic, ready=False):
+            return dynamic
+        return self.hwnd_window.top_hwnd or self.hwnd_window.hwnd
 
-    def on_visible(self, visible):
-        # Foreground state changed: the target may have processed a real
-        # WM_ACTIVATE(WA_INACTIVE), so activate again on the next input.
-        self._activated_hwnds = ()
+    def _valid_target(self, target, *, ready=True):
+        window = self.hwnd_window
+        main = window.hwnd
+        owner = window_owner(main)
+        identity = window_owner(target)
+        if owner is None or identity is None or (ready and not window_ready(main)):
+            return False
+        original = getattr(window, "_identity", owner)
+        if original is not None and original != owner:
+            return False
+        allowed = {main, getattr(window, "top_hwnd", 0)}
+        allowed.update(row[0] for row in (getattr(window, "hwnds", None) or ()))
+        if target in allowed:
+            # Companion windows are admitted by the game window selector.
+            return not ready or window_ready(target)
+        return identity[1] == owner[1] and bool(win32gui.IsChild(main, target))
 
-    def send_key(self, key, down_time=0.01):
-        super().send_key(key, down_time)
-        self.send_key_down(key)
-        time.sleep(down_time)
-        self.send_key_up(key)
+    @staticmethod
+    def _send(target, message, data, lparam):
+        try:
+            win32gui.PostMessage(target, message, data, lparam)
+            return True
+        except (OSError, pywintypes.error):
+            return False
 
-    def send_key_down(self, key, activate=True):
-        if activate:
-            self.try_activate()
-        if is_mouse_button(key):
-            btn = get_mouse_button(key)
-            mk = MK_XBUTTON1 if btn == XBUTTON1 else MK_XBUTTON2
-            wparam = win32api.MAKELONG(mk, btn)
-            pos = getattr(self, 'mouse_pos', (0, 0))
-            lparam = win32api.MAKELONG(int(pos[0]), int(pos[1]))
-            self.post(WM_XBUTTONDOWN, wparam, lparam)
-            return
-        vk_code = self.get_key_by_str(key)
-        lparam = self.make_lparam(vk_code, is_up=False)
-        self.post(win32con.WM_KEYDOWN, vk_code, lparam)
+    def post(self, message, wParam=0, lParam=0, hwnd=None):
+        target = self.hwnd if hwnd is None else hwnd
+        if not self._valid_target(target):
+            return False
+        return self._send(target, message, wParam, lParam)
 
-    def send_key_up(self, key):
-        # logger.debug(f'send_key_up {key}')
-        if is_mouse_button(key):
-            btn = get_mouse_button(key)
-            wparam = win32api.MAKELONG(0, btn)
-            pos = getattr(self, 'mouse_pos', (0, 0))
-            lparam = win32api.MAKELONG(int(pos[0]), int(pos[1]))
-            self.post(WM_XBUTTONUP, wparam, lparam)
-            return
-        vk_code = self.get_key_by_str(key)
-        lparam = self.make_lparam(vk_code, is_up=True)
-        self.post(win32con.WM_KEYUP, vk_code, lparam)
+    def activate(self, hwnd=None):
+        return self.post(win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0, hwnd)
+
+    def deactivate(self, hwnd=None):
+        return self.post(win32con.WM_ACTIVATE, win32con.WA_INACTIVE, 0, hwnd)
+
+    def try_activate(self, force=False):
+        target = self.hwnd
+        if force or not self.hwnd_window.is_foreground():
+            for handle in dict.fromkeys((self.hwnd_window.hwnd, target)):
+                if handle:
+                    self.activate(handle)
 
     def make_lparam(self, vk_code, is_up=False):
-        scan_code = win32api.MapVirtualKey(vk_code, 0)
-        lparam = (scan_code << 16) | 1
-        if is_up:
-            lparam |= (1 << 30) | (1 << 31)
-        return lparam
+        scan = win32api.MapVirtualKey(vk_code, 0)
+        extended = vk_code in (0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e, 0xa3, 0xa5)
+        return 1 | ((scan & 0xff) << 16) | (int(extended) << 24) | (0xc0000000 if is_up else 0)
 
     def get_key_by_str(self, key):
-        key = str(key)
-        if key_code := vk_key_dict.get(key.upper()):
-            vk_code = key_code
-        else:
-            vk_code = win32api.VkKeyScan(key)
-        return vk_code
+        normalized = str(key).upper()
+        if normalized in vk_key_dict:
+            return vk_key_dict[normalized]
+        if len(normalized) == 1:
+            mapped = win32api.VkKeyScan(normalized)
+            if mapped != -1:
+                return mapped & 0xff
+        raise ValueError(f"无法识别游戏键 {key}")
+
+    def send_key_down(self, key, activate=True):
+        with self._dispatch_lock:
+            if activate:
+                self.try_activate()
+            code = self.get_key_by_str(key)
+            target = self.hwnd
+            owner = window_owner(target)
+            pressed = self.post(win32con.WM_KEYDOWN, code, self.make_lparam(code), target)
+            if pressed is not False:
+                self._keyboard_targets[code] = target, owner
+            return pressed
+
+    def _release_key(self, code, held):
+        target, owner = held
+        return (owner is not None and window_owner(target) == owner
+                and self._send(target, win32con.WM_KEYUP, code, self.make_lparam(code, True)))
+
+    def send_key_up(self, key):
+        with self._dispatch_lock:
+            code = self.get_key_by_str(key)
+            held = self._keyboard_targets.pop(code, None)
+            if held:
+                return self._release_key(code, held)
+            return self.post(win32con.WM_KEYUP, code, self.make_lparam(code, True))
+
+    def send_key(self, key, down_time=.01):
+        super().send_key(key, down_time)
+        down = self.send_key_down(key)
+        if down is False:
+            return False
+        try:
+            time.sleep(max(0., down_time))
+        finally:
+            self.send_key_up(key)
+        return True
 
     def input_text(self, text, activate=True):
         if activate:
             self.try_activate()
-        for c in text:
-            self.post(win32con.WM_CHAR,
-                      ord(c), 0)
-            time.sleep(0.01)
-
-    def move(self, x, y, down_btn=0):
-        long_pos = self.update_mouse_pos(x, y, True)
-        self.post(win32con.WM_MOUSEMOVE, down_btn, long_pos)
-        return long_pos
-
-    def scroll(self, x, y, scroll_amount):
-        self.try_activate()
-        # Calculate the wParam
-        # Positive scroll_amount indicates scroll up, negative is scroll down
-        logger.debug(f'scroll {x}, {y}, {scroll_amount}')
-        if x > 0 and y > 0:
-            long_position = self.update_mouse_pos(x, y)
-        else:
-            long_position = 0
-        wParam = win32api.MAKELONG(0, win32con.WHEEL_DELTA * scroll_amount)
-        # Send the WM_MOUSEWHEEL message
-        self.post(win32con.WM_MOUSEWHEEL, wParam, long_position)
-
-    def post(self, message, wParam=0, lParam=0, hwnd=None):
-        if hwnd is None:
-            hwnd = self.hwnd
-        try:
-            win32gui.PostMessage(hwnd, message, wParam, lParam)
-        except Exception as e:
-            logger.error(f'PostMessage error {hwnd}: {e}')
-
-    def swipe(self, x1, y1, x2, y2, duration=3, settle_time=0):
-        # Move the mouse to the start point (x1, y1)
-        self.move(x1, y1)
-        time.sleep(0.1)  # Pause for a moment
-
-        # Press the left mouse button down
-        self.mouse_down(x1, y1)
-
-        # Calculate the relative movement (dx, dy)
-        dx = x2 - x1
-        dy = y2 - y1
-
-        # Calculate the number of steps
-        steps = int(duration / 100)  # 100 steps per second
-
-        # Calculate the step size
-        step_dx = dx / steps
-        step_dy = dy / steps
-
-        # Move the mouse to the end point (x2, y2) in small steps
-        for i in range(steps):
-            self.move(x1 + int(i * step_dx), y1 + int(i * step_dy), down_btn=win32con.MK_LBUTTON)
-            time.sleep(0.01)  # Sleep for 10ms
-        # Release the left mouse button
-        self.mouse_up()
-
-    def activate(self, hwnd=None):
-        self.post(win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0, hwnd=hwnd)
-
-    def deactivate(self, hwnd=None):
-        self.post(win32con.WM_ACTIVATE, win32con.WA_INACTIVE, 0, hwnd=hwnd)
-
-    def try_activate(self, force=False):
-        base_hwnd = self.hwnd_window.hwnd
-        current_hwnd = self.hwnd
-        hwnds = (base_hwnd,) if current_hwnd == base_hwnd else (base_hwnd, current_hwnd)
-        if not force and hwnds == self._activated_hwnds:
-            return
-        for hwnd in hwnds:
-            self.activate(hwnd)
-        self._activated_hwnds = hwnds
-
-    def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.01, move=True, key="left"):
-        super().click(x, y, name=name)
-        if move:
-            long_position = self.move(x, y)
-            time.sleep(down_time)
-        else:
-            long_position = self.update_mouse_pos(x, y, activate=True)
-
-        if key == "left":
-            btn_down = win32con.WM_LBUTTONDOWN
-            btn_mk = win32con.MK_LBUTTON
-            btn_up = win32con.WM_LBUTTONUP
-        elif key == "middle":
-            btn_down = win32con.WM_MBUTTONDOWN
-            btn_mk = win32con.MK_MBUTTON
-            btn_up = win32con.WM_MBUTTONUP
-        else:
-            btn_down = win32con.WM_RBUTTONDOWN
-            btn_mk = win32con.MK_RBUTTON
-            btn_up = win32con.WM_RBUTTONUP
-
-        self.post(btn_down, btn_mk, long_position
-                  )
-        time.sleep(down_time)
-        self.post(btn_up, 0, long_position
-                  )
-
-    def right_click(self, x=-1, y=-1, move_back=False, name=None):
-        super().right_click(x, y, name=name)
-        long_position = self.update_mouse_pos(x, y)
-        self.post(win32con.WM_RBUTTONDOWN, win32con.MK_RBUTTON, long_position)
-        self.post(win32con.WM_RBUTTONUP, 0, long_position)
-
-    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
-        long_position = self.update_mouse_pos(x, y)
-        if key == "left":
-            action = win32con.WM_LBUTTONDOWN
-            btn = win32con.MK_LBUTTON
-        elif key == "middle":
-            action = win32con.WM_MBUTTONDOWN
-            btn = win32con.MK_MBUTTON
-        else:
-            action = win32con.WM_RBUTTONDOWN
-            btn = win32con.MK_RBUTTON
-        self.post(action, btn, long_position)
+        target = self.hwnd
+        encoded = text.encode("utf-16-le")
+        for offset in range(0, len(encoded), 2):
+            if not self.post(win32con.WM_CHAR, int.from_bytes(encoded[offset:offset + 2], "little"), 1, target):
+                return False
+        return True
 
     def update_mouse_pos(self, x, y, activate=True):
         if activate:
             self.try_activate()
-
-        base_hwnd = self.hwnd_window.top_hwnd if self.hwnd_window.top_hwnd else self.hwnd_window.hwnd
-
-        if x == -1 or y == -1:
-            x, y = getattr(self, 'bg_mouse_pos', (0, 0))
+        base = self.hwnd_window.top_hwnd or self.hwnd_window.hwnd
+        if x < 0 or y < 0:
+            x, y = self.bg_mouse_pos
         else:
             x, y = self.hwnd_window.get_top_window_cords(x, y)
             self.bg_mouse_pos = (x, y)
+        if not self._valid_target(base, ready=False):
+            raise ValueError("游戏窗口已失效")
+        absolute = win32gui.ClientToScreen(base, (int(x), int(y)))
+        target = base
+        for row in self.hwnd_window.hwnds:
+            hwnd, _, width, height, left, top = row[:6]
+            if left <= absolute[0] < left + width and top <= absolute[1] < top + height and self._valid_target(hwnd):
+                target = hwnd
+                break
+        self._dynamic_target_hwnd = target
+        self.mouse_pos = win32gui.ScreenToClient(target, absolute)
+        return win32api.MAKELONG(*self.mouse_pos)
 
-        try:
-            abs_x, abs_y = win32gui.ClientToScreen(base_hwnd, (int(x), int(y)))
+    def move(self, x, y, down_btn=0):
+        return self.post(win32con.WM_MOUSEMOVE, down_btn, self.update_mouse_pos(x, y, activate=False))
 
-            target_hwnd = base_hwnd
-            hwnds = getattr(self.hwnd_window, 'hwnds', [])
-            for hwnd_info in hwnds:
-                candidate = hwnd_info[0]
-                if not win32gui.IsWindow(candidate):
-                    continue
-                try:
-                    left = hwnd_info[4]
-                    top = hwnd_info[5]
-                    right = left + hwnd_info[2]
-                    bottom = top + hwnd_info[3]
-                    if left <= abs_x < right and top <= abs_y < bottom:
-                        target_hwnd = candidate
-                        break
-                except Exception:
-                    continue
-            self._dynamic_target_hwnd = target_hwnd
+    @staticmethod
+    def _button(key):
+        key = str(key).lower()
+        if key in _MOUSE:
+            return _MOUSE[key]
+        side = get_mouse_button(key)
+        if side:
+            high = side << 16
+            flag = win32con.MK_XBUTTON1 if side == 1 else win32con.MK_XBUTTON2
+            return win32con.WM_XBUTTONDOWN, win32con.WM_XBUTTONUP, high | flag
+        raise ValueError(f"无法识别鼠标键 {key}")
 
-            local_x, local_y = win32gui.ScreenToClient(target_hwnd, (abs_x, abs_y))
-            # Button messages must use the same target-client coordinates as
-            # the preceding move, including when a child window is selected.
-            self.mouse_pos = (local_x, local_y)
+    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        with self._dispatch_lock:
+            pos = self.update_mouse_pos(x, y)
+            target = self.hwnd
+            owner = window_owner(target)
+            down, up, flags = self._button(key)
+            sent = self.post(down, flags, pos, target)
+            if sent is not False:
+                self._button_targets[key] = target, owner, up, flags & 0xffff0000, pos
+            return sent
 
-            hwnd_descriptions = []
-            for index, hwnd_info in enumerate(hwnds):
-                candidate = hwnd_info[0]
-                try:
-                    class_name = win32gui.GetClassName(candidate) if win32gui.IsWindow(candidate) else '<invalid>'
-                except Exception as e:
-                    class_name = f'<class error: {e}>'
-                hwnd_descriptions.append(f'{index}:{candidate}({class_name})')
-            # logger.debug(
-            #     f'hwnd_window hwnds hwnd={self.hwnd_window.hwnd} top_hwnd={self.hwnd_window.top_hwnd}: {hwnd_descriptions}')
-            # logger.debug(
-            #     f'mouse_pos dynamically aimed at {target_hwnd} ({win32gui.GetClassName(target_hwnd)}): {local_x}, {local_y}')
-            return win32api.MAKELONG(local_x, local_y)
-
-        except Exception as e:
-            logger.error(f'update_mouse_pos conversion error targeting {base_hwnd}', e)
-            self._dynamic_target_hwnd = base_hwnd
-            self.mouse_pos = (int(x), int(y))
-            return win32api.MAKELONG(*self.mouse_pos)
+    def _release_button(self, held):
+        target, owner, up, high, pos = held
+        return (owner is not None and window_owner(target) == owner
+                and self._send(target, up, high, pos))
 
     def mouse_up(self, key="left"):
-        if key == "left":
-            action = win32con.WM_LBUTTONUP
-        elif key == "middle":
-            action = win32con.WM_MBUTTONUP
-        else:
-            action = win32con.WM_RBUTTONUP
-        self.post(action, 0,
-                  win32api.MAKELONG(self.mouse_pos[0], self.mouse_pos[1]))
+        with self._dispatch_lock:
+            held = self._button_targets.pop(key, None)
+            if held:
+                return self._release_button(held)
+            _, up, flags = self._button(key)
+            return self.post(up, flags & 0xffff0000, win32api.MAKELONG(*self.mouse_pos))
+
+    def click(self, x=-1, y=-1, move_back=False, name=None, down_time=.01, move=True, key="left"):
+        if move and x >= 0 and y >= 0:
+            self.move(x, y)
+        if self.mouse_down(x, y, name, key) is False:
+            return False
+        try:
+            time.sleep(max(0., down_time))
+        finally:
+            self.mouse_up(key)
+        return True
+
+    def right_click(self, x=-1, y=-1, move_back=False, name=None):
+        return self.click(x, y, move_back, name, key="right")
+
+    def scroll(self, x, y, scroll_amount):
+        self.update_mouse_pos(x, y)
+        px, py = win32gui.ClientToScreen(self.hwnd, self.mouse_pos)
+        return self.post(win32con.WM_MOUSEWHEEL, (round(scroll_amount * 120) & 0xffff) << 16,
+                         win32api.MAKELONG(px, py))
+
+    def swipe(self, x1, y1, x2, y2, duration=3, settle_time=0):
+        if self.mouse_down(x1, y1) is False:
+            return False
+        try:
+            steps = max(2, int(duration / 16))
+            for step in range(1, steps + 1):
+                fraction = step / steps
+                if self.move(x1 + (x2 - x1) * fraction, y1 + (y2 - y1) * fraction, win32con.MK_LBUTTON) is False:
+                    return False
+                time.sleep(max(0., duration / 1000 / steps))
+            time.sleep(max(0., settle_time))
+        finally:
+            self.mouse_up()
+        return True
 
     def should_capture(self):
-        return True
+        return bool(self.hwnd_window.exists and window_ready(self.hwnd_window.hwnd))
+
+    def on_destroy(self):
+        with self._dispatch_lock:
+            for code, held in self._keyboard_targets.items():
+                self._release_key(code, held)
+            for held in self._button_targets.values():
+                self._release_button(held)
+            self._keyboard_targets.clear()
+            self._button_targets.clear()

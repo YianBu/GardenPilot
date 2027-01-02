@@ -26,6 +26,7 @@ import numpy as np
 from gpcore.feature.Box import Box
 
 from garden_pilot.ap.engine.image.button_detector import ButtonDetector
+from garden_pilot.ap.engine.tasks.onetime import commission_daily_task as commission_mod
 from garden_pilot.ap.engine.tasks.onetime import weekly_task as wk
 
 VISION_DIR = Path(__file__).resolve().parent / "fixtures" / "vision"
@@ -47,40 +48,71 @@ def _paste(image: np.ndarray, x: int, y: int) -> np.ndarray:
 class WeeklySettingsTests(unittest.TestCase):
     def test_defaults_and_roundtrip(self):
         defaults = ApSettings()
+        self.assertTrue(defaults.weekly_wange_in_daily)
+        self.assertEqual(defaults.weekly_wange_start_day, "周五")
         self.assertEqual(defaults.weekly_wange_target, WANGE_STAGES[0])
         self.assertEqual(defaults.weekly_wange_difficulty, 0)
-        self.assertFalse(hasattr(defaults, "weekly_wange_in_game_auto"))
+        self.assertFalse(defaults.weekly_wange_in_game_auto)
         self.assertFalse(defaults.weekly_wange_test_no_claim)
+        self.assertTrue(defaults.weekly_crisis_in_daily)
         self.assertEqual(defaults.weekly_crisis_target, CRISIS_PERMANENT_BOSSES[0])
         self.assertEqual(defaults.weekly_crisis_limited_first, "拿它们热身")
         self.assertEqual(defaults.weekly_crisis_limited_second, "已确认目标")
-        self.assertFalse(hasattr(defaults, "weekly_crisis_in_game_auto"))
+        self.assertFalse(defaults.weekly_crisis_in_game_auto)
+        self.assertFalse(defaults.commission_in_game_auto)
         self.assertFalse(defaults.weekly_crisis_test_no_claim)
         self.assertEqual(len(CRISIS_PERMANENT_BOSSES), 10)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ap.json"
             custom = ApSettings(
+                weekly_wange_in_daily=False,
+                weekly_wange_start_day="周一",
                 weekly_wange_target="灾陨者",
                 weekly_wange_difficulty=5,
+                weekly_wange_in_game_auto=True,
                 weekly_wange_test_no_claim=True,
+                weekly_crisis_in_daily=False,
                 weekly_crisis_target="……本来想捡海草",
                 weekly_crisis_limited_first="限时甲",
                 weekly_crisis_limited_second="限时乙",
+                weekly_crisis_in_game_auto=True,
                 weekly_crisis_test_no_claim=True,
+                commission_in_game_auto=True,
             )
             save_settings(custom, path)
             loaded = load_settings(path, strict=True)
             self.assertEqual(loaded.weekly_crisis_limited_second, "限时乙")
             for name in (
+                "weekly_wange_in_daily",
+                "weekly_wange_start_day",
                 "weekly_wange_target",
                 "weekly_wange_difficulty",
+                "weekly_wange_in_game_auto",
                 "weekly_wange_test_no_claim",
+                "weekly_crisis_in_daily",
                 "weekly_crisis_target",
                 "weekly_crisis_limited_first",
                 "weekly_crisis_limited_second",
+                "weekly_crisis_in_game_auto",
                 "weekly_crisis_test_no_claim",
+                "commission_in_game_auto",
             ):
                 self.assertEqual(getattr(loaded, name), getattr(custom, name), name)
+
+    def test_wange_trigger_matches_nte_pilgrimage_start_day(self):
+        from garden_pilot.ap.settings import wange_runs_today
+
+        # 与异环异象巡礼一致：从每周开始日运行到周日，更早的日期跳过。
+        self.assertTrue(wange_runs_today("周五", 4))
+        self.assertTrue(wange_runs_today("周五", 5))
+        self.assertTrue(wange_runs_today("周五", 6))
+        for weekday in range(4):
+            self.assertFalse(wange_runs_today("周五", weekday))
+        self.assertTrue(wange_runs_today("周一", 0))
+        self.assertFalse(wange_runs_today("周日", 5))
+        self.assertTrue(wange_runs_today("周日", 6))
+        self.assertTrue(wange_runs_today("", 0))
+        self.assertTrue(wange_runs_today("不存在", 0))
 
     def test_limited_multipliers_alternate_by_week(self):
         from garden_pilot.ap.settings import crisis_limited_multipliers
@@ -98,13 +130,17 @@ class WeeklySettingsTests(unittest.TestCase):
             path = Path(folder) / "ap.json"
             path.write_text(
                 '{"weekly_wange_target": "不存在", "weekly_crisis_target": "银光闪闪", '
-                '"weekly_wange_difficulty": 9, "weekly_crisis_limited_first": "  "}',
+                '"weekly_wange_difficulty": 9, "weekly_wange_start_day": "周八", '
+                '"weekly_wange_in_daily": "false", "weekly_crisis_limited_first": "  "}',
                 encoding="utf-8",
             )
             loaded = load_settings(path)
             self.assertEqual(loaded.weekly_wange_target, "")
             self.assertEqual(loaded.weekly_crisis_target, "")
             self.assertEqual(loaded.weekly_wange_difficulty, 0)
+            self.assertEqual(loaded.weekly_wange_start_day, "周五")
+            self.assertFalse(loaded.weekly_wange_in_daily)
+            self.assertTrue(loaded.weekly_crisis_in_daily)
             self.assertEqual(loaded.weekly_crisis_limited_first, "")
             path.write_text('{"weekly_wange_difficulty": "VI"}', encoding="utf-8")
             self.assertEqual(load_settings(path).weekly_wange_difficulty, 0)
@@ -159,8 +195,33 @@ class WeeklyRuntimeTests(unittest.TestCase):
         self.assertTrue(no_claim_configs["WeeklyCrisisTask"]["测试模式（不领取奖励）"])
         unlock_configs = task_configs(ApSettings())
         self.assertEqual(
-            unlock_configs["WeeklyWangeUnlockTask"],
+            {
+                key: value
+                for key, value in unlock_configs["WeeklyWangeUnlockTask"].items()
+                if not key.startswith("自动战斗")
+            },
             {"使用游戏内自动战斗": False, "Exit After Task": False},
+        )
+        # 上游原版混用：开启「使用游戏内自动战斗」后各任务都交给游戏内 F1 托管；
+        # 默认关闭时由脚本战斗，通关后开启游戏内自动战斗领取奖励。
+        game_auto = task_configs(
+            ApSettings(
+                commission_in_game_auto=True,
+                weekly_wange_in_game_auto=True,
+                weekly_crisis_in_game_auto=True,
+            )
+        )
+        self.assertTrue(game_auto["CommissionDailyTask"]["使用游戏内自动战斗"])
+        self.assertTrue(game_auto["WeeklyWangeTask"]["使用游戏内自动战斗"])
+        self.assertTrue(game_auto["WeeklyCrisisTask"]["使用游戏内自动战斗"])
+        self.assertTrue(game_auto["WeeklyWangeUnlockTask"]["使用游戏内自动战斗"])
+        self.assertFalse(game_auto["CommissionDailyTask"]["Exit After Task"])
+        # 杂项页的自动战斗配置同样同步到周常（含解锁测试）任务的脚本战斗。
+        self.assertEqual(
+            unlock_configs["WeeklyWangeUnlockTask"]["自动战斗红条灵敏度"], 100
+        )
+        self.assertEqual(
+            unlock_configs["WeeklyCrisisTask"]["自动战斗脱战红条灵敏度"], 70
         )
         defaults = task_configs(ApSettings())
         self.assertFalse(defaults["WeeklyWangeTask"]["测试模式（不消耗体力）"])
@@ -197,7 +258,7 @@ class WeeklyRuntimeTests(unittest.TestCase):
             "ok": True,
             "preview_receipt": "ap_weekly_crisis",
             "info": {
-                "周常结算": "测试模式：白费了阳光 · 蓝石 5/5 · 晶钥石 10/10 · 限时本 未配置 · "
+                "周常结算": "测试模式：白费了阳光 · 异辉晶钥石 5/5 · 晶钥石 10/10 · 限时本 未配置 · "
                 "常驻目标已选中 · 单人挑战按钮已识别 · 停在开战前（未消耗道具）"
             },
         }
@@ -210,8 +271,11 @@ class WeeklyRuntimeTests(unittest.TestCase):
         normal = {"ok": True, "info": {"周常结算": "危机讨伐 · 常驻 白费了阳光 3 场（3倍）"}}
         self.assertIn("白费了阳光", _task_outcome("ap_weekly_crisis", normal)["evidence"])
 
-    def test_module_specs_are_independent_weekly(self):
+    def test_module_integrates_weeklies_into_daily_flow(self):
+        from garden_pilot.ap import settings as ap_settings_module
+        from garden_pilot.ap.settings import daily_actions
         from garden_pilot.modules import REGISTRY
+        from garden_pilot.modules.ap import AP_DAILY_KEYS, AP_TASKS
 
         module = REGISTRY.get("ap")
         self.assertEqual(module.task_class("ap_weekly_wange").key, "ap_weekly_wange")
@@ -223,10 +287,61 @@ class WeeklyRuntimeTests(unittest.TestCase):
         self.assertEqual(spec.task_key, "ap_weekly_wange_unlock")
         self.assertEqual(spec.runner, "garden_pilot.test_center:run_ap_engine_test")
         self.assertIn("不消耗体力", spec.resource)
-        self.assertTrue(module.task_specs()[-1].weekly)
-        self.assertIsNone(module.task_specs()[-1].weekly_day)
+        specs = {spec.key: spec for spec in AP_TASKS}
+        for key in ("ap_weekly_wange", "ap_weekly_crisis"):
+            self.assertIn(key, AP_DAILY_KEYS)
+            self.assertTrue(specs[key].weekly)
+            self.assertIsNone(specs[key].weekly_day)
+            self.assertEqual(specs[key].group, "每日任务")
+        # 往厄残影是每日目标（排最前），危机讨伐是附加任务（排最后）。
+        self.assertEqual(
+            daily_actions(
+                ["ap_weekly_wange", "ap_commission_daily", "ap_home_daily", "ap_weekly_crisis"]
+            ),
+            ["ap_weekly_wange", "ap_daily", "ap_home_daily", "ap_weekly_crisis"],
+        )
         self.assertNotIn("ap_weekly_wange", [k for k, _n, _d in module.schedule_modules()])
         self.assertNotIn("ap_weekly_crisis", [k for k, _n, _d in module.schedule_modules()])
+        original_loader = ap_settings_module.load_settings
+        try:
+            ap_settings_module.load_settings = lambda **kwargs: ApSettings(
+                daily_tasks=["ap_commission_daily"],
+                extra_tasks=["ap_home_daily", "ap_home_production"],
+            )
+            self.assertEqual(
+                module.daily_actions(),
+                ["ap_weekly_wange", "ap_daily", "ap_home_daily", "ap_home_production", "ap_weekly_crisis"],
+            )
+            self.assertEqual(
+                module.daily_expansion("ap_daily"),
+                ["ap_weekly_wange", "ap_home_daily", "ap_home_production", "ap_weekly_crisis"],
+            )
+            ap_settings_module.load_settings = lambda **kwargs: ApSettings(
+                daily_tasks=[], extra_tasks=[], weekly_wange_in_daily=False, weekly_crisis_in_daily=False
+            )
+            self.assertEqual(module.daily_actions(), [])
+            self.assertEqual(module.daily_expansion("ap_daily"), [])
+        finally:
+            ap_settings_module.load_settings = original_loader
+
+    def test_wange_skips_before_start_day_without_launching_engine(self):
+        from garden_pilot.ap import runtime
+
+        logs = []
+        with patch.object(runtime, "wange_runs_today", return_value=False), patch.object(
+            runtime.engine_config, "build_engine_config", side_effect=AssertionError("不应启动引擎")
+        ):
+            result = runtime.run_ap_task("ap_weekly_wange", ApSettings(), on_log=logs.append)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["stopped"])
+        self.assertEqual(result["info"]["周常结算"], "今天不在往厄残影运行日（周五 起），跳过")
+        self.assertEqual(result["evidence"], "今天不在往厄残影运行日（周五 起），跳过")
+        self.assertEqual(logs, ["今天不在往厄残影运行日（周五 起），跳过"])
+        # 免消耗测试预览不受运行日限制。
+        with patch.object(runtime, "wange_runs_today", return_value=False), patch.object(
+            runtime.engine_config, "build_engine_config", side_effect=RuntimeError("reached engine")
+        ), self.assertRaisesRegex(RuntimeError, "reached engine"):
+            runtime.run_ap_task("ap_weekly_wange", ApSettings(), on_log=logs.append, test_mode=True)
 
 
 class WeeklyVisionTests(unittest.TestCase):
@@ -359,9 +474,10 @@ class WeeklyVisionTests(unittest.TestCase):
 
 
 class WangeReplay(wk.WeeklyWangeTask):
-    """往厄残影回放：按剩余次数与体力循环，领取倍率随体力。"""
+    """往厄残影回放：按剩余次数与体力循环，每次领取固定消耗 40 体力（无多倍）。"""
 
-    def __init__(self, remaining=(3, 2, 1, 0), powers=(214, 134, 54), cost=40, unchanged=False):
+    def __init__(self, remaining=(3, 2, 1, 0), powers=(214, 134, 54), cost=40, unchanged=False,
+                 card_remaining=None):
         self.config = {
             wk.WANGE_TARGET_KEY: "双翼之舞",
             wk.DIFFICULTY_KEY: 4,
@@ -375,11 +491,20 @@ class WangeReplay(wk.WeeklyWangeTask):
         self._power = 0
         self._wange_cost = cost
         self._unchanged = unchanged
-        self.ui_ensure = lambda page: True
+        self._card_remaining = card_remaining
+        self.ensured = []
+        self.ui_ensure = lambda page: self.ensured.append(page) or True
         self.log_info = lambda message: self.logs.append(str(message))
         self.log_warning = lambda message: self.logs.append(str(message))
         self._select_wange_stage = lambda stage, timeout=24.0: True
         self._read_wange_cost = lambda: cost
+
+    def _read_wange_card_remaining(self, timeout=8.0):
+        if self._card_remaining is None:
+            return None
+        self._wange_remaining = self._card_remaining
+        self._wange_total = 3
+        return self._card_remaining
 
     def _read_wange_remaining(self, timeout=20.0):
         value = next(self._remaining)
@@ -401,9 +526,8 @@ class WangeReplay(wk.WeeklyWangeTask):
 
     def run_once(self, previous=None):
         self.runs += 1
-        multiplier = min(3, self._power // self._wange_cost)
-        self._multipliers.append(multiplier)
-        self._entry_power = self._power - multiplier * self._wange_cost
+        self._multipliers.append(1)
+        self._entry_power = self._power - self._wange_cost
 
 
 class CrisisReplay(wk.WeeklyCrisisTask):
@@ -421,19 +545,19 @@ class CrisisReplay(wk.WeeklyCrisisTask):
         self.blue = blue
         self.yellow = yellow
         self.runs: list[tuple[str, int]] = []
-        self.claimed_weekly = 0
+        self.ensured: list = []
         self._stuck = stuck
         self._last_multiplier = 1
         self._last_boss = ""
-        self.ui_ensure = lambda page: True
-        self._claim_weekly_active = self._fake_claim
+        self.ui_ensure = self._fake_ensure
         self._read_crisis_counters = self._fake_counters
         self._select_crisis_boss = lambda name, timeout=20.0: True
         self.log_info = lambda message: self.logs.append(str(message))
         self.log_warning = lambda message: self.logs.append(str(message))
 
-    def _fake_claim(self):
-        self.claimed_weekly += 1
+    def _fake_ensure(self, page):
+        self.ensured.append(page)
+        return True
 
     def _run_crisis_boss(self, name, use_game_auto, multiplier):
         self.runs.append((name, multiplier))
@@ -513,12 +637,10 @@ class CrisisNoClaimReplay(wk.WeeklyCrisisTask):
         self.yellow = yellow
         self.fought = 0
         self.declined = 0
-        self.claimed_weekly = 0
         self.runs: list[tuple[str, int]] = []
         self.ui_ensure = lambda page: True
         self.log_info = lambda message: self.logs.append(str(message))
         self.log_warning = lambda message: self.logs.append(str(message))
-        self._claim_weekly_active = lambda: setattr(self, "claimed_weekly", self.claimed_weekly + 1)
         self._read_crisis_counters = lambda timeout=20.0: (self.blue, self.yellow)
         self._select_crisis_boss = lambda name, timeout=20.0: True
         self._enter_weekly_battle = lambda page, names, group=None: False
@@ -614,6 +736,10 @@ class _NoAutoFightReplay(wk.WeeklyWangeTask):
     def __init__(self, objectives):
         self.config = {}
         self.actions = []
+        self.middle_clicks = []
+        self.mouse_deltas = []
+        self.logs = []
+        self.visited = []
         self._objectives = list(objectives)
         self._frames = list(objectives)
         self.lang = SimpleNamespace(
@@ -622,7 +748,7 @@ class _NoAutoFightReplay(wk.WeeklyWangeTask):
         self.box_of_screen = lambda *box: box
         self.is_loading_screen = lambda frame: False
         self._game_auto_combat_enabled = lambda frame: None
-        self.loop = lambda timeout: iter(self._frames)
+        self.loop = self._frame_loop
         self.active_time = lambda: 0.0
         self.sleep = lambda seconds: None
         self.find_button = lambda box, frame=None, thresholds=None: None
@@ -630,10 +756,50 @@ class _NoAutoFightReplay(wk.WeeklyWangeTask):
         self.find_skip_story_button = lambda frame=None: None
         self.find_chest_marker = lambda frame: None
         self.send_key = lambda key, **kw: self.actions.append((key, kw.get("down_time")))
+        self.middle_click = lambda **kw: self.middle_clicks.append(kw.get("name"))
+        self.active_and_send_mouse_delta = lambda dx, dy: self.mouse_deltas.append((dx, dy))
+        self.log_info = lambda message: self.logs.append(str(message))
+        self.log_warning = lambda message: self.logs.append(str(message))
         self.ocr = self._fake_ocr
+
+    def _frame_loop(self, timeout=0):
+        for frame in self._frames:
+            self.visited.append(frame)
+            yield frame
 
     def _fake_ocr(self, box=None, frame=None, **kwargs):
         return [SimpleNamespace(name=frame)]
+
+
+class _CrisisSettlementReplay(wk.WeeklyCrisisTask):
+    """危机讨伐领奖后结算页回放：MVP 展示页 → 战斗结算页 → 危机讨伐选择页。"""
+
+    def __init__(self):
+        self.config = {}
+        self.info = {}
+        self._active_boss = "白费了阳光"
+        self.clicks = []
+        self.approaches = 0
+        self._frames = []
+        self._time = 0.0
+        self.box_of_screen = lambda *box: box
+        self.is_loading_screen = lambda frame: False
+        self._handle_skip_animation = lambda frame: False
+        self._game_auto_combat_enabled = lambda frame: None
+        self._record_phase = lambda name: None
+        self.find_button = lambda box, frame=None, thresholds=None: None
+        self.find_chest_marker = lambda frame: None
+        self._chest_action = lambda frame, claim, cost, *, power=None: claim
+        self._back_on_commission_page = lambda frame: frame == "page"
+        self.click = lambda *args: self.clicks.append(args[0] if len(args) == 1 else args) or True
+        self.active_time = lambda: self._time
+        self.sleep = lambda seconds: None
+        self.info_set = lambda *args: None
+        self.ocr = lambda box=None, frame=None, **kw: []
+
+    def _approach_chest(self, frame):
+        self.approaches += 1
+        return True
 
 
 class _FakeCombat:
@@ -645,14 +811,14 @@ class _FakeCombat:
 
 
 class _NoAutoEntryReplay(wk.WeeklyWangeTask):
-    """进本时没有自动战斗选项的回放：单人挑战后看到关卡目标即返回 AUTO_UNAVAILABLE。"""
+    """进本时没有自动战斗选项的回放：单人挑战后看到关卡目标，等过图标宽限仍未出现即返回 AUTO_UNAVAILABLE。"""
 
     def __init__(self):
         self.config = {}
         self.clicks = []
         self.logs = []
         self._time = 0.0
-        self._frames = ["detail", "dungeon"]
+        self._frames = ["detail", "dungeon", "dungeon", "dungeon"]
         self.box_of_screen = lambda *box: box
         self.ui_ensure = lambda page: True
         self.is_loading_screen = lambda frame: False
@@ -668,9 +834,14 @@ class _NoAutoEntryReplay(wk.WeeklyWangeTask):
         self.confirm_dialog_action = lambda frame: None
         self.click = lambda target: self.clicks.append(target)
         self.log_info = lambda message: self.logs.append(str(message))
-        self.loop = lambda timeout: iter(self._frames)
+        self.loop = self._frame_loop
         self.active_time = lambda: self._time
         self.ocr = self._fake_ocr
+
+    def _frame_loop(self, timeout=0):
+        for frame in self._frames:
+            yield frame
+            self._time += 1.0
 
     def _fake_ocr(self, match=None, box=None, frame=None, **kwargs):
         if match is not None:
@@ -741,43 +912,21 @@ class WeeklySafetyTests(unittest.TestCase):
     def test_crisis_two_stone_week_rejects_three_stone_debit(self):
         task = self._counter_replay([("5/5", "5/10")] * 2 + [("2/5", "5/10")] * 2, ("限时甲", ""))
         with patch.object(wk, "crisis_limited_multipliers", return_value=(2, 3)):
-            with self.assertRaisesRegex(RuntimeError, "预期消耗 2 蓝石"):
+            with self.assertRaisesRegex(RuntimeError, "预期消耗 2 异辉晶钥石"):
                 task.run()
         self.assertEqual(task.runs, [("限时甲", 2)])
 
-    def test_active_timeout_and_rejected_click_never_report_claimed(self):
-        for frames in ([None, None], ["claim"], ["empty", None, "empty"]):
-            with self.subTest(frames=frames):
-                task = self._active_replay(frames)
-                task.click = lambda target: False
-                with self.assertRaisesRegex(RuntimeError, "周常活跃"):
-                    task.run()
-                self.assertFalse(task.runs)
-                self.assertFalse(any("已领取" in line for line in task.logs))
+    def test_crisis_run_does_not_open_active_page(self):
+        from garden_pilot.ap.engine.data.page import page_active
 
-    def _active_replay(self, frames):
+        # 危机讨伐界面右上角直接显示异辉晶钥石与晶钥石，不再去周常活跃页领奖。
+        self.assertFalse(hasattr(wk.WeeklyCrisisTask, "_claim_weekly_active"))
         task = CrisisReplay(blue=0, yellow=0)
-        del task._claim_weekly_active
-        task.loop = lambda *args, **kwargs: iter(frames)
-        task.is_loading_screen = lambda frame: False
-        task.active_time = iter(range(0, 12, 2)).__next__
-        task.box_of_screen = lambda *box: box
-        task.sleep = lambda seconds: None
-        task.click = lambda button: True
-        task.handle_claim_popup = lambda frame: frame == "popup"
-        task.find_one = lambda feature, frame, **kw: (
-            feature == wk.FeatureList.active_weekly_check or
-            (feature == wk.FeatureList.active_weekly_claim_task and frame == "claim")
-        )
-        return task
-
-    def test_active_empty_and_clicked_have_distinct_results(self):
-        for frames, expected in ((["empty", "empty"], "无可领奖励"),
-                                 (["claim", "empty", "empty"], "未看到领奖回执"),
-                                 (["claim", "popup", "empty", "empty"], "已领取")):
-            task = self._active_replay(frames)
-            task.run()
-            self.assertIn(expected, task.info["周常活跃"])
+        task.run()
+        self.assertIn(wk.page_commission_crisis, task.ensured)
+        self.assertNotIn(page_active, task.ensured)
+        self.assertNotIn("周常活跃", task.info)
+        self.assertFalse(any("周常活跃" in line for line in task.logs))
 
     def _dialog_replay(self, text, frames, *, dialog_text=(), return_frames=()):
         task = _NoAutoEntryReplay()
@@ -819,7 +968,9 @@ class WeeklySafetyTests(unittest.TestCase):
                 self.assertNotIn("confirm", task.clicks)
 
     def test_expected_entry_dialog_only_confirmed_once(self):
-        task = self._dialog_replay("是否开始挑战？", ["detail", "dialog", "dialog", "dungeon"])
+        task = self._dialog_replay(
+            "是否开始挑战？", ["detail", "dialog", "dialog", "dungeon", "dungeon", "dungeon"]
+        )
         with patch.object(wk, "OcrDetector", _FakeListing):
             result = task._enter_weekly_battle(wk.page_commission_wange, ["暗焰兽"], wk.WANGE_GROUP)
         self.assertIs(result, wk.AUTO_UNAVAILABLE)
@@ -895,6 +1046,81 @@ class WeeklySafetyTests(unittest.TestCase):
         self.assertEqual(task._chest_dialog_buttons("frame"), (None, None))
         self.assertIsNone(task._battle_results_return("frame"))
 
+    def test_crisis_mvp_and_results_return_ocr_validation(self):
+        task = _CrisisSettlementReplay()
+
+        def ocr(box=None, frame=None, **kw):
+            if frame == "mvp" and box == wk.CRISIS_MVP_BOX:
+                return [SimpleNamespace(name="MVP")]
+            if frame == "results":
+                if box == wk.CRISIS_RESULTS_RETURN_BOX:
+                    return [SimpleNamespace(name="返回", x=1650, y=920, width=60, height=30)]
+                # 结算页的 MVP 在左侧，不在右上检测框内。
+                if box == wk.CRISIS_MVP_BOX:
+                    return [SimpleNamespace(name="完成委托")]
+            return []
+
+        task.ocr = ocr
+        self.assertTrue(task._crisis_mvp_page("mvp"))
+        self.assertFalse(task._crisis_mvp_page("results"))
+        back = task._crisis_results_return("results")
+        self.assertEqual(back.name, "返回")
+        self.assertIsNone(task._crisis_results_return("mvp"))
+        self.assertIsNone(task._crisis_results_return("unknown"))
+        # 只有「返回」二字才视为结算页返回按钮。
+        task.ocr = lambda box=None, frame=None, **kw: [SimpleNamespace(name="确认")]
+        self.assertIsNone(task._crisis_results_return("results"))
+
+    def test_finish_crisis_claims_then_clicks_mvp_blank_and_results_return(self):
+        task = _CrisisSettlementReplay()
+        task._frames = ["dialog", "mvp", "results", "page"]
+        task.loop = lambda *args, **kwargs: iter(task._frames)
+        task.find_button = lambda box, frame=None, thresholds=None: None
+
+        def ocr(box=None, frame=None, **kw):
+            if frame == "dialog" and box == wk.CHEST_DIALOG_BUTTONS_BOX:
+                return [SimpleNamespace(name="领取结算")]
+            if frame == "mvp" and box == wk.CRISIS_MVP_BOX:
+                return [SimpleNamespace(name="MVP")]
+            if frame == "results" and box == wk.CRISIS_RESULTS_RETURN_BOX:
+                return [SimpleNamespace(name="返回", x=1650, y=920, width=60, height=30)]
+            return []
+
+        task.ocr = ocr
+        task._finish_crisis(False, 3)
+        names = [getattr(item, "name", item) for item in task.clicks]
+        self.assertEqual(
+            names,
+            ["领取结算", wk.CRISIS_MVP_BLANK_POINT, "返回"],
+        )
+        # 领奖后不再走「朝宝箱走位」那套逻辑。
+        self.assertEqual(task.approaches, 0)
+
+    def test_finish_crisis_retries_mvp_blank_click_until_results_appear(self):
+        task = _CrisisSettlementReplay()
+
+        def frames():
+            for at, frame in ((0.0, "dialog"), (0.5, "mvp"), (1.0, "mvp"), (2.0, "results"), (3.0, "page")):
+                task._time = at
+                yield frame
+
+        task.loop = lambda *args, **kwargs: frames()
+
+        def ocr(box=None, frame=None, **kw):
+            if frame == "dialog" and box == wk.CHEST_DIALOG_BUTTONS_BOX:
+                return [SimpleNamespace(name="领取结算")]
+            if frame == "mvp" and box == wk.CRISIS_MVP_BOX:
+                return [SimpleNamespace(name="MVP")]
+            if frame == "results" and box == wk.CRISIS_RESULTS_RETURN_BOX:
+                return [SimpleNamespace(name="返回", x=1650, y=920, width=60, height=30)]
+            return []
+
+        task.ocr = ocr
+        task._finish_crisis(False, 3)
+        names = [getattr(item, "name", item) for item in task.clicks]
+        # 两次 MVP 帧之间间隔不足 1.5 秒时不重复点击空白处。
+        self.assertEqual(names, ["领取结算", wk.CRISIS_MVP_BLANK_POINT, "返回"])
+
 
 class _FakeListing:
     def __init__(self, match=None, box=None):
@@ -904,18 +1130,37 @@ class _FakeListing:
         return self._results.pop(0) if self._results else None
 
 
+class _AttachRequiredListing:
+    """模拟真实 OcrDetector：未 attach 宿主时 detect 直接抛错（选本崩溃回归）。"""
+
+    def __init__(self, match=None, box=None):
+        self._task = None
+        self._results = list(BossSelectReplay.listing_hits)
+
+    def attach(self, task):
+        self._task = task
+        return self
+
+    def detect(self, frame):
+        if self._task is None:
+            raise RuntimeError("OcrDetector 未绑定任务宿主")
+        return self._results.pop(0) if self._results else None
+
+
 class WeeklyFlowTests(unittest.TestCase):
     def test_wange_runs_until_remaining_or_power_exhausted(self):
         task = WangeReplay()
         task.run()
         self.assertEqual(task.runs, 3)
-        self.assertEqual(task._multipliers, [3, 3, 1])
+        self.assertEqual(task._multipliers, [1, 1, 1])
         summary = task.info["周常结算"]
         self.assertIn("往厄残影 · 双翼之舞", summary)
-        self.assertIn("已结算 3 场（3倍、3倍、1倍）", summary)
+        self.assertIn("已结算 3 场", summary)
+        self.assertNotIn("倍", summary)
         self.assertIn("剩余体力 14", summary)
         self.assertIn("本周剩余次数 0/3", summary)
         self.assertEqual(task.logs[-1], summary)
+        self.assertTrue(any("单次消耗 40 体力（无多倍）" in line for line in task.logs))
 
     def test_wange_stops_when_power_below_cost(self):
         task = WangeReplay(remaining=(3, 2), powers=(54, 14), cost=40)
@@ -923,9 +1168,107 @@ class WeeklyFlowTests(unittest.TestCase):
         self.assertEqual(task.runs, 1)
         self.assertEqual(task._multipliers, [1])
         summary = task.info["周常结算"]
-        self.assertIn("已结算 1 场（1倍）", summary)
+        self.assertIn("已结算 1 场", summary)
+        self.assertNotIn("倍", summary)
         self.assertIn("剩余体力 14", summary)
         self.assertIn("本周剩余次数 2/3", summary)
+
+    def test_wange_skips_directly_when_card_remaining_zero(self):
+        task = WangeReplay(card_remaining=0)
+        task.run()
+        self.assertEqual(task.runs, 0)
+        summary = task.info["周常结算"]
+        self.assertIn("往厄残影 · 双翼之舞", summary)
+        self.assertIn("已结算 0 场", summary)
+        self.assertIn("本周剩余次数 0/3", summary)
+        self.assertIn("跳过", summary)
+        self.assertEqual(task.logs[-1], summary)
+        # 未进入详情页，直接回到主界面。
+        self.assertIn(wk.page_commission, task.ensured)
+        self.assertNotIn(wk.page_commission_wange, task.ensured)
+        self.assertEqual(task.ensured[-1], wk.page_main)
+
+    def test_wange_card_remaining_reads_fraction_and_missing_is_none(self):
+        task = WangeReplay()
+        task.box_of_screen = lambda *box: box
+        task.is_loading_screen = lambda frame: False
+        task.loop = lambda timeout, raise_if_time_out=False: iter(["frame"])
+        task.ocr = lambda box, frame=None, **kw: [SimpleNamespace(name="本周到余：2/3")]
+        self.assertEqual(
+            wk.WeeklyWangeTask._read_wange_card_remaining(task), 2
+        )
+        self.assertEqual((task._wange_remaining, task._wange_total), (2, 3))
+        task.loop = lambda timeout, raise_if_time_out=False: iter(["blank"])
+        task.ocr = lambda box, frame=None, **kw: []
+        self.assertIsNone(wk.WeeklyWangeTask._read_wange_card_remaining(task))
+
+    def test_wange_claim_is_fixed_single_cost_without_multiplier(self):
+        task = WangeReplay()
+        task._wange_cost = 40
+        self.assertEqual(task._claim_multiplier(276, 40), 1)
+        self.assertEqual(task._claim_multiplier(120, 40), 1)
+        self.assertEqual(task._claim_info_text(1, 40), "消耗 40 体力（无多倍）")
+        dialog = SimpleNamespace(no_claim="no", claim="claim")
+        task._chest_dialog_buttons = lambda frame: (dialog.no_claim, dialog.claim)
+        task._read_power = lambda frame, bounds: 276
+        self.assertEqual(task._chest_action("frame", dialog.claim, 40, power=276), dialog.claim)
+        self.assertIsNone(task._chest_action("frame", dialog.claim, 40, power=20))
+        task._chest_dialog_buttons = lambda frame: (None, None)
+        self.assertIsNone(task._chest_action("frame", dialog.claim, 40, power=276))
+
+    def test_wange_finish_commission_clicks_claim_without_multiplier_selector(self):
+        class WangeClaimReplay(wk.WeeklyWangeTask):
+            def __init__(self):
+                self.config = {}
+                self.info = {}
+                self.clicks = []
+                self._time = 0.0
+                self._entry_power = 276
+                self._multipliers = []
+                self._pending_claim = None
+                self._pending_stage = ""
+                self._frames = ["chest", "chest_done", "page"]
+                self.box_of_screen = lambda *box: box
+                self.is_loading_screen = lambda frame: False
+                self._handle_skip_animation = lambda frame: False
+                self._game_auto_combat_enabled = lambda frame: None
+                self._record_phase = lambda name: None
+                self.find_button = lambda box, frame=None, thresholds=None: None
+                self._approach_chest = lambda frame: None
+                self._chest_dialog_buttons = (
+                    lambda frame: ("no", "claim") if frame == "chest" else (None, None)
+                )
+                self._read_power = lambda frame, bounds: 276 if frame == "chest" else None
+                self._back_on_commission_page = lambda frame: frame == "page"
+                self.click = lambda target: self.clicks.append(target) or True
+                self.active_time = lambda: self._time
+                self.sleep = lambda seconds: None
+                self.log_info = lambda message: None
+                self.log_warning = lambda message: None
+                self.info_set = lambda key, value: self.info.__setitem__(key, value)
+                self.ocr = lambda box=None, frame=None, **kw: []
+
+            def loop(self, timeout=0):
+                for frame in self._frames:
+                    yield frame
+                    self._time += 1.0
+
+        task = WangeClaimReplay()
+        task.queue_context = SimpleNamespace(pending_review="")
+        task._finish_commission(False, 40)
+        self.assertEqual(task.clicks, ["claim"])
+        self.assertEqual(task._pending_claim, (276, 1, 40))
+        self.assertEqual(task.info["委托领取"], "消耗 40 体力（无多倍）")
+        self.assertEqual(task.info["领取前体力"], 276)
+        self.assertEqual(task.queue_context.pending_review, "")
+        # 固定单次领取不核对扣费差额：领奖后读一次体力即记为 1 场，读到的体力异常也不报待核验。
+        task._record_balance(236)
+        self.assertEqual(task._multipliers, [1])
+        self.assertIsNone(task._pending_claim)
+        task._pending_claim = (276, 1, 40)
+        task._record_balance(196)
+        self.assertEqual(task._multipliers, [1, 1])
+        self.assertIsNone(task._pending_claim)
 
     def test_wange_stops_when_remaining_not_decreased(self):
         task = WangeReplay(remaining=(3,), powers=(214,), unchanged=True)
@@ -961,13 +1304,12 @@ class WeeklyFlowTests(unittest.TestCase):
     def test_crisis_permanent_repeats_three_times_at_ten_stones(self):
         task = CrisisReplay(blue=5, yellow=10)
         task.run()
-        self.assertEqual(task.claimed_weekly, 1)
         self.assertEqual(task.runs, [("白费了阳光", 3), ("白费了阳光", 3), ("白费了阳光", 3)])
         self.assertEqual(task.yellow, 1)
         summary = task.info["周常结算"]
         self.assertIn("常驻 白费了阳光 3 场（3倍）", summary)
         self.assertIn("晶钥石剩 1", summary)
-        self.assertIn("蓝石剩 5", summary)
+        self.assertIn("异辉晶钥石剩 5", summary)
 
     def test_crisis_limited_and_permanent(self):
         task = CrisisReplay(limited=("限时甲", "限时乙"), blue=5, yellow=4)
@@ -983,7 +1325,7 @@ class WeeklyFlowTests(unittest.TestCase):
         self.assertIn("限时 限时甲 1 场（3倍）", summary)
         self.assertIn("限时 限时乙 1 场（2倍）", summary)
         self.assertIn("晶钥石剩 1", summary)
-        self.assertIn("蓝石剩 0", summary)
+        self.assertIn("异辉晶钥石剩 0", summary)
 
     def test_crisis_limited_multipliers_swap_next_week(self):
         task = CrisisReplay(limited=("拿它们热身", "已确认目标"), blue=5, yellow=2)
@@ -998,14 +1340,14 @@ class WeeklyFlowTests(unittest.TestCase):
         summary = task.info["周常结算"]
         self.assertIn("限时 拿它们热身 1 场（2倍）", summary)
         self.assertIn("限时 已确认目标 1 场（3倍）", summary)
-        self.assertIn("蓝石剩 0", summary)
+        self.assertIn("异辉晶钥石剩 0", summary)
 
     def test_crisis_skips_limited_when_blue_insufficient(self):
         task = CrisisReplay(limited=("限时甲", "限时乙"), blue=4, yellow=2)
         with patch.object(wk, "crisis_limited_multipliers", return_value=(3, 2)):
             task.run()
         self.assertEqual(task.runs, [("限时甲", 3)])
-        self.assertTrue(any("蓝石不足 2 枚" in line for line in task.logs))
+        self.assertTrue(any("异辉晶钥石不足 2 枚" in line for line in task.logs))
         self.assertIn("限时 限时甲 1 场（3倍）", task.info["周常结算"])
 
     def test_crisis_no_runs_when_stones_low(self):
@@ -1059,14 +1401,13 @@ class WeeklyFlowTests(unittest.TestCase):
     def test_crisis_no_claim_test_option(self):
         task = CrisisNoClaimReplay(blue=5, yellow=10)
         task.run()
-        self.assertEqual(task.claimed_weekly, 0)
         self.assertEqual(task.fought, 1)
         self.assertEqual(task.declined, 1)
         summary = task.info["周常结算"]
         self.assertTrue(summary.startswith("测试模式（不领取奖励）：危机讨伐 · 常驻 白费了阳光"))
         self.assertIn("已战斗并选择不领取结算", summary)
         self.assertIn("晶钥石 10→10", summary)
-        self.assertIn("蓝石 5→5", summary)
+        self.assertIn("异辉晶钥石 5→5", summary)
         self.assertIn("未消耗，已核对", summary)
         self.assertEqual(task.runs, [])
 
@@ -1082,7 +1423,8 @@ class WeeklyFlowTests(unittest.TestCase):
             wk.WeeklyCrisisTask._wait_crisis_counter_unchanged(fake, wk.CRISIS_YELLOW_BOX, 10)
 
     def test_select_crisis_boss_scrolls_when_row_moved(self):
-        with patch.object(wk, "OcrDetector", _FakeListing):
+        # 用必须 attach 的假列表：选本直接 detect 前要先 _resolve_detector 绑定任务宿主。
+        with patch.object(wk, "OcrDetector", _AttachRequiredListing):
             BossSelectReplay.listing_hits = []
             task = BossSelectReplay()
             self.assertFalse(task._select_crisis_boss("卷土重来", timeout=1.0))
@@ -1098,6 +1440,55 @@ class WeeklyFlowTests(unittest.TestCase):
         task = BossSelectReplay(title_match=True)
         self.assertTrue(task._select_crisis_boss("卷土重来", timeout=1.0))
         self.assertEqual(task.scroll_calls, 0)
+
+    def test_finish_crisis_walks_to_chest_and_claims_from_dialog(self):
+        """脚本战斗没有自动战斗选项：先走位开箱；弹窗按 OCR 文字领取，不点被误判的「返回」。"""
+
+        class FinishReplay(wk.WeeklyCrisisTask):
+            def __init__(self):
+                self._active_boss = "卷土重来"
+                self.info = {}
+                self.clicks = []
+                self.approach = 0
+                self.loop = lambda seconds, **kw: iter(
+                    ["field", "field", "dialog", "dialog", "loading", "mvp", "results", "page"]
+                )
+                self.is_loading_screen = lambda frame: frame == "loading"
+                self._handle_skip_animation = lambda frame: False
+                self._game_auto_combat_enabled = lambda frame: None
+                self._record_phase = lambda name: None
+                self.box_of_screen = lambda *box: box
+                self.ocr = lambda box=None, frame=None, **kw: (
+                    [SimpleNamespace(name="不领取结算"), SimpleNamespace(name="领取结算")]
+                    if frame == "dialog" and box == wk.CHEST_DIALOG_BUTTONS_BOX else
+                    [SimpleNamespace(name="MVP")]
+                    if frame == "mvp" and box == wk.CRISIS_MVP_BOX else
+                    [SimpleNamespace(name="返回", x=1650, y=920, width=60, height=30)]
+                    if frame == "results" and box == wk.CRISIS_RESULTS_RETURN_BOX else []
+                )
+                # 宝箱弹窗下方暗背景的「返回」误判不应被点击。
+                self.find_button = lambda box, *, frame, thresholds: (
+                    "false-return" if box == wk.COMMISSION_RETURN_BOX and frame == "dialog" else None
+                )
+                self.find_chest_marker = lambda frame: None
+                self._approach_chest = self._fake_approach
+                self._chest_action = lambda frame, claim, cost, power=None: claim
+                self._back_on_commission_page = lambda frame: frame == "page"
+                self.click = lambda *args: self.clicks.append(args[0] if len(args) == 1 else args) or True
+                self.active_time = lambda: 0.0
+                self.sleep = lambda seconds: None
+                self.info_set = lambda *args: None
+
+            def _fake_approach(self, frame):
+                self.approach += 1
+                return True
+
+        task = FinishReplay()
+        wk.WeeklyCrisisTask._finish_crisis(task, False, 3)
+        self.assertEqual(task.approach, 2)
+        names = [getattr(call, "name", call) for call in task.clicks]
+        self.assertEqual(names, ["领取结算", wk.CRISIS_MVP_BLANK_POINT, "返回"])
+        self.assertEqual(task._pending_stage, "卷土重来")
 
     def test_wange_unlock_all_three_stages_to_vi(self):
         task = UnlockReplay(
@@ -1203,18 +1594,32 @@ class WeeklyFlowTests(unittest.TestCase):
 
         return ChestReplay(marker)
 
-    def test_approach_chest_steers_toward_marker(self):
+    def test_approach_chest_turns_marker_to_center_before_walking(self):
         from garden_pilot.ap.engine.tasks.onetime.commission_daily_task import (
             CHEST_MARKER_MOVE_DURATION,
+            CHEST_TURN_MAX_COUNTS,
+            CHEST_TURN_MIN_COUNTS,
             CommissionDailyTask,
         )
 
+        # 标记偏左/偏右：先原地转视角把标记对到屏幕中间，不再按 W+A / W+D 斜着往前走。
         left = self._chest_replay((0.35, 0.45))
         self.assertTrue(CommissionDailyTask._approach_chest(left, None))
-        self.assertIn(("move", ("w", "a"), CHEST_MARKER_MOVE_DURATION), left.actions)
+        self.assertEqual(left.moves, [])
+        self.assertEqual(len(left.looks), 1)
+        self.assertLess(left.looks[0], 0)
+        self.assertGreaterEqual(abs(left.looks[0]), CHEST_TURN_MIN_COUNTS)
+        self.assertLessEqual(abs(left.looks[0]), CHEST_TURN_MAX_COUNTS)
         right = self._chest_replay((0.62, 0.45))
         CommissionDailyTask._approach_chest(right, None)
-        self.assertIn(("move", ("w", "d"), CHEST_MARKER_MOVE_DURATION), right.actions)
+        self.assertEqual(right.moves, [])
+        self.assertGreater(right.looks[0], 0)
+        # 偏离越多，单步转得越多（比例步幅，且有上限）。
+        far = self._chest_replay((0.20, 0.45))
+        CommissionDailyTask._approach_chest(far, None)
+        self.assertGreater(abs(far.looks[0]), abs(left.looks[0]))
+        self.assertLessEqual(abs(far.looks[0]), CHEST_TURN_MAX_COUNTS)
+        # 标记已在屏幕中间：按 W 直走靠近宝箱。
         center = self._chest_replay((0.5, 0.45))
         CommissionDailyTask._approach_chest(center, None)
         self.assertIn(("move", ("w",), CHEST_MARKER_MOVE_DURATION), center.actions)
@@ -1267,12 +1672,15 @@ class WeeklyFlowTests(unittest.TestCase):
 
         task = self._chest_replay((0.50, 0.45))
         CommissionDailyTask._approach_chest(task, None)
+        moves_before = len(task.moves)
         task.marker = None  # 绕路后宝箱跑到画面外（上次在左侧）
         task._chest_last_marker_x = 0.30
         task._chest_marker_seen_at = task._time
         task._chest_move_at = -1.0
         self.assertTrue(CommissionDailyTask._approach_chest(task, None))
-        self.assertEqual(task.moves[-1][1], ("w", "a"))
+        # 标记不在画面里时原地朝它消失的方向转视角找回来，不盲走。
+        self.assertEqual(len(task.moves), moves_before)
+        self.assertLess(task.looks[-1], 0)
         task._chest_marker_seen_at = task._time - 20.0
         task._chest_move_at = -1.0
         self.assertFalse(CommissionDailyTask._approach_chest(task, None))
@@ -1307,11 +1715,18 @@ class WeeklyFlowTests(unittest.TestCase):
         CommissionDailyTask._approach_chest(edge_right, None)
         self.assertEqual(edge_right.looks, [CHEST_CAMERA_TURN_COUNTS])
         self.assertEqual(edge_right.moves, [])
-        # 视角转到宝箱出现在画面里之后恢复正常走位。
+        # 视角转到宝箱出现在画面里之后：先按偏离幅度把标记转到中间，居中后才直走。
         left.marker = (0.80, 0.40)
         left._chest_move_at = -1.0
+        looks_before = len(left.looks)
         CommissionDailyTask._approach_chest(left, None)
-        self.assertEqual(left.moves[-1][1], ("w", "d"))
+        self.assertEqual(left.moves, [])
+        self.assertEqual(len(left.looks), looks_before + 1)
+        self.assertGreater(left.looks[-1], 0)
+        left.marker = (0.50, 0.40)
+        left._chest_move_at = -1.0
+        CommissionDailyTask._approach_chest(left, None)
+        self.assertEqual(left.moves[-1][1], ("w",))
 
     def test_approach_chest_falls_back_to_keyboard_turn_when_camera_stalls(self):
         from garden_pilot.ap.engine.tasks.onetime.commission_daily_task import (
@@ -1385,11 +1800,16 @@ class WeeklyFlowTests(unittest.TestCase):
         self.assertNotIn(("f1", None), task.actions)
 
     def test_fight_does_not_finish_on_battle_objective_text(self):
-        # 整场战斗左上角都显示「击败当前敌人」和「完成委托」，不能当作胜利条件提前脱战。
+        # 整场战斗左上角都显示「击败当前敌人」和「完成委托」，不能当作胜利条件提前脱战；
+        # 画面里没有战斗证据（小怪在屏幕外 / 下一波还没靠近）时转动视角（有白色方向指示时
+        # 朝指示方向）并尝试锁定找敌人，不再原地站桩或盲目前进。
         task = _NoAutoFightReplay(["击败当前敌人", "完成委托", "击败当前敌人"])
         with patch.object(wk.WeeklyWangeTask, "_new_auto_combat", return_value=_FakeCombat(None)):
             task._fight_commission()
         self.assertEqual(task.actions, [])
+        self.assertEqual(task.middle_clicks, ["seek target"])
+        self.assertEqual(task.mouse_deltas, [(commission_mod.SEEK_TURN_COUNTS, 0)])
+        self.assertTrue(any("寻找敌人" in line for line in task.logs))
 
     def test_fight_returns_when_chest_marker_or_reward_objective_appears(self):
         class MarkerFight(_NoAutoFightReplay):
@@ -1404,12 +1824,34 @@ class WeeklyFlowTests(unittest.TestCase):
         task = MarkerFight(["击败当前敌人", "field", "never"])
         with patch.object(wk.WeeklyWangeTask, "_new_auto_combat", return_value=_FakeCombat(None)):
             task._fight_commission()
-        self.assertEqual(task.actions, [])
+        self.assertEqual(task.visited, ["击败当前敌人", "field"])
         task = MarkerFight(["击败当前敌人", "field", "never"])
         task.find_chest_marker = lambda frame: None
         with patch.object(wk.WeeklyWangeTask, "_new_auto_combat", return_value=_FakeCombat(None)):
             task._fight_commission()
-        self.assertEqual(task.actions, [])
+        self.assertEqual(task.visited, ["击败当前敌人", "field"])
+
+    def test_fight_investigate_complete_without_combat_is_not_victory(self):
+        # 刚走到调查点目标短暂显示「前往调查 1/1」：还没打过战斗，不能当成已通关。
+        task = _NoAutoFightReplay(["前往调查 1/1", "前往调查 1/1"])
+        with patch.object(wk.WeeklyWangeTask, "_new_auto_combat", return_value=_FakeCombat(None)):
+            task._fight_commission()
+        self.assertEqual(task.actions, [("w", 0.6), ("w", 0.6)])
+        self.assertEqual(task.visited, ["前往调查 1/1", "前往调查 1/1"])
+        # 打过一场后目标回到「前往调查 1/1」则按原逻辑结束战斗交给结算阶段。
+        class OnceCombat:
+            def __init__(self):
+                self.combat_end_condition = None
+                self.results = [True]
+
+            def combat_once(self, *args, **kwargs):
+                return self.results.pop(0) if self.results else False
+
+        fought = _NoAutoFightReplay(["击败当前敌人", "前往调查 1/1", "never"])
+        with patch.object(wk.WeeklyWangeTask, "_new_auto_combat", side_effect=lambda: OnceCombat()):
+            fought._fight_commission()
+        self.assertEqual(fought.visited, ["击败当前敌人", "前往调查 1/1"])
+        self.assertEqual(fought.actions, [])
 
     def test_enter_battle_returns_unavailable_without_auto_option(self):
         with patch.object(wk, "OcrDetector", _FakeListing):
@@ -1426,6 +1868,30 @@ class WeeklyFlowTests(unittest.TestCase):
         self.assertTrue(task._need_script_fight(False, False))
         self.assertTrue(task._need_script_fight(True, wk.AUTO_UNAVAILABLE))
         self.assertFalse(task._need_script_fight(True, False))
+
+    def test_enter_battle_waits_grace_for_late_auto_option_icon(self):
+        # 刚进本时右上角 F1 图标可能比左上角目标文字晚淡入：宽限期内等到图标就按开/关返回，
+        # 不再误判成未通关副本（已通关的危机讨伐第二场仍能识别自动战斗选项）。
+        class LateAutoEntry(_NoAutoEntryReplay):
+            def __init__(self, level):
+                super().__init__()
+                self._frames = ["detail", "dungeon"] * 5
+                self._level = level
+                self._game_auto_combat_enabled = self._late_enabled
+
+            def _late_enabled(self, frame):
+                if frame != "dungeon":
+                    return None
+                return self._level if self._time >= 1.5 else None
+
+        for level in (True, False):
+            with self.subTest(level=level), patch.object(wk, "OcrDetector", _FakeListing):
+                task = LateAutoEntry(level)
+                result = task._enter_weekly_battle(
+                    wk.page_commission_crisis, ["白费了阳光"], None
+                )
+                self.assertIs(result, level)
+                self.assertFalse(any("未检测到自动战斗选项" in line for line in task.logs))
 
     def test_wange_unlock_detects_unexpected_consumption(self):
         task = UnlockReplay({"暗焰兽": [], "双翼之舞": [], "灾陨者": []})

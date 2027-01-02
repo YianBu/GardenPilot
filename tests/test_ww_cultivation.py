@@ -18,8 +18,9 @@ from gpcore.feature.Box import Box
 from gpcore import TaskDisabledException, WaitFailedException
 from src.char.Hiyuki import Hiyuki
 from src.combat.CombatCheck import CombatCheck
-from src.task.BaseCombatTask import NotInCombatException
+from src.task.BaseCombatTask import CharRevivedException, NotInCombatException
 from src.task.CultivationTask import ChallengeInterrupted, CultivationError, CultivationTask, MaterialGoal
+from src.task.TacetTask import TacetTask
 
 
 class Replay(CultivationTask):
@@ -115,6 +116,66 @@ class LoginAndEntryTests(unittest.TestCase):
             with self.assertRaises(CultivationError):
                 task.enter_echo_row("tacet", "甲无音区")
             task.click.assert_called_once()
+
+
+class TacetEntryReuseTests(unittest.TestCase):
+    def make_task(self):
+        task = Mock(width=1920, height=1080, game_lang="zh_CN", sleep=Mock(), config={})
+        task.stamina_once = 60
+        task.info_incr = Mock()
+        task.log_info = Mock()
+        task.tr = lambda text: text
+        return task
+
+    def test_entry_page_open_skips_first_open_entry_only(self):
+        for entry_page_open, expected_first in ((True, False), (False, True)):
+            with self.subTest(entry_page_open=entry_page_open):
+                task = self.make_task()
+                events = []
+                open_entry = Mock(side_effect=lambda: events.append("open"))
+                task.get_stamina.side_effect = lambda: (
+                    events.append("stamina") or ((120, 0, 120) if events.count("stamina") == 1 else (0, 0, 0))
+                )
+                task.clear_tacet_and_reach_reward.side_effect = CharRevivedException()
+                task.not_enough_stamina = Mock()
+                self.assertEqual(TacetTask.farm_tacet(
+                    task, config={}, open_entry=open_entry, enter_tacet=Mock(),
+                    entry_page_open=entry_page_open), 0)
+                if expected_first:
+                    self.assertEqual(events[:2], ["open", "stamina"])
+                else:
+                    self.assertEqual(events[:2], ["stamina", "open"])
+                # 阵亡恢复后的重进仍会重新调用 open_entry 核对波片。
+                self.assertEqual(events, ["open", "stamina", "open", "stamina"]
+                                 if expected_first else ["stamina", "open", "stamina"])
+                self.assertEqual(open_entry.call_count, 2 if expected_first else 1)
+                task.not_enough_stamina.assert_called_once()
+
+    def test_entry_page_open_reopens_when_stamina_unreadable(self):
+        task = self.make_task()
+        events = []
+        open_entry = Mock(side_effect=lambda: events.append("open"))
+        task.get_stamina.side_effect = [(-1, -1, -1), (120, 0, 120)]
+        task.use_stamina = Mock(return_value=(False, 60))
+        spent = TacetTask.farm_tacet(
+            task, config={}, open_entry=open_entry, enter_tacet=Mock(), entry_page_open=True)
+        self.assertEqual(spent, 60)
+        self.assertEqual(events, ["open"])
+        self.assertEqual(task.get_stamina.call_count, 2)
+
+    def test_cultivation_passes_open_row_page_to_tacet(self):
+        task = Replay()
+        task.find_echo_row = Mock(return_value=SimpleNamespace(name="无法地带无音区", button=Mock()))
+        task.ensure_main = Mock()
+        tacet = Mock(config={"Which Tacet Suppression to Farm": 1})
+        tacet.farm_tacet.return_value = 120
+        task.get_task_by_class = Mock(return_value=tacet)
+        self.assertEqual(CultivationTask.farm_tacet_row(task, daily=True), 120)
+        task.find_echo_row.assert_called_once_with("tacet")
+        task.open_cultivation.assert_not_called()
+        self.assertTrue(tacet.farm_tacet.call_args.kwargs["entry_page_open"])
+        self.assertEqual(tacet.farm_tacet.call_args.kwargs["open_entry"], task.open_cultivation)
+        task.info_incr.assert_called_with("used stamina", 120)
 
 
 class HiyukiTests(unittest.TestCase):

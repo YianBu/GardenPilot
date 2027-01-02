@@ -14,22 +14,27 @@ from .engine.data.home_seeds import DEFAULT_CROP_RATIOS, SHOP_SEEDS
 
 SETTINGS_PATH = CONFIG_DIR / "ap.json"
 
-# 与上游家园配置一致的数量/时间范围（settings 不依赖引擎 home 模块）。
+# 与上游家园配置一致的数量范围（settings 不依赖引擎 home 模块）。
 MAX_HOME_QUANTITY = 99999
-MINUTES_PER_DAY = 24 * 60
 
 # 每日任务入口展开的子任务 key（顺序即执行顺序）。
+# 往厄残影参照异环「异象巡礼」：日常目标，独立开启，从每周开始日起优先执行；
+# 危机讨伐作为附加任务排在最后。
 DAILY_TASK_KEYS: tuple[str, ...] = (
-    "ap_home_daily",
+    "ap_weekly_wange",
     "ap_commission_daily",
+    "ap_home_daily",
     "ap_claim_daily",
     "ap_home_production",
+    "ap_weekly_crisis",
 )
 DAILY_TASK_LABELS: dict[str, str] = {
+    "ap_weekly_wange": "往厄残影",
     "ap_home_daily": "家园每日",
     "ap_commission_daily": "委托每日",
     "ap_claim_daily": "每日收菜",
     "ap_home_production": "制作出售",
+    "ap_weekly_crisis": "危机讨伐",
 }
 
 # 每日入口的核心任务（由 ap_daily 上游一键日常执行）与附加任务
@@ -40,8 +45,17 @@ EXTRA_TASK_KEYS: tuple[str, ...] = (
     "ap_claim_daily",
     "ap_home_production",
 )
-# 每日页执行流程顺序：核心委托在前，附加任务依次在后。
-DAILY_RUN_ORDER: tuple[str, ...] = CORE_TASK_KEYS + EXTRA_TASK_KEYS
+# 每日页执行流程顺序（参照异环日常目标）：往厄残影（每周开始日起优先）→
+# 委托每日 → 附加任务（家园每日、每日收菜、制作出售）→ 危机讨伐（附加任务排最后）。
+DAILY_RUN_ORDER: tuple[str, ...] = (
+    "ap_weekly_wange",
+    *CORE_TASK_KEYS,
+    *EXTRA_TASK_KEYS,
+    "ap_weekly_crisis",
+)
+# 往厄残影的每周开始日（同异环异象巡礼：从所选星期运行到周日，更早的日期跳过）。
+WANGE_WEEKDAYS: tuple[str, ...] = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+DEFAULT_WANGE_START_DAY = "周五"
 # 旧版「一键家园订单」并入家园每日与制作出售，读取旧配置时迁移。
 LEGACY_TASK_ALIASES: dict[str, str] = {"ap_home_order": "ap_home_production"}
 
@@ -154,8 +168,9 @@ def commission_group(target: str) -> tuple[str, tuple[str, ...]]:
     return COMMISSION_GROUPS[0][0], COMMISSION_GROUPS[0][2]
 
 
-# 周常：往厄残影（三个副本 + I~VI 难度）与星协集会·危机讨伐。
-# 两者是独立任务，暂不接入每日流程；运行入口在「周常任务」页。
+# 往厄残影（三个副本 + I~VI 难度）与星协集会·危机讨伐。
+# 两者已并入每日流程：往厄残影是每日目标（参照异环异象巡礼，从每周开始日起优先执行），
+# 危机讨伐是排在最后的附加任务；配置与开关都在每日任务页。
 WANGE_STAGES: tuple[str, ...] = ("暗焰兽", "双翼之舞", "灾陨者")
 CRISIS_PERMANENT_BOSSES: tuple[str, ...] = (
     "白费了阳光",
@@ -169,9 +184,18 @@ CRISIS_PERMANENT_BOSSES: tuple[str, ...] = (
     "卷土重来",
     "……本来想捡海草",
 )
-# 蓝石限时本：列表最上面两个（带倒计时/惊喜标记），默认各打一次；
+# 杂项 · 自动战斗（脚本战斗的闪避 / 弹反与判定阈值）：
+# 默认值与上游 AutoCombatTask 一致，范围与上游 config_type 一致。
+AUTO_COMBAT_SAMPLE_HZ_RANGE: tuple[int, int] = (1, 120)
+AUTO_COMBAT_RED_THRESHOLD_RANGE: tuple[int, int] = (50, 200)
+AUTO_COMBAT_BAR_FILL_RANGE: tuple[int, int] = (10, 100)
+AUTO_COMBAT_EXIT_RED_THRESHOLD_RANGE: tuple[int, int] = (30, 200)
+AUTO_COMBAT_EXIT_BAR_FILL_RANGE: tuple[int, int] = (30, 100)
+AUTO_COMBAT_MAX_KEY_LENGTH = 24
+
+# 异辉晶钥石限时本：列表最上面两个（带倒计时/惊喜标记），默认各打一次；
 # 两个本的领取倍率按周交替（本周 3+2，下周 2+3，周一 05:00 换周），
-# 合计每周 5 枚蓝石。
+# 合计每周 5 枚异辉晶钥石。
 CRISIS_LIMITED_DEFAULT_NAMES: tuple[str, str] = ("拿它们热身", "已确认目标")
 CRISIS_LIMITED_BASELINE_WEEK: date = date(2026, 12, 28)
 CRISIS_LIMITED_MULTIPLIERS: tuple[int, int] = (3, 2)
@@ -184,9 +208,20 @@ def logical_week_start(moment: datetime | None = None) -> date:
 
 
 def crisis_limited_multipliers(moment: datetime | None = None) -> tuple[int, int]:
-    """两个蓝石限时本当周的领取倍率：基准周（2026-12-28 当周）3+2，隔周 2+3。"""
+    """两个异辉晶钥石限时本当周的领取倍率：基准周（2026-12-28 当周）3+2，隔周 2+3。"""
     weeks = (logical_week_start(moment) - CRISIS_LIMITED_BASELINE_WEEK).days // 7
     return (3, 2) if weeks % 2 == 0 else (2, 3)
+
+
+def wange_runs_today(start_day: str, weekday: int | None = None) -> bool:
+    """往厄残影今天是否运行：从每周开始日运行到周日（同异环异象巡礼）。"""
+    if start_day not in WANGE_WEEKDAYS:
+        return True
+    if weekday is None:
+        from ..weekly import logical_date
+
+        weekday = logical_date().weekday()
+    return int(weekday) >= WANGE_WEEKDAYS.index(start_day)
 
 
 def _resolve_task_key(key: str) -> str:
@@ -221,25 +256,46 @@ class ApSettings:
     # 出售清单：物品 id（字符串）列表，顺序即出售顺序。
     home_sale_items: list[str] = field(default_factory=lambda: [str(item) for item in DEFAULT_SALE_ITEMS])
     home_sell_increased_only: bool = True
-    home_timed_collect_sell: bool = True
-    home_sell_lead_minutes: int = 30
     commission_target: str = "银光闪闪"
     # 首领挑战按顺序轮换的关卡；非空且目标属于首领挑战时按此顺序轮流挑战，
     # 每打完一场退出换下一个，进度记录在 ap_boss_rotation.json。
     commission_boss_order: list[str] = field(default_factory=list)
     # 委托难度：0 不指定，1~6 对应罗马数字 I~VI（武备获取最高 V）。
     commission_difficulty: int = 0
-    # 周常 · 往厄残影：选中的副本、难度（0 不指定，1~6 对应 I~VI）与测试选项。
+    # 使用游戏内自动战斗（上游原版配置）：关闭时由脚本战斗，通关后开启游戏内自动战斗
+    # 领取奖励；开启后由游戏内自动战斗全程托管（需该关已解锁自动战斗）。
+    commission_in_game_auto: bool = False
+    # 往厄残影：每日页「日常目标」开关（参照异环异象巡礼，独立于委托每日）、
+    # 每周开始日（从所选星期运行到周日，更早的日期跳过）、选中的副本、难度
+    # （0 不指定，1~6 对应 I~VI）与测试选项。
+    weekly_wange_in_daily: bool = True
+    weekly_wange_start_day: str = DEFAULT_WANGE_START_DAY
     weekly_wange_target: str = "暗焰兽"
     weekly_wange_difficulty: int = 0
+    weekly_wange_in_game_auto: bool = False
     # 测试选项：打完在奖励界面选择「不领取结算」，不消耗体力/次数（默认关闭）。
     weekly_wange_test_no_claim: bool = False
-    # 周常 · 危机讨伐：常驻目标与两个蓝石限时本名称（留空跳过）。
+    # 危机讨伐：每日页「每日任务后运行的附加任务」开关（放在最后执行）、
+    # 常驻目标与两个异辉晶钥石限时本名称（留空跳过）。
+    weekly_crisis_in_daily: bool = True
     weekly_crisis_target: str = "白费了阳光"
     weekly_crisis_limited_first: str = "拿它们热身"
     weekly_crisis_limited_second: str = "已确认目标"
-    # 测试选项：打完在奖励界面选择「不领取结算」，不消耗蓝石/晶钥石（默认关闭）。
+    weekly_crisis_in_game_auto: bool = False
+    # 测试选项：打完在奖励界面选择「不领取结算」，不消耗异辉晶钥石/晶钥石（默认关闭）。
     weekly_crisis_test_no_claim: bool = False
+    # 杂项 · 自动战斗：脚本战斗的红光闪避 / 黄光弹反、采样频率与按键、
+    # 倒计时检测与入战 / 脱战证据阈值。
+    auto_combat_dodge: bool = False
+    auto_combat_parry: bool = False
+    auto_combat_detect_timer: bool = True
+    auto_combat_sample_hz: int = 60
+    auto_combat_red_threshold: int = 100
+    auto_combat_bar_fill: int = 55
+    auto_combat_exit_red_threshold: int = 70
+    auto_combat_exit_bar_fill: int = 55
+    auto_combat_dodge_key: str = "lshift"
+    auto_combat_parry_key: str = "mouse_right"
 
 
 def _as_bool(value: object, default: bool) -> bool:
@@ -437,12 +493,6 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
             values["home_sell"] = False
         else:
             values["home_sale_items"] = items
-    if "home_sell_lead_minutes" in raw:
-        minutes = values.get("home_sell_lead_minutes")
-        if not (type(minutes) is int and 1 <= minutes <= MINUTES_PER_DAY):
-            if strict:
-                raise SettingsError("提前出售分钟数应为 1 到 1440 之间的整数。")
-            values["home_sell_lead_minutes"] = 30
     if "commission_difficulty" in raw:
         level = raw["commission_difficulty"]
         if type(level) is int and 0 <= level <= MAX_DIFFICULTY:
@@ -462,6 +512,8 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
             raise SettingsError("往厄残影难度应为 0 到 6 之间的整数。")
         else:
             values["weekly_wange_difficulty"] = 0
+    if "weekly_wange_start_day" in raw and values.get("weekly_wange_start_day") not in WANGE_WEEKDAYS:
+        values["weekly_wange_start_day"] = defaults.weekly_wange_start_day
     if "weekly_wange_target" in raw and values.get("weekly_wange_target") not in WANGE_STAGES:
         # 与委托目标一致：失效的副本不静默回落到其它副本消耗体力/次数。
         values["weekly_wange_target"] = ""
@@ -474,6 +526,51 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
         values["commission_boss_order"] = normalize_boss_order(
             values.get("commission_boss_order")
         )
+    # 杂项 · 自动战斗：数值须在对应范围内，越界时严格模式报错、非严格模式回落默认值。
+    for key, (low, high), message in (
+        (
+            "auto_combat_sample_hz",
+            AUTO_COMBAT_SAMPLE_HZ_RANGE,
+            "闪光采样频率应为 1 到 120 之间的整数。",
+        ),
+        (
+            "auto_combat_red_threshold",
+            AUTO_COMBAT_RED_THRESHOLD_RANGE,
+            "红条灵敏度应为 50 到 200 之间的整数。",
+        ),
+        (
+            "auto_combat_bar_fill",
+            AUTO_COMBAT_BAR_FILL_RANGE,
+            "红条填充要求应为 10 到 100 之间的整数。",
+        ),
+        (
+            "auto_combat_exit_red_threshold",
+            AUTO_COMBAT_EXIT_RED_THRESHOLD_RANGE,
+            "脱战红条灵敏度应为 30 到 200 之间的整数。",
+        ),
+        (
+            "auto_combat_exit_bar_fill",
+            AUTO_COMBAT_EXIT_BAR_FILL_RANGE,
+            "脱战红条填充要求应为 30 到 100 之间的整数。",
+        ),
+    ):
+        if key not in raw:
+            continue
+        value = raw[key]
+        if type(value) is int and low <= value <= high:
+            values[key] = value
+        elif strict:
+            raise SettingsError(message)
+        else:
+            values[key] = getattr(defaults, key)
+    for key, default_key in (
+        ("auto_combat_dodge_key", "lshift"),
+        ("auto_combat_parry_key", "mouse_right"),
+    ):
+        if key not in raw:
+            continue
+        text = str(values.get(key) or "").strip()[:AUTO_COMBAT_MAX_KEY_LENGTH]
+        values[key] = text or default_key
     if values.get("commission_target") in BOSS_COMMISSION_STAGES:
         if "commission_boss_order" not in raw:
             # 旧配置只选了一个首领关卡：迁成只有一个关卡的顺序。
@@ -486,8 +583,12 @@ def load_settings(path: Path | None = None, *, create_missing: bool = True, stri
 
 def daily_actions(selected) -> list[str]:
     enabled = {_resolve_task_key(str(key)) for key in selected}
-    keys = ["ap_daily"] if "ap_commission_daily" in enabled else []
+    keys = ["ap_weekly_wange"] if "ap_weekly_wange" in enabled else []
+    if "ap_commission_daily" in enabled:
+        keys.append("ap_daily")
     keys.extend(key for key in EXTRA_TASK_KEYS if key in enabled)
+    if "ap_weekly_crisis" in enabled:
+        keys.append("ap_weekly_crisis")
     return keys
 
 

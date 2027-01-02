@@ -17,7 +17,7 @@ from gpcore import (
 )
 
 from nte_combat import text_black_color
-from nte_combat.events import BotNotificationMessage, ConfirmationRequested, communicate
+from nte_combat.events import ConfirmationRequested, communicate
 from nte_combat.Labels import Labels
 from nte_combat.scene.NTEScene import NTEScene
 from nte_combat.scene.PositionMap import PositionMap
@@ -90,10 +90,6 @@ class BaseNTETask(
     @instructions.setter
     def instructions(self, text: str | tuple[str, str] | None) -> None:
         self._instructions = text
-
-    def log_bot_info(self, message: str, **kwargs) -> None:
-        """Log and notify locally and through the enabled external providers."""
-        self.log_info(BotNotificationMessage(message), notify=True, **kwargs)
 
     def set_daily_failure_reason(self, reason: str | tuple[str, str] | None) -> None:
         """Record a localized plain-text failure reason in task info for daily reports."""

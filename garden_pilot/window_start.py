@@ -6,6 +6,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from .games import get_game
+from .game_packs import require_available
 from .modules import REGISTRY
 from .orchestration import plan as orch_plan
 from .orchestration.dispatch import Route, WorkerRequest, make_engine, make_launcher, worker_route
@@ -35,6 +36,7 @@ class StartWindowMixin:
         self._step_timing.enter()
         try:
             self._run_location = bind_location(keys, self._run_location, internal, child_session.resolve_location)
+            require_available(self._run_location.game_key)
             REGISTRY.get(self._run_location.game_key).validate_run_settings()
             return True
         except ValueError as exc:
@@ -101,9 +103,6 @@ class StartWindowMixin:
         request: WorkerRequest | None = None,
     ) -> None:
         target = board or self._current_board()
-        if self._parallel_run is not None:
-            self.append_log("当前有并行计划正在运行，请等待结束或先停止并行计划。", target)
-            return
         if self._step is not None or (not internal and self._any_run_active()):
             message = "当前已有任务或计划正在运行，请等待结束或先停止。"
             if self.auto_mode:
@@ -339,7 +338,7 @@ class StartWindowMixin:
 
     def start_engine(self, keys: list[str], *, internal: bool = False) -> None:
         """用模块声明的引擎执行器运行一个 engine 步骤（每日 / 角色循环共用）。"""
-        if self._step is not None or self._parallel_run is not None:
+        if self._step is not None:
             return
         if not internal and self._any_run_active():
             return

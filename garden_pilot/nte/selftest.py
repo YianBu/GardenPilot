@@ -42,7 +42,7 @@ def check_nte_ui() -> None:
     )
     from garden_pilot.nte.ui import daily as nte_daily_ui
     from garden_pilot.nte.ui.character_center import NteCharacterCenterPanel
-    from garden_pilot.nte.runtime import NteLaunchWorker, launch_nte_thread
+    from garden_pilot.nte.runtime import NteLaunchExecutor, NteLaunchWorker
     from garden_pilot.ui_common import frame_to_pixmap
 
     assert LegacyNteCharacterCenterPanel is NteCharacterCenterPanel
@@ -81,7 +81,7 @@ def check_nte_ui() -> None:
         assert page.daily.target_buttons["nte_anomaly_domain"].isChecked()
         assert not page.daily.target_buttons["nte_hunter"].isChecked()
         keys = page.daily.selected_keys()
-        assert keys[0] == "nte_routine"
+        assert keys[0] == "nte_daily"
         assert saved[-1].routine_steps == ["domain", "coffee", "claim"]
         assert saved[-1].extra_tasks == [
             "nte_gift",
@@ -97,21 +97,15 @@ def check_nte_ui() -> None:
         assert hasattr(page.daily, "domain_type")
         assert hasattr(page.daily, "pil_target")
         assert hasattr(page.daily, "hunter_target")
-        assert {"nte_trackless", "nte_fish_frenzy"} <= set(page.weekly.rows)
+        assert "nte_fish_frenzy" in set(page.weekly.rows)
         assert hasattr(page.weekly, "volleyball_auto_chase")
         assert hasattr(page.weekly, "volleyball_mode")
         assert not hasattr(page.weekly, "volleyball_repeat")
-        assert hasattr(page.weekly, "trackless_route")
         assert page.weekly.volleyball_auto_chase.isChecked()
         assert page.weekly.volleyball_mode.currentData() == "wc"
         from PySide6.QtWidgets import QScrollArea
 
         assert isinstance(page.weekly.task_scroll, QScrollArea)
-        trackless_scroll = page.weekly.stack.widget(
-            page.weekly.TASK_PAGE["nte_trackless"]
-        )
-        assert isinstance(trackless_scroll, QScrollArea)
-        assert trackless_scroll.widgetResizable()
         assert isinstance(
             page.weekly.stack.widget(page.weekly.TASK_PAGE["nte_fishing"]),
             QScrollArea,
@@ -171,42 +165,38 @@ def check_nte_ui() -> None:
         log("hello launcher")
         return True
 
-    def on_launcher_finished(ok):
-        dones.append(ok)
+    from garden_pilot.orchestration import steps
+
+    def on_launcher_finished():
+        dones.append(executor.ok)
+
+    def on_launcher_thread_done(_executor):
+        thread_done.append(True)
         loop.quit()
 
-    def on_launcher_thread_done():
-        thread_done.append(True)
-
     nte_runtime.launch_nte = fake_launch
-    real_log_dir = nte_runtime.LOG_DIR
+    real_log_dir = steps.LOG_DIR
     with tempfile.TemporaryDirectory(prefix="gp_nte_selftest_") as temp_log_dir:
-        nte_runtime.LOG_DIR = Path(temp_log_dir)
+        steps.LOG_DIR = Path(temp_log_dir)
         try:
             loop = QEventLoop()
-            thread, worker = launch_nte_thread(
-                None,
-                log_targets=(calls.append,),
-                finished_targets=(on_launcher_finished,),
-                thread_finished=on_launcher_thread_done,
-            )
+            executor = NteLaunchExecutor(None, ["nte_daily"])
+            executor.log.connect(calls.append)
+            executor.finished.connect(on_launcher_finished)
+            executor.closed.connect(on_launcher_thread_done)
+            executor.start()
             timer = QTimer()
             timer.setSingleShot(True)
             timer.timeout.connect(loop.quit)
             timer.start(3000)
             loop.exec()
             timer.stop()
-            deadline = time.time() + 2.0
-            while not thread_done and time.time() < deadline:
-                app.processEvents()
-                time.sleep(0.01)
             assert calls == ["hello launcher"], calls
             assert dones == [True], dones
             assert thread_done == [True], thread_done
-            worker = None
-            thread = None
+            assert executor.worker is None and executor.thread is None
         finally:
-            nte_runtime.LOG_DIR = real_log_dir
+            steps.LOG_DIR = real_log_dir
             nte_runtime.launch_nte = real_launch
 
     worker = NteLaunchWorker()
@@ -257,7 +247,7 @@ def check_nte() -> None:
     from garden_pilot.games import GAMES, get_game
     from garden_pilot.nte.base import NteTask, color_percentage
     from garden_pilot.nte.settings import NteSettings, load_settings, save_settings
-    from garden_pilot.nte.tasks.daily import _white_rectangles
+    from garden_pilot.nte.tasks.daily_claim import _white_rectangles
     from garden_pilot.nte.tasks.fishing import BAR_BOX, NteFishingTask
     from garden_pilot.nte.tasks.anomaly import pilgrimage_runs_today
     from garden_pilot.nte.vision import detect_bar_state, is_valid_bar_state
@@ -287,8 +277,6 @@ def check_nte() -> None:
     from garden_pilot.plans import (
         Plan,
         normalize_plan_keys,
-        split_plan_lanes,
-        task_lane,
     )
 
     legacy_plan = Plan.from_dict(
@@ -306,31 +294,17 @@ def check_nte() -> None:
         {
             "name": "双行计划",
             "time_text": "06:00",
-            "task_keys": ["dna_daily", "daily", "nte_routine"],
+            "task_keys": ["dna_daily", "ww_daily", "nte_daily"],
             "parallel_cloud": True,
         }
     )
-    assert dual_plan.task_keys == ["dna_daily", "daily", "nte_routine"]
-    assert dual_plan.client_task_keys == ["daily", "nte_routine"]
-    assert dual_plan.cloud_task_keys == ["dna_daily"]
+    assert dual_plan.task_keys == ["dna_daily", "ww_daily", "nte_daily"]
     assert "parallel_cloud" not in dual_plan.to_dict()
     assert normalize_plan_keys(["dna_mijin", "garden", "dna_daily"]) == [
         "dna_mijin",
         "dna_daily",
         "garden",
     ]
-    assert task_lane("dna_daily") == "cloud"
-    assert task_lane("dna_mijin") == "cloud"
-    assert task_lane("daily") == "client"
-    assert task_lane("nte_routine") == "client"
-    assert split_plan_lanes(["daily", "nte_routine", "dna_daily"]) == (
-        ["dna_daily"],
-        ["daily", "nte_routine"],
-    )
-    assert split_plan_lanes(["dna_mijin", "garden", "dna_daily"]) == (
-        ["dna_mijin", "dna_daily"],
-        ["garden"],
-    )
     from datetime import datetime as _dt
 
     from garden_pilot.plans import OneOffPlan, one_off_games_on, strip_one_off_games
@@ -338,7 +312,7 @@ def check_nte() -> None:
     off = OneOffPlan(
         id="oneoff-test", game="nte", date_text="2026-12-21", time_text="12:30"
     )
-    assert off.module_key == "nte_routine" and off.task_key == "nte_routine"
+    assert off.module_key == "nte_daily" and off.task_key == "nte_daily"
     assert off.applies_on("2026-12-21") and not off.applies_on("2026-12-22")
     assert off.weekday_text == "周一"
     assert off.due(_dt(2026, 12, 21, 12, 35), 10)
@@ -347,16 +321,16 @@ def check_nte() -> None:
     assert not off.due(_dt(2026, 12, 22, 12, 30), 10)
     assert one_off_games_on("2026-12-21", [off]) == {"nte"}
     assert one_off_games_on("2026-12-22", [off]) == set()
-    assert strip_one_off_games(["daily", "nte_routine", "dna_daily"], {"nte"}) == (
-        ["daily", "dna_daily"],
-        ["nte_routine"],
+    assert strip_one_off_games(["ww_daily", "nte_daily", "dna_daily"], {"nte"}) == (
+        ["ww_daily", "dna_daily"],
+        ["nte_daily"],
     )
-    assert strip_one_off_games(["daily", "dna_daily"], set()) == (
-        ["daily", "dna_daily"],
+    assert strip_one_off_games(["ww_daily", "dna_daily"], set()) == (
+        ["ww_daily", "dna_daily"],
         [],
     )
     restored = OneOffPlan.from_dict(off.to_dict())
-    assert restored.module_key == "nte_routine" and restored.name.startswith("异环一次性")
+    assert restored.module_key == "nte_daily" and restored.name.startswith("异环一次性")
     assert restored.wait_previous is False
     waited = OneOffPlan(
         id="o2", game="dna", date_text="2026-12-22", time_text="08:00", wait_previous=True
@@ -370,7 +344,7 @@ def check_nte() -> None:
     from garden_pilot.run_reports import RunReportRecorder
 
     first_report = RunReportRecorder("二重螺旋每日", ["dna_daily"], ["dna"])
-    second_report = RunReportRecorder("鸣潮每日", ["daily"], ["wuthering"])
+    second_report = RunReportRecorder("鸣潮每日", ["ww_daily"], ["wuthering"])
     assert first_report.report_id != second_report.report_id
 
     nte_templates = TemplateSet(TEMPLATE_DIR / "nte")
@@ -436,11 +410,6 @@ def check_nte() -> None:
         "fish_frenzy_e",
         "fish_frenzy_q",
         "fish_frenzy_w",
-        "trackless_enemy_indicator",
-        "trackless_nav_marker",
-        "trackless_reward_entry",
-        "trackless_station_door",
-        "trackless_station_door_left",
     ):
         assert name in combat_templates, name
 
@@ -734,7 +703,7 @@ def check_nte() -> None:
 
     legacy_path = GARDEN_DIR / "logs" / "nte_legacy_test.json"
     legacy_path.write_text(
-        '{"routine_steps": ["domain"], "extra_tasks": ["nte_daily"]}',
+        '{"routine_steps": ["domain"], "extra_tasks": ["nte_claim_daily"]}',
         encoding="utf-8",
     )
     migrated = load_settings(legacy_path)
@@ -748,7 +717,7 @@ def check_nte() -> None:
     assert migrated.routine_steps == ["domain", "claim", "coffee"], migrated.routine_steps
     assert migrated.extra_tasks == [], migrated.extra_tasks
     legacy_path.write_text(
-        '{"routine_steps": ["domain"], "extra_tasks": ["nte_coffee", "nte_daily", "nte_gift"]}',
+        '{"routine_steps": ["domain"], "extra_tasks": ["nte_coffee", "nte_claim_daily", "nte_gift"]}',
         encoding="utf-8",
     )
     migrated = load_settings(legacy_path)
@@ -1163,6 +1132,44 @@ def check_nte_boss_phase_detection() -> None:
     print("异象巡礼 Boss 转阶段战斗保持检查通过")
 
 
+def check_nte_victory_banner() -> None:
+    """粉色「挑战成功」横幅在敌方血条消失后提前结束战斗判定。"""
+    import time
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from garden_pilot.nte.combat_runner import _prepare_path
+
+    _prepare_path()
+    from nte_combat.combat.CombatCheck import CombatCheck
+
+    def frame_with_pink(rgb=(159, 57, 111), y0=0.19, y1=0.248, x0=0.34, x1=0.65):
+        frame = np.empty((1080, 1920, 3), np.uint8)
+        frame[:] = (110, 90, 60)
+        frame[int(1080 * y0):int(1080 * y1), int(1920 * x0):int(1920 * x1)] = rgb[::-1]
+        return frame
+
+    def probe(frame, text):
+        item = object.__new__(type("Probe", (CombatCheck,), {"frame": frame}))
+        item._victory_banner_ocr_at = float("-inf")
+        item.clock = SimpleNamespace(now=time.monotonic)
+        item.box_of_screen = lambda *args, **kwargs: SimpleNamespace()
+        item.ocr = lambda **kwargs: [] if text is None else [SimpleNamespace(name=text)]
+        return item
+
+    banner = frame_with_pink()
+    assert CombatCheck._victory_banner_pink_ratio(banner) > CombatCheck._VICTORY_BANNER_PINK_RATIO
+    assert CombatCheck._victory_banner_pink_ratio(frame_with_pink((250, 98, 116))) > CombatCheck._VICTORY_BANNER_PINK_RATIO
+    assert CombatCheck._victory_banner_pink_ratio(frame_with_pink((220, 60, 60))) == 0.0
+    assert probe(banner, "挑战成功").victory_banner_visible() is True
+    assert probe(banner, "当前状态不可切换角色").victory_banner_visible() is False
+    plain = probe(frame_with_pink((220, 60, 60)), "挑战成功")
+    plain.ocr = lambda **kwargs: (_ for _ in ()).throw(AssertionError("无粉色光带时不应调用 OCR"))
+    assert plain.victory_banner_visible() is False
+    print("异环挑战成功横幅战斗结束检查通过")
+
+
 def check_nte_character_center() -> None:
     """Vendored built-in rotations and fixed-team selection must load correctly."""
     import tempfile
@@ -1564,6 +1571,7 @@ def run() -> None:
             check_nte_character_center()
             check_nte_claim_pills()
             check_nte_boss_phase_detection()
+            check_nte_victory_banner()
             check_volleyball_energy_rules()
             check_nte_hunter_selection()
             check_nte_coffee_claim_only()

@@ -10,8 +10,8 @@ from .base import BaseGameModule, RunContext
 # 异环每日入口展开后的子任务 keys：显示时归并到「异环每日」名下。
 NTE_DAILY_KEYS: frozenset[str] = frozenset(
     {
-        "nte_routine",
         "nte_daily",
+        "nte_claim_daily",
         "nte_coffee",
         "nte_store",
         "nte_cinema",
@@ -28,7 +28,7 @@ NTE_DAILY_KEYS: frozenset[str] = frozenset(
 
 NTE_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
-        key="nte_routine",
+        key="nte_daily",
         name="异环每日",
         description="自动登录后按配置执行异象、领取、一咖舍、商店、影院约会与羁遇赠礼。",
         badge="日常",
@@ -80,18 +80,6 @@ NTE_TASKS: tuple[TaskSpec, ...] = (
         factory="garden_pilot.nte.tasks:NteVolleyballEnergyTask",
     ),
     TaskSpec(
-        key="nte_trackless",
-        name="异环-轨外之境",
-        description="F1 探索指南进入轨外之境，从最低未满星站开始连续挑战并自动战斗。",
-        badge="周常",
-        group="其他",
-        requires_ocr=True,
-        requires_foreground=False,
-        game="nte",
-        weekly=True,
-        factory="garden_pilot.nte.tasks:NteTracklessTask",
-    ),
-    TaskSpec(
         key="nte_fish_frenzy",
         name="异环-渔获大作战",
         description="在渔获大作战 NPC 旁启动，自动交互并持续刷取等级，不自动卖鱼。",
@@ -104,7 +92,7 @@ NTE_TASKS: tuple[TaskSpec, ...] = (
         factory="garden_pilot.nte.tasks:NteFishFrenzyTask",
     ),
     TaskSpec(
-        key="nte_daily",
+        key="nte_claim_daily",
         name="每日领取",
         description="依次领取邮件、F1 活跃度奖励与 F2 环期任务奖励，再回到大世界。",
         badge="日常",
@@ -112,7 +100,7 @@ NTE_TASKS: tuple[TaskSpec, ...] = (
         requires_ocr=False,
         requires_foreground=False,
         game="nte",
-        factory="garden_pilot.nte.tasks:NteDailyTask",
+        factory="garden_pilot.nte.tasks:NteDailyClaimTask",
     ),
     TaskSpec(
         key="nte_coffee",
@@ -213,7 +201,6 @@ class NteModule(BaseGameModule):
 
     key = "nte"
     profile = NTE
-    plan_lane = "client"
     keeps_window_size = True
     launchable_without_window = True
     tray_enabled = True
@@ -224,7 +211,7 @@ class NteModule(BaseGameModule):
 
     def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (
-            ("nte_routine", "异环每日", "异环每日：自动登录后执行异象、领取、咖舍、商店等配置。"),
+            ("nte_daily", "异环每日", "异环每日：自动登录后执行异象、领取、咖舍、商店等配置。"),
         )
 
     def validate_run_settings(self) -> None:
@@ -233,7 +220,7 @@ class NteModule(BaseGameModule):
         load_settings(create_missing=False, strict=True)
 
     def daily_entry(self) -> str:
-        return "nte_routine"
+        return "nte_daily"
 
     def hoists_daily_label(self) -> bool:
         return True
@@ -243,7 +230,7 @@ class NteModule(BaseGameModule):
 
     def daily_expansion(self, key: str) -> list[str]:
         """异环每日按 config/nte.json 的附加任务配置展开子任务。"""
-        if key != "nte_routine":
+        if key != "nte_daily":
             return []
         from ..nte.settings import active_nte_extras, load_settings
 
@@ -333,7 +320,7 @@ class NteModule(BaseGameModule):
             return self.primary_board(page)
         from ..nte.ui import NTE_DAILY_STEPS
 
-        if "nte_routine" in keys or any(
+        if "nte_daily" in keys or any(
             key in NTE_DAILY_STEPS for key in keys if key != "nte_gift"
         ):
             return panels[0]
@@ -402,12 +389,13 @@ class NteModule(BaseGameModule):
 
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
-        from ..paths import LOG_DIR, TEMPLATE_DIR
+        from ..paths import LOG_DIR
+        from ..game_packs import template_folder
 
         old = [path.name for path in self.legacy_screenshot_files(LOG_DIR)]
         notes = [CheckResult("异环旧版自动截图", "ok", "日志根目录保留：" + "、".join(old))] if old else []
 
-        folder = TEMPLATE_DIR / "nte"
+        folder = template_folder(self.key)
         count = sum(1 for _ in folder.rglob("*.png")) if folder.is_dir() else 0
         if count:
             return notes + [CheckResult("异环模板", "ok", f"{folder} · {count} 个 PNG")]

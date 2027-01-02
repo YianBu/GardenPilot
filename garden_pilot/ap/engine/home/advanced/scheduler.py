@@ -171,8 +171,12 @@ def process_sales(
     window: market.SaleWindow | None = None,
     collected_at=None,
     sale_plan: dict[int, str] | None = None,
+    planned: bool = False,
 ):
-    """合并本次到点和完工的目标，保留在办用料，按实际成交数量扣账。"""
+    """合并本次到点和完工的目标，保留在办用料，按实际成交数量扣账。
+
+    planned=True 时没有定时窗口也直接按 sale_plan 处理当前现货（只做不领的单次出售）。
+    """
     check_terminal_account(task, terminal)
     day = market.market_day()
     sales = HomeSales(task, expected_day=day)
@@ -194,7 +198,7 @@ def process_sales(
 
     snapshot = terminal.read()
     pending = ready_sales(snapshot)
-    if not timed and not pending:
+    if not timed and not pending and not (planned and sale_plan):
         return
     account = sales.account()
     if market.weekly_full(account):
@@ -215,6 +219,9 @@ def process_sales(
         return {key: sale_plan[key] for key in keys if key in sale_plan}
 
     policies = dict.fromkeys(window.items, window.policy) if timed and window else {}
+    if planned and sale_plan:
+        # 只做不领没有定时回访：按出售清单直接处理现货，是否上涨由下方 eligible 按清单策略筛选。
+        policies.update(sale_plan)
     completed = set()
     for row in pending:
         completed.add(row["id"])
@@ -298,6 +305,11 @@ def _consume(task, terminal, revision, row):
         finally:
             active = False
     if len(confirmed) != len(inputs):
+        consumer = row["recipe"]["consumer"]
+        if consumer in PARTIAL_CONSUMERS:
+            if confirmed:
+                return "progress", revision
+            return "skipped", None
         return "blocked", ("consumption", task.tr("配方原料未全部确认消耗。"))
     return "progress", revision
 
@@ -428,6 +440,107 @@ def _order_costs(row):
     return costs
 
 
+# 订单看板按张交付：虚拟配方里材料已齐的订单可以先交，其余留待后续制作。
+PARTIAL_CONSUMERS = frozenset({"home.submit_orders"})
+
+
+def _order_ready(row, stock):
+    if _order_costs(row) <= stock:
+        return True
+    return row["recipe"]["consumer"] in PARTIAL_CONSUMERS and any(
+        stock[item] >= count for item, count in remaining_inputs(row).values()
+    )
+
+
+# 配平/排程失效时的保底：按请求数量直接开工，最多先排满一轮队列槽位。
+DIRECT_SLOTS = 4
+
+
+def _direct_variant(recipe, stock):
+    """按当前库存给每个原料槽挑能撑最多份的等级。"""
+    inputs, capacities = [], []
+    for slot in recipe.ingredients:
+        item, count = _direct_variant_slot(slot, stock)
+        inputs.append((item, count))
+        capacities.append(stock.get(item, 0) // count)
+    return tuple(inputs), capacities
+
+
+def _direct_variant_slot(slot, stock):
+    options = [(option.item.item_id, option.count) for option in slot.options]
+    return max(options, key=lambda pair: (stock.get(pair[0], 0) // pair[1], stock.get(pair[0], 0)))
+
+
+def _direct_capacity(recipe, stock):
+    """每个原料槽按所有等级合计能撑多少份。"""
+    return [
+        sum(stock.get(option.item.item_id, 0) // option.count for option in slot.options)
+        for slot in recipe.ingredients
+    ]
+
+
+def _direct_produce(item, need, rid, stock, depth=0):
+    """缺半成品时只按所需数量排它的生产批次（不到拉满）；更下一级原料也不足时先补下一级。"""
+    recipe = TERMINAL_RECIPES.get(item)
+    if not isinstance(recipe, HomeRecipe) or need <= 0 or depth > 3:
+        return []
+    batch_limit = recipe.batch_limit or need
+    inputs, capacities = _direct_variant(recipe, stock)
+    steps = []
+    if any(capacity <= 0 for capacity in capacities):
+        for index, capacity in enumerate(capacities):
+            if capacity > 0:
+                continue
+            option, amount = inputs[index]
+            steps.extend(_direct_produce(option, amount * min(need, batch_limit), rid, stock, depth + 1))
+        return steps
+    remaining = need
+    while remaining > 0 and len(steps) < DIRECT_SLOTS:
+        runs = min(remaining, batch_limit, *capacities)
+        if runs <= 0:
+            break
+        steps.append(Step(item, recipe, runs, inputs, rid))
+        remaining -= runs
+        for key, cost in inputs:
+            stock[key] -= cost * runs
+        capacities = [stock.get(key, 0) // cost for key, cost in inputs]
+    return steps
+
+
+def _direct_steps_for(item, count, rid, stock, depth=0):
+    """按请求数量直接排产：先只补够本轮成品所需半成品，半成品齐了再拉满成品批次。"""
+    recipe = TERMINAL_RECIPES.get(item)
+    if not isinstance(recipe, HomeRecipe) or count <= 0 or depth > 3:
+        return []
+    batch_limit = recipe.batch_limit or count
+    want_runs = min(count, batch_limit * DIRECT_SLOTS)
+    # 差半成品：只补到本轮要做的成品所需数量，补完等它完工收菜后下一轮再拉满成品。
+    producers = []
+    for capacity, slot in zip(_direct_capacity(recipe, stock), recipe.ingredients):
+        if capacity >= want_runs:
+            continue
+        option, amount = _direct_variant_slot(slot, stock)
+        produce = _direct_produce(option, (want_runs - capacity) * amount, rid, stock, depth)
+        if not produce:
+            producers = []
+            break
+        producers.extend(produce)
+    if producers:
+        return producers
+    steps = []
+    remaining = want_runs
+    while remaining > 0 and len(steps) < DIRECT_SLOTS:
+        inputs, capacities = _direct_variant(recipe, stock)
+        runs = min(remaining, batch_limit, *capacities)
+        if runs <= 0:
+            break
+        steps.append(Step(item, recipe, runs, inputs, rid))
+        remaining -= runs
+        for key, cost in inputs:
+            stock[key] -= cost * runs
+    return steps
+
+
 class State(Enum):
     SYNC_INVENTORY = auto()
     CONSUME_READY = auto()
@@ -518,6 +631,9 @@ class ProductionSession:
     current_plan: Plan | None = None
     failure: tuple | None = None
     wake_at: float | None = None
+    order_skipped: set = field(default_factory=set)
+    direct: bool = False
+    awaiting: bool = False
     options: PlanningOptions = DEFAULT_OPTIONS
 
     def __post_init__(self):
@@ -525,6 +641,7 @@ class ProductionSession:
             self.memory.clear()
             self.memory.account = self.terminal.account
             self.scanned.clear()
+            self.order_skipped.clear()
 
     @property
     def locked(self):
@@ -579,14 +696,19 @@ class ProductionSession:
         for row in self.snapshot["requests"]:
             if "recipe" not in row or row["recipe"]["consumer"] not in CONSUMERS:
                 continue
-            if _order_costs(row) <= stock:
-                self.session.leave()
-                self.scanned.clear()
-                status, detail = _consume(self.task, self.terminal, self.snapshot["revision"], row)
-                if status == "blocked":
-                    self.failure = detail
-                    return State.BLOCKED
-                return State.SYNC_INVENTORY
+            if row["id"] in self.order_skipped or not _order_ready(row, stock):
+                continue
+            self.session.leave()
+            self.scanned.clear()
+            status, detail = _consume(self.task, self.terminal, self.snapshot["revision"], row)
+            if status == "skipped":
+                # 账本或看板暂无可交卡：本次会话不再重试，避免反复开关订单看板。
+                self.order_skipped.add(row["id"])
+                continue
+            if status == "blocked":
+                self.failure = detail
+                return State.BLOCKED
+            return State.SYNC_INVENTORY
         return State.PROBE_BUILDINGS
 
     def _production_steps(self):
@@ -600,8 +722,65 @@ class ProductionSession:
         self.demand_status = result.status
         return [step for step in result.steps if isinstance(step.recipe, HomeRecipe)]
 
+    def _direct_steps(self):
+        """配平失效时的保底：按请求数量直接排产，缺半成品先排半成品。"""
+        stock = available_stock(self.snapshot)
+        steps = []
+        for row in self.snapshot["requests"]:
+            if "recipe" in row:
+                for item, count in remaining_inputs(row).values():
+                    # 订单只在现有库存不足时补做差额。
+                    need = count - stock.get(item, 0)
+                    if need > 0:
+                        steps.extend(_direct_steps_for(item, need, row["id"], stock))
+            elif isinstance(row.get("item"), int):
+                steps.extend(_direct_steps_for(row["item"], row.get("remaining", 0), row["id"], stock))
+        return steps
+
+    def _direct_plan(self):
+        steps = self._direct_steps()
+        if not steps:
+            return None
+        planned = ready_batches(
+            self.snapshot,
+            steps,
+            tuple(self.observations.values()),
+            self.excluded,
+            Counter(),
+            "feasible",
+            time.time(),
+            balanced=True,
+        )
+        if not planned.steps:
+            return None
+        return replace(planned, degradation=0)
+
+    def _await_intermediate_eta(self):
+        """保底只排上了半成品时，返回在制半成品全部完工的时间。"""
+        batches = self.snapshot["batches"]
+        if not batches or not self.snapshot["requests"]:
+            return None
+        targets = set()
+        for row in self.snapshot["requests"]:
+            if "recipe" in row:
+                targets.update(item for item, _ in remaining_inputs(row).values())
+            elif isinstance(row.get("item"), int) and row["item"] in TERMINAL_RECIPES:
+                targets.add(row["item"])
+        if not targets or any(b["item"] in targets for b in batches):
+            return None
+        ingredients = set()
+        for item in targets:
+            recipe = TERMINAL_RECIPES.get(item)
+            if isinstance(recipe, HomeRecipe):
+                ingredients.update(option.item.item_id for slot in recipe.ingredients for option in slot.options)
+        due = [b["eta_at"] for b in batches if b["item"] in ingredients]
+        return max(due) if due else None
+
     def probe_buildings(self):
         self.demand = self._production_steps()
+        if not self.demand:
+            # 配平没给出步骤时，也按请求量列出要探测的建筑，供保底直接开工。
+            self.demand = self._direct_steps()
         stock = available_stock(self.snapshot)
         targets = dict.fromkeys(b for step in self.demand for b in step.recipe.buildings)
         if targets and any(step.costs() <= stock for step in self.demand):
@@ -641,6 +820,12 @@ class ProductionSession:
                 f"Production fallback level={self.current_plan.degradation}, status={self.current_plan.status}, "
                 f"batches={[(s.item, s.runs) for s in self.current_plan.steps]}"
             )
+            direct = self._direct_plan()
+            if direct is not None:
+                # 配平/排程失效时的保底：按请求量直接开工，不等配平证明。
+                self.current_plan = direct
+                self.direct = True
+                self.task.log_info(f"Production direct batches={[(s.item, s.runs) for s in direct.steps]}")
         return State.DISPATCH
 
     def _submit(self, step, runs, start=_start):
@@ -901,6 +1086,7 @@ class ProductionSession:
         self.memory.stall_count[key] = min(count + 1, 2)
 
     def wait(self):
+        self.awaiting = False
         if self.terminal.read()["revision"] != self.snapshot["revision"]:
             self.current_plan = None
             return State.SYNC_INVENTORY
@@ -958,6 +1144,12 @@ class ProductionSession:
                 return transition
         if times := self._wake_times(backoffs):
             self.wake_at = min(times)
+            if self.direct:
+                eta = self._await_intermediate_eta()
+                if eta is not None:
+                    # 保底只排上了半成品：等到半成品完工、收菜后再回来下成品单，成品批本身不等。
+                    self.awaiting = True
+                    self.wake_at = eta + 2
             return State.WAIT
         if any("recipe" in r and r["recipe"]["consumer"] not in CONSUMERS for r in self.snapshot["requests"]):
             self.failure = ("consumer", self.task.tr("未注册配方的消耗函数。"))
@@ -1011,7 +1203,7 @@ class ProductionSession:
                 if self.state == State.BLOCKED:
                     return "blocked", self.failure
                 if self.wake_at is not None:
-                    return "waiting", self.wake_at
+                    return ("awaiting" if self.awaiting else "waiting"), self.wake_at
             raise TimeoutError("Loop time out.")
         finally:
             self.observations.clear()

@@ -180,7 +180,7 @@ def _registry_snapshot() -> dict:
     modules = list(REGISTRY.modules)
     registry = {
         "module_keys": [module.key for module in modules],
-        "plan_lane": {module.key: REGISTRY.plan_lane(module.key) for module in modules},
+        "cloud_client": {module.key: module.cloud_client for module in modules},
         "daily_entries": list(REGISTRY.daily_entries()),
         "daily_task_keys": sorted(REGISTRY.daily_task_keys()),
         "daily_game_keys": list(REGISTRY.daily_game_keys()),
@@ -256,18 +256,18 @@ def _plan_snapshot() -> dict:
     )
 
     cases = {
-        "ww_daily": ["daily"],
-        "ww_daily_and_garden": ["daily", "garden"],
-        "nte_daily": ["nte_daily"],
-        "nte_daily_with_weeklies": ["nte_daily", "nte_fishing", "nte_volleyball"],
+        "ww_daily": ["ww_daily"],
+        "ww_daily_and_garden": ["ww_daily", "garden"],
+        "nte_claim_daily": ["nte_claim_daily"],
+        "nte_claim_daily_with_weeklies": ["nte_claim_daily", "nte_fishing", "nte_volleyball"],
         "dna_daily": ["dna_daily"],
         "dna_daily_and_mijin": ["dna_daily", "dna_mijin"],
         "ap_daily": ["ap_daily"],
         "ap_daily_and_home_production": ["ap_daily", "ap_home_production"],
         "sp_daily": ["sp_daily"],
         "sp_daily_and_coffee": ["sp_daily", "sp_coffee"],
-        "mixed_client_games": ["daily", "nte_daily", "ap_daily", "sp_daily"],
-        "mixed_with_cloud": ["daily", "dna_daily", "sp_coffee"],
+        "mixed_client_games": ["ww_daily", "nte_claim_daily", "ap_daily", "sp_daily"],
+        "mixed_with_cloud": ["ww_daily", "dna_daily", "sp_coffee"],
     }
     result = {}
     for name, keys in cases.items():
@@ -320,7 +320,6 @@ def _settings_snapshot(tmp: Path) -> dict:
                 "home_sell": True,
                 "home_sale_items": ["9001401", "9001402"],
                 "home_sell_increased_only": False,
-                "home_sell_lead_minutes": 45,
                 "commission_target": "不存在的关卡",
                 "unknown_key": 123,
             },
@@ -448,8 +447,6 @@ def _engine_config_snapshot() -> dict:
                 home_sell=True,
                 home_sale_items=["9001401", "9002605"],
                 home_sell_increased_only=False,
-                home_timed_collect_sell=True,
-                home_sell_lead_minutes=45,
             )
         )
     )
@@ -492,7 +489,7 @@ def _engine_config_snapshot() -> dict:
 
 
 def _log_translation_snapshot() -> dict:
-    from garden_pilot import headless_engine
+    from garden_pilot.runtime.engine import headless as headless_engine
     from garden_pilot.dna import engine_runner
     from garden_pilot.nte import combat_runner
     from garden_pilot.ww import bridge
@@ -580,6 +577,19 @@ _PAGE_TRACES: dict[str, dict[str, list[tuple]]] = {
             ("status", "已停止"),
             ("run", False),
         ],
+        "launcher": [
+            ("run", True),
+            ("status", "正在检查蓝色星原更新并进入游戏…"),
+            ("status", "启动完成"),
+            ("run", False),
+            ("run", True),
+            ("status", "运行中"),
+            ("status", "启动引擎"),
+            ("log", "发现月卡提示，点击领取"),
+            ("status", "委托每日"),
+            ("status", "已完成"),
+            ("run", False),
+        ],
         "idle_done": [("status", "已完成")],
     },
     "sp": {
@@ -614,12 +624,26 @@ _PAGE_TRACES: dict[str, dict[str, list[tuple]]] = {
             ("status", "已完成"),
             ("run", False),
         ],
+        "launcher": [
+            ("run", True),
+            ("status", "正在启动白银之城…"),
+            ("status", "启动完成"),
+            ("run", False),
+            ("run", True),
+            ("status", "运行中"),
+            ("status", "启动引擎"),
+            ("log", "领取月卡"),
+            ("status", "当前模块：城市地产"),
+            ("status", "已完成"),
+            ("run", False),
+        ],
     },
     "dna": {
         "success": [
             ("run", True),
             ("status", "starting"),
             ("status", "已进入大世界"),
+            ("log", "发现月卡提示，点击领取"),
             ("status", "每日战斗开始"),
             ("status", "吟游诗集领奖"),
             ("status", "协会领奖"),
@@ -646,6 +670,8 @@ _PAGE_TRACES: dict[str, dict[str, list[tuple]]] = {
         "success": [
             ("run", True),
             ("status", "启动引擎"),
+            ("status", "等待回到大世界"),
+            ("status", "异环每日"),
             ("status", "异象界域"),
             ("status", "已完成"),
             ("status", "一咖舍"),
@@ -670,6 +696,19 @@ _PAGE_TRACES: dict[str, dict[str, list[tuple]]] = {
             ("status", "商店购买"),
             ("status", "排球之星"),
             ("status", "排球清活力"),
+            ("status", "已完成"),
+            ("run", False),
+        ],
+        "launcher": [
+            ("run", True),
+            ("status", "正在启动异环…"),
+            ("status", "启动完成"),
+            ("run", False),
+            ("run", True),
+            ("status", "运行中"),
+            ("status", "等待回到大世界"),
+            ("log", "检测到月卡弹窗，正在自动领取"),
+            ("status", "异象界域"),
             ("status", "已完成"),
             ("run", False),
         ],
@@ -709,11 +748,13 @@ def _drive_status(page, text: str) -> None:
 
 
 def _drive_log(page, line: str) -> None:
+    appender = getattr(page, "append_log", None)
+    if callable(appender):
+        appender(line)
+        return
     view = page.log_view
     if hasattr(view, "appendPlainText"):
         view.appendPlainText(line)
-    else:
-        page.append_log(line)
 
 
 def _snapshot_page(page) -> dict:

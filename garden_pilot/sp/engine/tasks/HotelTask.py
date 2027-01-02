@@ -4,7 +4,10 @@ from garden_pilot.sp.engine.daily_flow.reconnect import monotonic
 from garden_pilot.sp.engine import task_settings
 from garden_pilot.sp.engine.daily_flow import stop_outcome
 from garden_pilot.sp.engine.tasks.CombatTask import TIMEOUT, CombatTask
-from garden_pilot.sp.engine.daily_flow.modules import combat, hotel_bail, hotel_difficulty, hotel_fight, hotel_roster, hotel_strategy, hotel_policy, hotel_special
+from garden_pilot.sp.engine.daily_flow.modules import (
+    combat, hotel_bail, hotel_difficulty, hotel_fight, hotel_reward_pick, hotel_roster, hotel_strategy, hotel_policy,
+    hotel_special,
+)
 from garden_pilot.sp.engine.daily_flow.modules.hotel import (
     CFG_POLICY, CFG_RETURN_HOME, CFG_WEEKLY_TARGET, CFG_WEEK_ALREADY_REACHED, FALLBACK_HOME, FALLBACK_SAVED,
     GO_ON_NOTE, HAND_NOTE, POLICY_DAILY, POLICY_OFF, POLICY_WEEKLY, run_hotel,
@@ -40,6 +43,7 @@ class HotelTask(CombatTask):
         for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
             self.default_config.pop(option, None)
         hotel_difficulty.configure(self)
+        hotel_reward_pick.configure(self)
         hotel_roster.configure(self)
         hotel_policy.configure(self)
         self.default_config[CFG_RUN_COUNT] = 1
@@ -82,7 +86,7 @@ class HotelTask(CombatTask):
              hotel_roster.CFG_LINEUP, hotel_roster.CFG_ELEMENT, hotel_roster.CFG_STYLE,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
-             hotel_fight.DODGE, TIMEOUT],
+             hotel_fight.DODGE, hotel_reward_pick.CFG_PICKS, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。没配过队时自动选：主控灰姑娘，队友看练度和优先级。',
@@ -102,6 +106,7 @@ class HotelTask(CombatTask):
                 hotel_policy.TRACK: '输出优先时按此流派匹配。',
                 hotel_policy.WISHLIST: '逗号分隔，优先于流派和通用策略。',
                 hotel_fight.DODGE: '核对战斗中的中央 Shift 和闪避提示。',
+                hotel_reward_pick.CFG_PICKS: '登记前在住宿激励里清空并选择这两个通关奖励；按层级分别配置，未配置或当前难度不到自选起始档时跳过。',
             },
             tips={
                 **combat.TIPS, **moved,
@@ -114,6 +119,7 @@ class HotelTask(CombatTask):
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层打完精英房（5/12）自动结束：开了领奖则领完再退，没开直接退出。',
                 CFG_RETURN_HOME: '周常/周常+日常接管模式固定开启；关闭时停在旅馆大厅或登记页。',
                 hotel_fight.DODGE: combat.TIPS[combat.OPTIONAL['dodge']],
+                hotel_reward_pick.CFG_PICKS: '格式：{"辉煌岁月": ["荒岛生存记", "莫戈街惨案"]}；辉煌岁月从难度 IV、窃语与秘辛/摩登时代从难度 III 起才会自选。',
             })
 
     def describe(self, outcome, info, run):

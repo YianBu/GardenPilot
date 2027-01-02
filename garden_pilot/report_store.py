@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .paths import LOG_DIR
+from .task_keys import TASK_KEY_SCHEMA, migrate_task_key
 
 REPORT_ROOT = LOG_DIR / "reports"
 HISTORY_PATH = REPORT_ROOT / "history.json"
@@ -51,7 +52,7 @@ def _from_document(folder):
         raise ValueError("报告明细格式无效")
     row = {key: doc.get(key) for key in (
         "id", "kind", "label", "outcome", "started_at", "ended_at", "duration_seconds",
-        "task_keys", "game_keys", "issues", "failure", "run_location", "cleanup_error",
+        "task_key_schema", "task_keys", "game_keys", "issues", "failure", "run_location", "cleanup_error",
         "launch_started_at", "execution_started_at", "launch_seconds", "execution_seconds",
     )}
     artifacts = doc.get("artifacts") or {}
@@ -68,7 +69,32 @@ def _from_document(folder):
         final_game=str(artifacts.get("final_game") or next(iter(doc.get("game_keys") or []), "")) if final else "",
         evidence=(doc.get("evidence") or {}).get("events") or [],
     )
-    return row
+    return current_report_task_keys(row)
+
+
+def _migrate_result(row):
+    if not isinstance(row, dict):
+        return row
+    fields = {}
+    if isinstance(row.get("key"), str):
+        fields["key"] = migrate_task_key(row["key"])
+    if isinstance(row.get("steps"), list):
+        fields["steps"] = [_migrate_result(step) for step in row["steps"]]
+    return dict(row, **fields) if fields else row
+
+
+def current_report_task_keys(row):
+    """Read legacy task keys in an index row or report document."""
+    if row.get("task_key_schema") not in (None, 1):
+        return row
+    fields = {}
+    keys = row.get("task_keys")
+    if isinstance(keys, list):
+        fields["task_keys"] = [migrate_task_key(key) if isinstance(key, str) else key for key in keys]
+    for name in ("task_results", "results"):
+        if isinstance(row.get(name), list):
+            fields[name] = [_migrate_result(result) for result in row[name]]
+    return dict(row, **fields, task_key_schema=TASK_KEY_SCHEMA) if fields else row
 
 
 class _DamagedHistory(OSError):
@@ -134,7 +160,7 @@ class ReportIndex:
         entries = raw.get("reports") if isinstance(raw, dict) else raw
         if not isinstance(entries, list):
             raise _DamagedHistory()
-        cleaned = [entry for entry in entries if _valid_row(entry)]
+        cleaned = [current_report_task_keys(entry) for entry in entries if _valid_row(entry)]
         if len(cleaned) != len(entries):
             raise _DamagedHistory(cleaned)
         self._cache.update(key=key, entries=cleaned)

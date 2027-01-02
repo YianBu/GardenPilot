@@ -20,7 +20,7 @@ GardenPilot 不再自己找游戏进程，任务由 garden_pilot/dna/ 下的内�
 
 `DnaPage` 集中承载每日/周常两个分段，`garden_app.py` 只保留页面构建和任务信号接线。`DnaTaskPage` 沿用 `WeeklyTasksPage` 的共享设置行；`DnaDailyOptions` 与 `DnaWeeklyPage` 统一经 `dna/settings.py` 读写任务配置；页面截图/帧转换统一使用 `ui_common.frame_to_pixmap`。
 
-`DnaDailyRunPage` 的步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的 `starting / running / 每日入口 … / 每日战斗 … / 每日领奖 / 吟游诗集领奖 / 协会领奖 / 检查迷津进度` 经 `engine_runner` 的 `on_status` 进入 `set_status`，结束由 `已完成 / 运行失败 / 已停止` 收尾；运行中的「每日入口 避险 1/5」「每日战斗 避险 1/5」等实时阶段显示为当前步骤的说明。步骤为 启动云游戏并登录 → 进入大世界 → 夜航手册 · 战斗 3 轮 → 今日行程领奖 → 吟游诗集领奖 → 协会领奖（勾选附加任务时再加 检查每周迷津）。「本次配置」默认折叠为摘要，点「编辑」展开 `DnaDailyOptions`。对外控件名与 `selected_keys()` 不变。
+`DnaDailyRunPage` 的步骤流水线由引擎阶段状态驱动：`engine_main.set_state(...)` 写出的 `starting / running / 每日入口 … / 每日战斗 … / 每日领奖 / 吟游诗集领奖 / 协会领奖 / 检查迷津进度` 经 `engine_runner` 的 `on_status` 进入 `set_status`，结束由 `已完成 / 运行失败 / 已停止` 收尾。步骤为 游戏启动 → 大世界 → 月卡 → 夜航手册 → 今日行程 → 吟游诗集 → 协会奖励（勾选附加任务时再加 迷津）；运行中步骤下方只显示固定简短说明（启动 / 登录与其余每日页一致，「夜航手册」空闲与进行中显示所选目标如「避险 · 3 轮」「正在刷取：避险 · 3 轮」），引擎的实时阶段文本只显示在状态行，不再写进步骤说明。「月卡」是可选步骤（小月卡弹窗）：引擎 `is_main → handle_monthly_card` 识别 `monthly_card` 点领取时写出 `check_monthly_card …, ret True`，`engine_runner.simplify_engine_line` 把它译为「发现月卡提示，点击领取」，页面据此完成该步骤并按逻辑日保存；没出现时记为无需完成（灰色短横 +「未出现月卡提示」），不占编号、不计入完成步数。「本次配置」默认折叠为摘要，点「编辑」展开 `DnaDailyOptions`。对外控件名与 `selected_keys()` 不变。
 
 ## 任务
 
@@ -54,16 +54,18 @@ docs/dna-daily-requirements.md。
 
 ## 运行方式
 
-GardenPilot 的主进程用自己的 Python；二重螺旋引擎使用带 Playwright 的 Python
-子进程。查找顺序：
+GardenPilot 的主进程用自己的 Python；二重螺旋引擎使用同时带 Playwright 与
+windows-capture 的 Python 子进程。查找顺序：
 
 1. 环境变量 GARDENPILOT_DNA_PYTHON；
-2. 当前解释器（如果它能 import playwright）；
+2. 当前解释器；
 3. %LOCALAPPDATA%\Programs\Python\Python313\python.exe；
 4. PATH 里的 python。
 
-都没有时会提示安装 playwright。二重螺旋脚本原本就跑在 Python 3.13 上，
-默认的第三个候选就是它。
+每个候选解释器会先探测 playwright 与 windows-capture 两个模块：同时具备的优先；
+没有时退回第一个带 playwright 的解释器（由引擎报出缺少 Windows Graphics Capture
+的截图错误）。都没有时会提示安装 playwright 与 windows-capture。二重螺旋脚本
+原本就跑在 Python 3.13 上，默认的第三个候选就是它。
 
 ## 云游戏
 

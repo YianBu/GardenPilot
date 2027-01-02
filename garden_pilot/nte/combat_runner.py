@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gettext
+import os
 import re
 import sys
 import threading
@@ -10,14 +11,14 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from ..engine_scope import engine_entry, preparing_imports
-from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR
-from ..headless_engine import HeadlessEngineSession
+from garden_pilot.runtime.engine.scope import engine_entry, preparing_imports
+from ..paths import ASSETS_DIR, CONFIG_DIR, LOG_DIR, RESOURCE_DIR
+from garden_pilot.runtime.engine.headless import run_headless_task, task_error
 from ..window import ensure_game_window_size, watch_game_window_size
 from .assets import COMBAT_ASSETS, ensure_nte_home, nte_home
 
 VENDOR_ROOT = Path(__file__).resolve().parent / "combat_vendor"
-RUNTIME_DIR = Path(__file__).resolve().parents[1] / "runtime"
+RUNTIME_DIR = RESOURCE_DIR / "garden_pilot" / "runtime"
 NTE_HOME = nte_home()
 NTE_ASSETS = NTE_HOME / "assets"
 NTE_ENTRY = NTE_HOME / "garden_app.py"
@@ -213,88 +214,30 @@ def build_config(onetime_tasks=None, trigger_tasks=None) -> dict:
     config["template_matching"] = template_matching
     windows = dict(config.get("windows") or {})
     windows.update({"exe": "HTGame.exe", "start_exe": False})
+    if os.environ.get("GARDENPILOT_CHILD_RUNNER") == "1":
+        # The native WGC backend can crash while this client opens inside a child session.
+        windows["capture_method"] = ["BitBlt_RenderFull", "BitBlt"]
     config["windows"] = windows
     return config
 
 
-def _tail_log(path: Path, start: int, on_log: Callable[[str], None], stop: threading.Event) -> None:
-    position = start
-    last_message = None
-    while not stop.wait(0.3):
-        try:
-            if not path.is_file():
-                continue
-            size = path.stat().st_size
-            if size < position:
-                position = 0
-            if size == position:
-                continue
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                handle.seek(position)
-                for line in handle:
-                    message = simplify_engine_line(line)
-                    if not message or message == last_message:
-                        continue
-                    last_message = message
-                    on_log(message)
-                position = handle.tell()
-        except Exception:
-            continue
-
-
-def _wait_capture_ready(app, on_log: Callable[[str], None], stop_requested: Callable[[], bool]) -> None:
-    """Mirror LauncherTask's final step when the game is already running."""
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if stop_requested():
-            return
-        try:
-            method = app.device_manager.capture_method
-            if method is not None:
-                method.get_frame()
-            if app.task_executor.connected():
-                break
-            app.device_manager.refresh()
-        except Exception:
-            pass
-        time.sleep(0.3)
-    try:
-        app.task_executor.scene.set_game_capture_ready(True)
-        on_log("游戏画面已就绪")
-    except Exception as error:
-        on_log(f"标记异环游戏捕获就绪失败：{error}")
-
-
-def _prewarm_target_detector() -> None:
-    """Compile the target model in the background before the first fight."""
+def _prewarm_target_detector(session, _app) -> None:
+    """Compile the target model during capture setup, owned by this engine session."""
 
     def load() -> None:
         try:
-            from gpcore import og  # noqa: PLC0415
+            from gpcore import og
 
             if og.my_app is not None:
                 og.my_app.get_openvino_detector("target")
         except Exception:
             pass
 
-    threading.Thread(target=load, daemon=True, name="NteTargetPrewarm").start()
+    session.background(load, name="NteTargetPrewarm")
 
 
 def _task_entry(task_class) -> list[str]:
     return [task_class.__module__, task_class.__name__]
-
-
-def _task_error(task) -> str:
-    """Return the error text gpcore recorded for a finished task, if any."""
-    if getattr(task, "_fatal_error", None):
-        return str(task._fatal_error)
-    info = getattr(task, "info", None)
-    if not info:
-        return ""
-    try:
-        return str(info.get("Error") or "")
-    except Exception:
-        return ""
 
 
 def _rejected_energy(stopped, error):
@@ -334,18 +277,45 @@ def ensure_nte_window_before_run(on_log: Callable[[str], None]) -> None:
         pass
 
 
-def start_nte_window_watch(on_log: Callable[[str], None]) -> threading.Event:
-    """运行期间持续把异环窗口拉回 1920x1080：游戏登录/读图/切场景后会自己改回 2K。"""
-    stop = threading.Event()
+def _watch_activity(task, app, log, label):
+    def size():
+        return tuple(int(getattr(app.device_manager, field, 0) or 0) for field in ("width", "height"))
 
-    def _watch() -> None:
-        try:
-            watch_game_window_size("nte", on_log, stop)
-        except Exception:
-            pass
+    initial = size()
+    previous = None
+    next_attempt = 0.0
+    retries = 0
 
-    threading.Thread(target=_watch, name="nte-window-watch", daemon=True).start()
-    return stop
+    def observe():
+        nonlocal previous, next_attempt, retries
+        progress = getattr(task, "round_progress", None)
+        if progress and progress != previous and progress[1]:
+            previous = progress
+            log(f"{label}：{progress[1]}（第 {progress[0] + 1} 回合）")
+        current = size()
+        if current == initial:
+            if retries:
+                log(f"{label}分辨率已恢复为 {initial[0]}x{initial[1]}，继续运行")
+            retries = 0
+            next_attempt = 0.0
+        elif all(initial) and all(current) and time.monotonic() >= next_attempt:
+            if retries >= 5:
+                log(f"{label}暂未恢复固定分辨率，10 秒后重试")
+                retries = 0
+                next_attempt = time.monotonic() + 10.0
+                return
+            if not retries:
+                log(f"{label}检测到分辨率变化，正在尝试恢复固定分辨率")
+            retries += 1
+            next_attempt = time.monotonic() + 1.5
+            hwnd_window = getattr(app.device_manager.capture_method, "hwnd_window", None)
+            if hwnd_window is not None:
+                try:
+                    hwnd_window.try_resize_to([initial])
+                except Exception as exc:
+                    log(f"{label}第 {retries}/5 次恢复失败：{exc}")
+
+    return observe
 
 
 def _run_headless_task(
@@ -358,186 +328,54 @@ def _run_headless_task(
     max_seconds: float = 0,
     result_out: dict | None = None,
     idle_timeout: float = 600.0,
+    *,
+    prewarm=False,
+    watch_activity=True,
 ) -> bool:
-    """Create a headless gpcore app, configure one vendor task, and run it."""
-    config["locale"] = "zh_CN"
-    session = HeadlessEngineSession(config, entry=NTE_ENTRY)
-    tail_stop = session.tail_stop
-    finished = threading.Event()
-    watchdog_stopped = threading.Event()
-    app = None
-    last_activity = [time.monotonic()]
-    original_on_log = on_log
+    if stop_requested():
+        return False
+    ensure_nte_window_before_run(on_log)
 
-    def _activity_log(message: str) -> None:
-        last_activity[0] = time.monotonic()
-        original_on_log(message)
-
-    def failure(reason):
-        if result_out is not None:
-            result_out.setdefault("error", reason)
-        original_on_log(reason)
-
-    on_log = _activity_log
-    window_watch_stop = None
-    try:
-        ensure_nte_window_before_run(on_log)
-        window_watch_stop = start_nte_window_watch(original_on_log)
-        app = session.open()
-        if stop_requested():
-            return False
+    def prepare_task(task, app):
         on_log(f"异环原版任务：{label} 初始化…")
         try:
             app.headless_app.tr(label)
         except Exception:
             pass
-        task = app.get_task(task_class)[0]
         prepare(task)
         if result_out is not None:
             result_out["task"] = task
-        app.start_runtime()
-        _wait_capture_ready(app, on_log, stop_requested)
-        if stop_requested():
-            return False
-        if not app.task_executor.connected():
-            failure(f"{label}未连接异环游戏窗口，请先进入大世界并保持窗口可见")
-            return False
-        initial_size = (
-            int(getattr(app.device_manager, "width", 0) or 0),
-            int(getattr(app.device_manager, "height", 0) or 0),
-        )
 
-        ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
-        start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
-        threading.Thread(
-            target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
-        ).start()
-        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
-        next_resolution_retry = 0.0
+    def before_ready(session, app):
+        session.background(watch_game_window_size, "nte", on_log, session.tail_stop,
+                           name="nte-window-watch")
+        if prewarm:
+            _prewarm_target_detector(session, app)
 
-        def stop_later() -> None:
-            nonlocal next_resolution_retry
-            previous = None
-            while not finished.is_set():
-                progress = getattr(task, "round_progress", None)
-                if progress and progress != previous and progress[1]:
-                    previous = progress
-                    on_log(f"{label}：{progress[1]}（第 {progress[0] + 1} 回合）")
-                try:
-                    current_size = (
-                        int(getattr(app.device_manager, "width", 0) or 0),
-                        int(getattr(app.device_manager, "height", 0) or 0),
-                    )
-                except Exception:
-                    current_size = initial_size
-                if (
-                    initial_size[0] > 0
-                    and initial_size[1] > 0
-                    and current_size[0] > 0
-                    and current_size[1] > 0
-                    and current_size != initial_size
-                    and time.monotonic() >= next_resolution_retry
-                ):
-                    on_log(
-                        f"{label}检测到分辨率变化："
-                        f"{initial_size[0]}x{initial_size[1]} -> "
-                        f"{current_size[0]}x{current_size[1]}，连续尝试恢复固定分辨率"
-                    )
-                    recovered = False
-                    for attempt in range(1, 6):
-                        if finished.is_set():
-                            break
-                        try:
-                            capture = app.device_manager.capture_method
-                            hwnd_window = getattr(capture, "hwnd_window", None)
-                            if hwnd_window is not None and hasattr(
-                                hwnd_window, "try_resize_to"
-                            ):
-                                hwnd_window.try_resize_to([initial_size])
-                        except Exception as error:
-                            on_log(
-                                f"{label}第 {attempt}/5 次恢复失败：{error}"
-                            )
-                        recover_deadline = time.monotonic() + 1.5
-                        while time.monotonic() < recover_deadline and not finished.is_set():
-                            try:
-                                now_size = (
-                                    int(getattr(app.device_manager, "width", 0) or 0),
-                                    int(getattr(app.device_manager, "height", 0) or 0),
-                                )
-                            except Exception:
-                                now_size = current_size
-                            if now_size == initial_size:
-                                on_log(
-                                    f"{label}分辨率已恢复为 "
-                                    f"{initial_size[0]}x{initial_size[1]}，继续运行"
-                                )
-                                recovered = True
-                                break
-                            time.sleep(0.2)
-                        if recovered:
-                            break
-                        on_log(
-                            f"{label}第 {attempt}/5 次仍未恢复，继续尝试"
-                        )
-                    if recovered:
-                        next_resolution_retry = 0.0
-                    else:
-                        on_log(
-                            f"{label}暂未恢复固定分辨率，继续按当前分辨率运行，"
-                            "10 秒后重试"
-                        )
-                        next_resolution_retry = time.monotonic() + 10.0
-                if idle_timeout > 0 and time.monotonic() - last_activity[0] > idle_timeout:
-                    failure(f"{label} 已 {int(idle_timeout // 60)} 分钟没有进度，自动结束当前任务")
-                    watchdog_stopped.set()
-                    try:
-                        app.task_executor.stop_current_task()
-                    except Exception:
-                        pass
-                    session.quit()
-                    return
-                timed_out = deadline is not None and time.monotonic() >= deadline
-                if stop_requested() or timed_out:
-                    if timed_out:
-                        if result_out is not None:
-                            result_out["timeout"] = True
-                        on_log(f"{label}达到设定运行时长")
-                    try:
-                        app.task_executor.stop_current_task()
-                    except Exception:
-                        pass
-                    session.quit()
-                    return
-                finished.wait(0.2)
+    def observe(task, app, log):
+        log("游戏画面已就绪")
+        return _watch_activity(task, app, log, label) if watch_activity else None
 
-        session.watch(stop_later)
-        on_log(f"异环原版任务：{label} 开始执行")
-        if stop_requested():
-            return False
-        app.run_task(task)
-        if stop_requested():
-            return False
-        if watchdog_stopped.is_set():
-            on_log(f"{label}因长时间无进度中止")
-            return False
-        error = _task_error(task)
-        if error:
-            failure(f"{label}未完成：{error}")
-            return False
-        return True
-    except Exception as exc:  # noqa: BLE001 - surfaced to the task log
-        if stop_requested():
-            on_log(f"{label}已停止")
-        else:
-            failure(f"{label}原版任务失败：{exc}")
-        return False
-    finally:
-        if window_watch_stop is not None:
-            window_watch_stop.set()
-        finished.set()
-        tail_stop.set()
-        session.close()
+    outcome = run_headless_task(
+        label=f"异环原版任务：{label}", task_class=task_class, config={**config, "locale": "zh_CN"},
+        prepare=prepare_task, on_log=on_log, stop_requested=stop_requested, log_path=ENGINE_LOG,
+        max_seconds=max_seconds, idle_timeout=idle_timeout, entry=NTE_ENTRY,
+        simplify_log=simplify_engine_line, before_ready=before_ready, observe=observe, report_info=False,
+    )
+    if result_out is not None:
+        if outcome["error"]:
+            result_out["error"] = outcome["error"]
+        if outcome.get("timeout"):
+            result_out["timeout"] = True
+    return outcome["ok"]
+
+
+def _apply_task_updates(task, updates, label, on_log):
+    for key, value in updates.items():
+        try:
+            task.config[key] = value
+        except Exception as error:
+            on_log(f"设置{label}参数 {key} 失败：{error}")
 
 
 @engine_entry()
@@ -691,7 +529,7 @@ def run_volleyball_energy_task(
     completed = bool(info.get("EnergyCompleted"))
     need_relaunch = bool(info.get("EnergyNeedRelaunch"))
     reason = str(info.get("EnergyReason") or "")
-    error = _task_error(task) if task is not None else ""
+    error = str(getattr(task, "_fatal_error", "") or task_error(task)) if task is not None else ""
     return {
         "ok": bool(ok) and not need_relaunch,
         "completed": completed and ok and not stop_requested(),
@@ -701,50 +539,6 @@ def run_volleyball_energy_task(
         "reason": reason,
         "error": error,
     }
-
-
-@engine_entry()
-def run_trackless_task(
-    settings, on_log: Callable[[str], None], stop_requested: Callable[[], bool]
-) -> bool:
-    """Run the upstream trackless-realm (轨外之境) task from the open world."""
-    _prepare_path()
-    from nte_combat.tasks.TracklessRealmTask import TracklessRealmTask  # noqa: PLC0415
-
-    config = build_config(onetime_tasks=[_task_entry(TracklessRealmTask)])
-    route = str(getattr(settings, "trackless_route", "限时环线") or "限时环线")
-    auto_start = bool(getattr(settings, "trackless_auto_start", True))
-    start_station = max(1, min(12, int(getattr(settings, "trackless_start_station", 1) or 1)))
-    station_count = max(1, min(12, int(getattr(settings, "trackless_station_count", 12) or 12)))
-    upper_team = max(1, min(4, int(getattr(settings, "trackless_upper_team", 2) or 2)))
-    lower_team = max(1, min(4, int(getattr(settings, "trackless_lower_team", 4) or 4)))
-    claim_reward = bool(getattr(settings, "trackless_claim_reward", False))
-    on_log(
-        f"轨外之境参数：路线 {route}，"
-        + ("从最低未满星站开始" if auto_start else f"起始站序 {start_station}")
-        + f"，连打 {station_count} 站；上行线预设 {upper_team}，下行线预设 {lower_team}"
-        + ("，满星后自动领取奖励" if claim_reward else "")
-    )
-
-    def prepare(task) -> None:
-        task.config["目标路线"] = route
-        task.config["从最低未满星站开始"] = auto_start
-        task.config["起始站序"] = start_station
-        task.config["连打站数"] = station_count
-        task.config["上行线预设队伍"] = upper_team
-        task.config["下行线预设队伍"] = lower_team
-        task.config["满星后自动领取奖励"] = claim_reward
-
-    return _run_headless_task(
-        "异环-轨外之境",
-        TracklessRealmTask,
-        config,
-        prepare,
-        on_log,
-        stop_requested,
-        max_seconds=0,
-        idle_timeout=1800.0,
-    )
 
 
 @engine_entry()
@@ -875,67 +669,18 @@ def run_anomaly_task(
 
     sync_character_center(settings, on_log)
 
-    config = build_config()
-    config["locale"] = "zh_CN"
-    session = HeadlessEngineSession(config, entry=NTE_ENTRY)
-    tail_stop = session.tail_stop
-    app = None
-    window_watch_stop = None
-    try:
-        ensure_nte_window_before_run(on_log)
-        window_watch_stop = start_nte_window_watch(on_log)
-        app = session.open()
-        if stop_requested():
-            return False
-        on_log(f"异环原版任务：{label} 初始化…")
-        try:
-            app.headless_app.tr("异象界域")
-        except Exception:
-            pass
-        task = app.get_task(TaskClass)[0]
-        for key, value in updates.items():
-            try:
-                task.config[key] = value
-            except Exception as error:
-                on_log(f"设置{label}参数 {key} 失败：{error}")
-        app.start_runtime()
-        _prewarm_target_detector()
-        _wait_capture_ready(app, on_log, stop_requested)
-        if stop_requested():
-            return False
-
-        ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
-        start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
-        threading.Thread(
-            target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
-        ).start()
-
-        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
-
-        session.watch_deadline(stop_requested, deadline, lambda: on_log(f"{label}运行超时"))
-        on_log(f"异环原版任务：{label} 开始执行")
-        if stop_requested():
-            return False
-        app.run_task(task)
-        if stop_requested() or (deadline is not None and time.monotonic() >= deadline):
-            return False
-        error = _task_error(task)
-        if error:
-            on_log(f"{label}未完成：{error}")
-            return False
-        info = getattr(task, "info", {}) or {}
-        if mode == "pilgrimage" and info.get("PilgrimageCompleted") is False:
+    outcome = {}
+    ok = _run_headless_task(
+        label, TaskClass, build_config(),
+        lambda task: _apply_task_updates(task, updates, label, on_log),
+        on_log, stop_requested, max_seconds=max_seconds, result_out=outcome,
+        idle_timeout=0, prewarm=True, watch_activity=False,
+    )
+    if ok and mode == "pilgrimage":
+        if (getattr(outcome["task"], "info", {}) or {}).get("PilgrimageCompleted") is False:
             on_log(f"{label}未完成：未能确认巡礼领奖成功")
             return False
-        return True
-    except Exception as exc:  # noqa: BLE001 - surfaced to the task log
-        on_log(f"{label}原版任务失败：{exc}")
-        return False
-    finally:
-        if window_watch_stop is not None:
-            window_watch_stop.set()
-        tail_stop.set()
-        session.close()
+    return ok
 
 
 @engine_entry()
@@ -991,66 +736,20 @@ def run_daily_nte_task(
     except Exception:
         interaction_class = None
 
-    config = build_config()
-    config["locale"] = "zh_CN"
-    session = HeadlessEngineSession(config, entry=NTE_ENTRY)
-    tail_stop = session.tail_stop
-    app = None
-    window_watch_stop = None
+    outcome = {}
     try:
-        ensure_nte_window_before_run(on_log)
-        window_watch_stop = start_nte_window_watch(on_log)
-        app = session.open()
-        if stop_requested():
-            return False
-        on_log(f"异环原版任务：{label} 初始化…")
-        try:
-            app.headless_app.tr("每日任务")
-        except Exception:
-            pass
-        task = app.get_task(TaskClass)[0]
-        for key, value in updates.items():
-            try:
-                task.config[key] = value
-            except Exception as error:
-                on_log(f"设置{label}参数 {key} 失败：{error}")
-        app.start_runtime()
-        _wait_capture_ready(app, on_log, stop_requested)
-        if stop_requested():
-            return False
-
-        ENGINE_LOG.parent.mkdir(parents=True, exist_ok=True)
-        start = ENGINE_LOG.stat().st_size if ENGINE_LOG.is_file() else 0
-        threading.Thread(
-            target=_tail_log, args=(ENGINE_LOG, start, on_log, tail_stop), daemon=True
-        ).start()
-        deadline = time.monotonic() + max_seconds if max_seconds > 0 else None
-
-        session.watch_deadline(stop_requested, deadline, lambda: on_log(f"{label}运行超时"))
-        on_log(f"异环原版任务：{label} 开始执行")
-        if stop_requested():
-            return False
-        app.run_task(task)
-        if stop_requested() or (deadline is not None and time.monotonic() >= deadline):
-            return False
-        if mode == "daily":
-            rows = getattr(task, "claim_results", {})
+        ok = _run_headless_task(
+            label, TaskClass, build_config(),
+            lambda task: _apply_task_updates(task, updates, label, on_log),
+            on_log, stop_requested, max_seconds=max_seconds, result_out=outcome,
+            idle_timeout=0, watch_activity=False,
+        )
+        if mode == "daily" and (ok or "task" in outcome and not outcome.get("timeout") and not stop_requested()):
+            rows = getattr(outcome["task"], "claim_results", {})
             if claim_results is not None:
                 claim_results.update(rows)
-            if not rows or not all(rows.values()):
-                return False
-        error = getattr(task, "_fatal_error", None) or _task_error(task)
-        if error:
-            on_log(f"{label}未完成：{error}")
-            return False
-        return True
-    except Exception as exc:  # noqa: BLE001 - surfaced to the task log
-        on_log(f"{label}原版任务失败：{exc}")
-        return False
+            return ok and bool(rows) and all(rows.values())
+        return ok
     finally:
-        if window_watch_stop is not None:
-            window_watch_stop.set()
-        tail_stop.set()
         if interaction_class is not None:
             interaction_class.allow_auto_activate = previous_auto_activate
-        session.close()

@@ -1,4 +1,4 @@
-"""鸣潮（WW）· 每日任务与周常任务页面。"""
+"""鸣潮（WW）· 每日任务、周常任务与杂项页面。"""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from PySide6.QtWidgets import (
 
 from ..ui_common import SegmentedGamePage, WeeklyTasksPage
 from .daily_page import WwDailyPage
+from .misc_page import WwMiscPage
 
-__all__ = ["WwDailyPage", "WwPage", "WwWeeklyPage"]
+__all__ = ["WwDailyPage", "WwMiscPage", "WwPage", "WwWeeklyPage"]
 
 
 class WwWeeklyPage(WeeklyTasksPage):
@@ -81,7 +82,7 @@ class WwWeeklyPage(WeeklyTasksPage):
 
 
 class WwPage(SegmentedGamePage):
-    """鸣潮（WW）· 每日任务 / 周常任务分段页。
+    """鸣潮（WW）· 日常任务 / 周常任务 / 杂项分段页。
 
     鸣潮每日走独立引擎线程、周常走通用 Worker，因此页面本身不跟踪当前任务板，
     主任务板固定为周常页；每日页的信号由模块 ``build_page`` 单独接线。
@@ -93,7 +94,9 @@ class WwPage(SegmentedGamePage):
         super().__init__("wwPage", "wwTabs", parent)
         self.daily = WwDailyPage()
         self.weekly = WwWeeklyPage()
+        self.misc = WwMiscPage()
         self.add_tab("日常任务", self.daily)
         self.add_tab("周常任务", self.weekly)
+        self.add_tab("杂项", self.misc, board=False)
         self.primary_board = self.weekly
         self.finish_tabs()

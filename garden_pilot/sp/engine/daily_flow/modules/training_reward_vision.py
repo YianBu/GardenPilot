@@ -25,9 +25,11 @@ def _right_chevron(mask):
 
 
 GLOW_SHAPES = ('training_mark_close', 'training_reward_side')
-# 俯视时战后 16 米的书本在 y=563。下半区也只接受唯一、两种轮廓重合的标记。
-GLOW_BOX = (360, 140, 1560, 690)
+# 俯视时战后 16 米的书本在 y=563；走到宝箱跟前时图标会一直落到画面下半部（实测 y≈820），
+# 追踪范围覆盖到 y=920，仍要求唯一匹配，靠近后略放宽整块匹配阈值。
+GLOW_BOX = (360, 140, 1560, 920)
 SIDE_BOX = (1510, 305, 1700, 585)
+UPPER_MARK_Y = 205
 
 
 def _outline(image):
@@ -151,7 +153,8 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
         if front and close and max(abs(a-b) for a,b in zip(front,close)) <= 4:
             center = observed('in_frame_confirmed', front)
     if not gray_world and not weak_edge_world:
-        return Scene('reward_walk') if center else Scene()
+        # 两个灰度 HUD 键与重合的中央图标只能交给近点短步流程复核。
+        return Scene('reward_walk', reward_marker=center, reward_recovered=True) if center else Scene()
     def edge(box):
         # Require both reward shapes on the very same icon. A quest diamond
         # can have a direction arrow as well; the arrow alone is not evidence.
@@ -174,6 +177,7 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
     if weak_edge_world:
         left = left or observed('edge_left_weak', weak_edge(left_box))
         right = right or observed('edge_right_weak', weak_edge(right_box))
+    confirmed_edge = left or right
     side = observed('side_candidate', hit('training_reward_side', *SIDE_BOX, .82))
     if shape is not None and not (left or right):
         # 图标后面是白衣服、亮墙时，上面几种整块比对时有时无。
@@ -183,16 +187,23 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
     def inner():
         point = (observed('in_frame_mark', hit('training_mark', 360,140,1560,435,.88))
                  or observed('in_frame_close', hit('training_mark_close', 360,140,1560,435,.90)))
+        if point is None:
+            # 走到宝箱跟前时图标从画面上半部落到下半部；同样只接受唯一匹配，越近越亮阈值略放宽。
+            point = (observed('in_frame_low_mark', hit('training_mark', 360,420,1560,920,.80))
+                     or observed('in_frame_low_close', hit('training_mark_close', 360,420,1560,920,.78)))
         # 左右各放宽一点，和两侧屏边的范围接上。
-        return point or shape is not None and observed('in_frame_shape', shape((328,140,1592,435)))
+        return point or shape is not None and observed('in_frame_shape', shape((328,140,1592,920)))
 
     # Evidence only: a screen-edge vote can otherwise hide an in-frame match.
     # Do not use this extra observation to alter control decisions.
     marker = inner() if evidence is not None else None
     if left and (right or side):
         return Scene()
+    if center and center[1] <= UPPER_MARK_Y and confirmed_edge:
+        # 中央图标贴在上缘且另有双模板屏边指引时，只用后者确认转向。
+        return Scene('reward_left_edge' if left else 'reward_right_edge', reward_edge=confirmed_edge)
     if center:
-        return Scene('reward_walk', reward_marker=center if original_world else None)
+        return Scene('reward_walk', reward_marker=center, reward_recovered=not original_world)
     if left:
         return Scene('reward_left_edge', reward_edge=left)
     if not original_world:

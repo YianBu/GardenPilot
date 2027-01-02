@@ -1,266 +1,114 @@
-import argparse
-import inspect
+"""Engine log routing to the host, console and local files."""
+from contextlib import ExitStack
 import logging
+from logging.handlers import QueueHandler, QueueListener, TimedRotatingFileHandler
 import os
-import queue
-import re
+from pathlib import Path
+from queue import SimpleQueue
 import sys
+from threading import RLock
 import traceback
-from logging.handlers import TimedRotatingFileHandler, QueueHandler, QueueListener
-from typing import Optional
-
-from gpcore.util.file import ensure_dir_for_file, get_relative_path
-
-_gp_log_formatter = logging.Formatter('%(asctime)s %(levelname)s %(threadName)s %(message)s')
-_gp_logger = logging.getLogger("gpcore")
-_GP_STDOUT_HANDLER = "_gp_stdout_handler"
-_file_listener = None
-_file_handler = None
-_queue_handler = None
 
 
-def _ensure_default_console_logger():
-    if _gp_logger.handlers:
-        return
-    stdout_handler = logging.StreamHandler(sys.stdout)
-    setattr(stdout_handler, _GP_STDOUT_HANDLER, True)
-    stdout_handler.setFormatter(_gp_log_formatter)
-    stdout_handler.setLevel(logging.DEBUG)
-    _gp_logger.addHandler(stdout_handler)
-    _gp_logger.setLevel(logging.DEBUG)
+_log = logging.getLogger("gpcore")
+_format = logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s")
+_lock = RLock()
+_resources = ExitStack()
 
 
 class Logger:
-    def __init__(self, name: str):
-        _ensure_default_console_logger()
-        self.logger = _gp_logger
-        self.name = name.split('.')[-1]
+    def __init__(self, name):
+        self.name = name.rsplit(".", 1)[-1]
+        self.logger = _log
+
+    def _write(self, level, message, **kwargs):
+        self.logger.log(level, "%s:%s", self.name, message, **kwargs)
 
     def debug(self, message):
-        self.logger.debug(f"{self.name}:{message}")
+        self._write(logging.DEBUG, message)
 
     def info(self, message):
-        self.logger.info(f"{self.name}:{message}")
+        self._write(logging.INFO, message)
 
     def warning(self, message):
-        self.logger.warning(f"{self.name}:{message}")
+        self._write(logging.WARNING, message)
 
-    def error(self, message, exception: Optional[Exception] = None):
-        stack_trace_str = self.exception_to_str(exception)
-        self.logger.error(f"{self.name}:{message} {stack_trace_str}")
+    def error(self, message, exception=None):
+        self._write(logging.ERROR, message, exc_info=exception)
 
     def exception(self, message, *args, **kwargs):
-        self.logger.exception(f"{self.name}:{message}", *args, **kwargs)
+        self.logger.exception(message, *args, **kwargs)
 
     def critical(self, message):
-        self.logger.critical(f"{self.name}:{message}")
+        self._write(logging.CRITICAL, message)
 
     @staticmethod
-    def call_stack() -> str:
-        stack = ""
-        for frame_info in inspect.stack():
-            frame = frame_info.frame
-            stack += (f"  File: {frame.f_code.co_filename}, "
-                      f"Line: {frame.f_lineno}, "
-                      f"Function: {frame.f_code.co_name}\n")
-        return stack
+    def call_stack():
+        return "".join(traceback.format_stack()[:-1])
 
     @staticmethod
-    def get_logger(name: str):
-        return Logger(name)
+    def exception_to_str(exception):
+        return "".join(traceback.format_exception(exception)) if exception is not None else ""
 
-    @staticmethod
-    def exception_to_str(exception: Exception) -> str:
-        stack_trace_str = ""
-        if exception is not None:
-            try:
-                stack_trace_str = traceback.format_exc()
-            except Exception as e:
-                stack_trace_str = f"Error formatting exception: {str(e)}"
-        return stack_trace_str
+    @classmethod
+    def get_logger(cls, name):
+        return cls(name)
 
 
-class _PrefixAdapter(logging.LoggerAdapter):
-    def process(self, msg, kwargs):
-        return f"{self.extra['name']}:{msg}", kwargs
-
-
-def get_std_logger(name: str) -> logging.LoggerAdapter:
-    """Return a standard-library logger writing to gpcore's handlers.
-
-    Unlike :class:`Logger`, it accepts printf-style arguments
-    (``log.info("%s", value)``), which third-party libraries such as pyappify use.
-    """
-    _ensure_default_console_logger()
-    return _PrefixAdapter(_gp_logger, {'name': name.split('.')[-1]})
-
-
-def _log_exception_handler(exc_type, exc_value, exc_traceback):
-    if _gp_logger is not None:
-        tb_lines = traceback.format_exception(exc_type, exc_value, exc_traceback)
-        tb_text = ''.join(tb_lines)
-        _gp_logger.error(f"Uncaught exception: {tb_text}")
-
-
-sys.excepthook = _log_exception_handler
-
-
-class InfoFilter(logging.Filter):
-    def filter(self, record):
-        return record.levelno < logging.ERROR
-
-
-class SafeFileHandler(TimedRotatingFileHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.namer = self._rotation_filename
-
-    def _rotation_filename(self, default_name):
-        dir_name, file_name = os.path.split(default_name)
-        base_name = os.path.basename(self.baseFilename)
-        prefix = base_name + '.'
-        if base_name.endswith('.log') and file_name.startswith(prefix):
-            suffix = file_name[len(prefix):]
-            stem = base_name[:-4]
-            return os.path.join(dir_name, f'{stem}.{suffix}.log')
-        return default_name
-
+class _HostLog(logging.Handler):
     def emit(self, record):
-        # QueueListener can still deliver records while logging is shutting down.
-        # A closed handler cannot write them, and reporting that expected state via
-        # handleError() produces a traceback for every queued record.
-        if self.stream is None or self.stream.closed:
-            return
-        try:
-            super().emit(record)
-        except Exception:
-            self.handleError(record)
-
-    def getFilesToDelete(self):
-        if self.backupCount <= 0:
-            return []
-
-        dir_name, base_name = os.path.split(self.baseFilename)
-        if not base_name.endswith('.log'):
-            return super().getFilesToDelete()
-
-        stem = base_name[:-4]
-        date_pattern = self.extMatch.pattern
-        new_pattern = re.compile(rf'^{re.escape(stem)}\.({date_pattern})\.log$')
-        legacy_pattern = re.compile(rf'^{re.escape(base_name)}\.({date_pattern})$')
-        result = []
-
-        for file_name in os.listdir(dir_name):
-            new_match = new_pattern.fullmatch(file_name)
-            legacy_match = legacy_pattern.fullmatch(file_name)
-            if new_match or legacy_match:
-                file_path = os.path.join(dir_name, file_name)
-                result.append((os.path.getmtime(file_path), os.path.getctime(file_path), file_path))
-
-        if len(result) <= self.backupCount:
-            return []
-
-        result.sort()
-        return [path for _, _, path in result[:len(result) - self.backupCount]]
-
-
-class CommunicateHandler(logging.Handler):
-    def __init__(self):
-        super().__init__()
         from gpcore.core.events import communicate
-        self.communicate = communicate
-
-    def emit(self, record):
-        log_message = self.format(record)
-        self.communicate.log.emit(record.levelno, log_message)
+        communicate.log.emit(record.levelno, self.format(record))
 
 
-def config_logger(config=None, name='GardenPilot'):
-    global _file_listener, _file_handler, _queue_handler
-
-    # Stop new records entering the old queue before draining and closing its
-    # listener. Other application threads may continue logging during this call.
-    if _queue_handler is not None:
-        _gp_logger.removeHandler(_queue_handler)
-        _queue_handler.close()
-        _queue_handler = None
-    if _file_listener is not None:
-        _file_listener.stop()
-        _file_listener = None
-    if _file_handler is not None:
-        _file_handler.close()
-        _file_handler = None
-
-    parser = argparse.ArgumentParser(description='Process some parameters.')
-    parser.add_argument('--parent_pid', type=int, help='Parent process ID', default=0)
-    args, _ = parser.parse_known_args()
-
-    if not config:
-        config = {'debug': True}
-    if config.get('debug'):
-        _gp_logger.setLevel(logging.DEBUG)
-    else:
-        _gp_logger.setLevel(logging.INFO)
-
-    console_enabled = not (config and config.get('disable_console_log'))
-    communicate_handler = CommunicateHandler()
-    communicate_handler.setFormatter(_gp_log_formatter)
-    existing_stdout_handler = _get_stdout_handler()
-    _gp_logger.handlers = ([existing_stdout_handler]
-                           if console_enabled and existing_stdout_handler and args.parent_pid == 0 else [])
-
-    if console_enabled and args.parent_pid == 0:
-        stdout_handler = existing_stdout_handler or logging.StreamHandler(sys.stdout)
-        setattr(stdout_handler, _GP_STDOUT_HANDLER, True)
-        stdout_handler.setFormatter(_gp_log_formatter)
-        stdout_handler.filters = []
-        stdout_handler.addFilter(InfoFilter())
-        if config.get('debug'):
-            stdout_handler.setLevel(logging.DEBUG)
-        else:
-            stdout_handler.setLevel(logging.INFO)
-        if stdout_handler not in _gp_logger.handlers:
-            _gp_logger.addHandler(stdout_handler)
-
-    if console_enabled:
-        stderr_handler = logging.StreamHandler(sys.stderr)
-        stderr_handler.setFormatter(_gp_log_formatter)
-        stderr_handler.setLevel(logging.ERROR)
-        _gp_logger.addHandler(stderr_handler)
-
-    _gp_logger.addHandler(communicate_handler)
-    logging.getLogger().handlers = []
-
-    if _should_skip_file_logging(config):
-        return
-
-    logger_file = (config or {}).get('log_file') or get_relative_path(os.path.join('logs', name + '.log'))
-    ensure_dir_for_file(logger_file)
-
-    log_queue = queue.Queue()
-    queue_handler = QueueHandler(log_queue)
-    _gp_logger.addHandler(queue_handler)
-    _queue_handler = queue_handler
-
-    _file_handler = SafeFileHandler(logger_file, when="midnight", interval=1,
-                                    backupCount=7, encoding='utf-8')
-    _file_handler.setFormatter(_gp_log_formatter)
-    _file_handler.setLevel(logging.DEBUG)
-
-    os.makedirs("logs", exist_ok=True)
-
-    _file_listener = QueueListener(log_queue, _file_handler)
-    _file_listener.start()
+def _attach(handler, resources):
+    handler.setFormatter(_format)
+    _log.addHandler(handler)
+    resources.callback(handler.close)
+    resources.callback(_log.removeHandler, handler)
 
 
-def _should_skip_file_logging(config):
-    if config and config.get('disable_file_log'):
-        return True
-    return os.environ.get("GARDENPILOT_DISABLE_FILE_LOG") == "1" or "pytest" in sys.modules
+def _file_sink(path, level, resources):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = TimedRotatingFileHandler(path, when="midnight", backupCount=7, encoding="utf-8", delay=True)
+    handler.setLevel(level)
+    handler.setFormatter(_format)
+    resources.callback(handler.close)
+    return handler
 
 
-def _get_stdout_handler():
-    for handler in _gp_logger.handlers:
-        if getattr(handler, _GP_STDOUT_HANDLER, False):
-            return handler
-    return None
+def close_logger():
+    with _lock:
+        _resources.close()
+        _log.propagate = True
+
+
+def config_logger(config=None, name="GardenPilot"):
+    global _resources
+    options = config or {"debug": True}
+    with _lock, ExitStack() as resources:
+        close_logger()
+        _log.setLevel(logging.DEBUG if options.get("debug") else logging.INFO)
+        _attach(_HostLog(), resources)
+        if not options.get("disable_console_log") and not any(
+                flag == "--parent_pid" or flag.startswith("--parent_pid=") for flag in sys.argv[1:]):
+            _attach(logging.StreamHandler(sys.stdout), resources)
+        skip_files = (options.get("disable_file_log") or os.environ.get("GARDENPILOT_DISABLE_FILE_LOG") == "1"
+                      or "pytest" in sys.modules)
+        if not skip_files:
+            path = Path(options.get("log_file") or f"logs/{name}.log")
+            files = [_file_sink(path, logging.DEBUG, resources)]
+            errors = options.get("error_log_file")
+            if errors and Path(errors).absolute() != path.absolute():
+                files.append(_file_sink(errors, logging.ERROR, resources))
+            messages = SimpleQueue()
+            listener = QueueListener(messages, *files, respect_handler_level=True)
+            listener.start()
+            resources.callback(listener.stop)
+            sender = QueueHandler(messages)
+            _log.addHandler(sender)
+            resources.callback(sender.close)
+            resources.callback(_log.removeHandler, sender)
+        _log.propagate = False
+        _resources = resources.pop_all()

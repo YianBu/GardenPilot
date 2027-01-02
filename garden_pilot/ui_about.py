@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -36,7 +35,7 @@ LICENSE_GUIDE_PATH = RESOURCE_DIR / LICENSE_GUIDE_REL
 GAME_SUPPORT = {
     "wuthering": "每日登录、月卡、体力副本、日常奖励、邮件与战令；周常乐园；融合声骸与 4C 声骸刷取。",
     "nte": "异象巡礼、异象界域、异象追猎、每日领取、一咖舍、商店购买、影院约会与羁遇赠礼；"
-           "周常钓鱼、排球之星、排球清活力与轨外之境；角色中心自动匹配方案。",
+           "周常钓鱼、排球之星、排球清活力；角色中心自动匹配方案。",
     "dna": "云游戏运行；夜航手册、今日行程、吟游诗集与协会；周常迷津。",
     "ap": "委托每日、家园每日、每日收菜、制作出售与家园生产规划。",
     "sp": "重案回顾（每周）、历练、希尔伯特旅馆、咖啡工坊、城市地产、邮件、城中漫游/足迹、"
@@ -58,6 +57,7 @@ class AboutPage(QWidget):
 
     update_ready = Signal(object)
     update_failed = Signal(str)
+    download_settings_requested = Signal()
     _update_progress = Signal(int, int)
     _update_stage = Signal(str)
 
@@ -188,25 +188,10 @@ class AboutPage(QWidget):
         self.check_button.clicked.connect(self.check_updates)
         row.addWidget(self.check_button)
         layout.addLayout(row)
-        proxy_row = QHBoxLayout()
-        proxy_row.setSpacing(8)
-        proxy_label = QLabel("下载代理（可选）")
-        proxy_label.setObjectName("hint")
-        proxy_row.addWidget(proxy_label)
-        self.update_proxy_edit = QLineEdit()
-        self.update_proxy_edit.setAccessibleName("更新下载代理")
-        self.update_proxy_edit.setPlaceholderText(
-            "http://代理地址:端口（留空使用系统代理或直连）"
-        )
-        self.update_proxy_edit.setToolTip(
-            "下载更新包时使用的 HTTP/HTTPS 代理，只保存在本机 config/updates.json"
-        )
-        try:
-            self.update_proxy_edit.setText(updates.load_proxy())
-        except Exception:  # noqa: BLE001 - 配置读取失败按留空处理
-            pass
-        proxy_row.addWidget(self.update_proxy_edit, 1)
-        layout.addLayout(proxy_row)
+        self.download_settings_button = QPushButton("下载连接设置")
+        self.download_settings_button.setObjectName("paperLink")
+        self.download_settings_button.clicked.connect(self.download_settings_requested.emit)
+        layout.addWidget(self.download_settings_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.update_status = QLabel("点击「检查更新」查询 GitHub Releases 上的最新版本。")
         self.update_status.setObjectName("paperHint")
         self.update_status.setWordWrap(True)
@@ -454,24 +439,12 @@ class AboutPage(QWidget):
             return
         if target is None:
             return
-        try:
-            proxy = updates.normalize_proxy(self.update_proxy_edit.text())
-        except updates.UpdateError as exc:
-            self.update_status.setText(f"更新失败：{exc}")
-            return
-        try:
-            updates.save_proxy(proxy)
-        except OSError:
-            pass
-        if proxy != self.update_proxy_edit.text().strip():
-            self.update_proxy_edit.setText(proxy)
         release = dict(self._latest)
         self._update_task = BackgroundTask(self)
         self.check_button.setEnabled(False)
         self.update_button.setEnabled(False)
         self.update_button.setText("正在下载…")
         self.release_button.setEnabled(False)
-        self.update_proxy_edit.setEnabled(False)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(0)
         self.update_progress.setVisible(True)
@@ -491,7 +464,6 @@ class AboutPage(QWidget):
                 frozen=updates.is_frozen(),
                 progress=progress,
                 stage=lambda name: page._update_stage.emit(str(name)),
-                proxy=proxy,
             )
 
         self._update_task.start(
@@ -526,7 +498,6 @@ class AboutPage(QWidget):
     def _on_update_prepared(self, plan) -> None:
         self._update_task = None
         self._prepared_plan = dict(plan or {})
-        self.update_proxy_edit.setEnabled(True)
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(100)
         self.update_progress.setVisible(False)
@@ -542,7 +513,6 @@ class AboutPage(QWidget):
     def _on_update_error(self, message: str) -> None:
         self.update_failed.emit("下载或准备更新失败，详情请见关于页。")
         self._update_task = None
-        self.update_proxy_edit.setEnabled(True)
         self.update_progress.setVisible(False)
         self.check_button.setEnabled(True)
         self.release_button.setEnabled(True)

@@ -31,7 +31,7 @@ class TemporaryReports(unittest.TestCase):
         ))
 
     def recorder(self):
-        recorder = reports.RunReportRecorder("test", ["nte_routine"], ["nte"])
+        recorder = reports.RunReportRecorder("test", ["nte_daily"], ["nte"])
         recorder.start(capture=False)
         return recorder
 
@@ -96,8 +96,8 @@ class TemporaryReports(unittest.TestCase):
 
     def test_report_highlights_unconfirmed_action_before_other_failures(self):
         rec = self.recorder()
-        rec.results = [task_result("nte_routine", "failed", "登录超时"),
-                       task_result("nte_routine", "uncertain", "领取结果不明")]
+        rec.results = [task_result("nte_daily", "failed", "登录超时"),
+                       task_result("nte_daily", "uncertain", "领取结果不明")]
         rec.add_issue("清理", "退出超时")
         rec.finish("failed")
         entry = reports.load_history()[0]
@@ -156,14 +156,14 @@ class TemporaryReports(unittest.TestCase):
         for state in ("failed", "uncertain", "blocked", "unstarted", "deferred"):
             with self.subTest(state=state):
                 recorder = self.recorder()
-                recorder.results = [task_result("nte_routine", state, "缺少核验画面")]
+                recorder.results = [task_result("nte_daily", state, "缺少核验画面")]
                 summary = recorder_summary(recorder, "success")
                 self.assertEqual(summary["outcome"], "failed")
                 recorder.finish("success")
                 self.assertEqual(json.loads(recorder.json_path.read_text(encoding="utf8"))["outcome"], "failed")
                 entries = {r["id"]: r for r in reports.load_history()}
                 self.assertEqual(entries[recorder.report_id]["outcome"], "failed")
-                win = Mock(auto_keys=["nte_routine"], _auto_run_failed=False, _background_run_active=True,
+                win = Mock(auto_keys=["nte_daily"], _auto_run_failed=False, _background_run_active=True,
                            _auto_summaries=[dict(summary, outcome="success")], _background_plan_name="test",
                            _auto_started_at="", _auto_error="", _active_auto_label="")
                 AutoSequence(win).finish_sequence()
@@ -172,11 +172,11 @@ class TemporaryReports(unittest.TestCase):
 
     def test_cleanup_problem_does_not_repeat_work(self):
         recorder = self.recorder()
-        recorder.results = [task_result("nte_routine", "success", "确认领取")]
+        recorder.results = [task_result("nte_daily", "success", "确认领取")]
         recorder.note_cleanup_error("未确认游戏退出")
         summary = recorder_summary(recorder, "success")
         recorder.finish("success")
-        auto = aggregate_auto_summary(summaries=[summary], auto_keys=["nte_routine"])
+        auto = aggregate_auto_summary(summaries=[summary], auto_keys=["nte_daily"])
         self.assertEqual(auto["outcome"], "success")
         self.assertIn("未确认游戏退出", build_payload(auto)[1])
         entry = reports.load_history()[0]
@@ -197,7 +197,7 @@ class TemporaryReports(unittest.TestCase):
         self.assertEqual(done.call_args.args[0]["report_path"], str(recorder.report_path))
 
     def test_stopped_sequence_does_not_send_late_manual_notification(self):
-        win = Mock(_auto_sequence_active=True, _auto_summaries=[], _parallel_run=None)
+        win = Mock(_auto_sequence_active=True, _auto_summaries=[])
         done = Mock()
         ReportsWindowMixin._finish_report(win, "success", on_done=done)
         callbacks = win._finish_report_recorder.call_args.kwargs
@@ -208,7 +208,7 @@ class TemporaryReports(unittest.TestCase):
         win._notify_run_finished.assert_not_called()
 
     def test_old_report_cannot_advance_new_sequence(self):
-        win = Mock(_auto_sequence_active=True, _auto_summaries=[], _parallel_run=None)
+        win = Mock(_auto_sequence_active=True, _auto_summaries=[])
         done = Mock()
         ReportsWindowMixin._finish_report(win, "success", on_done=done)
         win._auto_summaries = []
@@ -220,7 +220,7 @@ class TemporaryReports(unittest.TestCase):
 class OutcomeTests(unittest.TestCase):
     def test_missing_legacy_and_nested(self):
         self.assertEqual(resolve_completion("success", []).outcome, "success")
-        self.assertEqual(resolve_completion("success", [], required=["daily"]).outcome, "failed")
+        self.assertEqual(resolve_completion("success", [], required=["ww_daily"]).outcome, "failed")
         nested = [{"outcome": "success", "steps": [{"outcome": "blocked"}]}]
         self.assertEqual(resolve_completion("success", nested).outcome, "failed")
         self.assertEqual(resolve_completion("stopped", nested).outcome, "stopped")
@@ -229,15 +229,15 @@ class OutcomeTests(unittest.TestCase):
 
     def test_missing_failed_event_does_not_hide_end_result(self):
         for payload in (
-            {"ok": True, "results": [task_result("nte_routine", "uncertain")]},
+            {"ok": True, "results": [task_result("nte_daily", "uncertain")]},
             {"ok": True, "results": []},
-            {"ok": False, "results": [task_result("nte_routine", "success")]},
-            {"ok": True, "failures": ["unconfirmed"], "results": [task_result("nte_routine", "success")]},
+            {"ok": False, "results": [task_result("nte_daily", "success")]},
+            {"ok": True, "failures": ["unconfirmed"], "results": [task_result("nte_daily", "success")]},
         ):
             manager = Mock()
             manager.run_step.return_value = payload
             with patch.object(child_session, "get_manager", return_value=manager):
-                worker = ChildPilotWorker(["nte_routine"], False, False)
+                worker = ChildPilotWorker(["nte_daily"], False, False)
                 failed, finished = Mock(), Mock()
                 worker.failed.connect(failed)
                 worker.finished.connect(finished)
@@ -248,16 +248,16 @@ class OutcomeTests(unittest.TestCase):
     def test_engine_transport_must_confirm_daily_work(self):
         manager = Mock()
         with patch.object(child_session, "get_manager", return_value=manager):
-            for mode, rows, expected in (("daily", [], False), ("character", [], True),
-                                         ("daily", [{"outcome": "uncertain"}], False),
-                                         ("daily", [{"outcome": "already"}], True)):
+            for mode, rows, expected in (("ww_daily", [], False), ("character", [], True),
+                                         ("ww_daily", [{"outcome": "uncertain"}], False),
+                                         ("ww_daily", [{"outcome": "already"}], True)):
                 manager.run_step.return_value = {"ok": True, "results": rows}
                 result = child_session.run_engine_remote(mode, {}, Mock(), [], lambda: False)
                 self.assertEqual(result, expected)
 
     def test_schedule_boundaries(self):
-        early = Plan("a", "A", "04:59", ["daily"])
-        later = Plan("b", "B", "05:00", ["daily"])
+        early = Plan("a", "A", "04:59", ["ww_daily"])
+        later = Plan("b", "B", "05:00", ["ww_daily"])
         today = "2026-12-28"
         self.assertNotEqual(occurrence_key(early, today), occurrence_key(later, today))
         early._queued_for = datetime(2026, 12, 28, 4, 59)

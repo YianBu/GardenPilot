@@ -1,12 +1,10 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import ContextVar
 from threading import Event
-from types import MethodType
 
 from gpcore import Logger
 
-from nte_combat.events import BotNotificationMessage, communicate
+from nte_combat.events import communicate
 from nte_combat.game_window import game_window
 from nte_combat.runtime.services import RuntimeServices
 
@@ -28,37 +26,6 @@ def shutdown_runtime_services() -> None:
     if _shared_runtime_services is not None:
         _shared_runtime_services.stop()
         _shared_runtime_services = None
-
-
-def _install_bot_notification_filter(main_window) -> None:
-    """Forward external delivery only while handling an explicitly marked message."""
-    if getattr(main_window, "_bot_notification_filter", None) is not None:
-        return
-    allowed = ContextVar("bot_notification_allowed", default=False)
-    manager = main_window.notification_manager
-    original_submit = manager.submit
-    original_show = main_window.show_notification
-
-    def submit(*args, **kwargs):
-        if allowed.get():
-            return original_submit(*args, **kwargs)
-        return None
-
-    def show_notification(_window, *args, **kwargs):
-        message = args[0] if args else kwargs.get("message")
-        token = allowed.set(isinstance(message, BotNotificationMessage))
-        try:
-            return original_show(*args, **kwargs)
-        finally:
-            allowed.reset(token)
-
-    handler = MethodType(show_notification, main_window)
-    manager.submit = submit
-    communicate.notification.disconnect(original_show)
-    main_window.show_notification = handler
-    communicate.notification.connect(handler)
-    main_window.destroyed.connect(lambda *_: communicate.notification.disconnect(handler))
-    main_window._bot_notification_filter = handler
 
 
 class Globals:
@@ -83,7 +50,6 @@ class Globals:
         from nte_combat.ui.foundation.info_bar import install_info_bar_handler
         from nte_combat.ui.foundation.overlay import install_overlay_window
 
-        _install_bot_notification_filter(main_window)
         install_info_bar_handler(main_window)
         main_window.setMinimumSize(1200, 800)
         main_window._confirmation_handler = install_confirmation_handler(main_window)

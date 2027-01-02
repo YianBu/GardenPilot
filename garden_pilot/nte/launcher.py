@@ -206,7 +206,8 @@ def _button_ready_ratio(frame) -> float:
     region = frame[top:bottom, left:right]
     if region.size == 0:
         return 1.0
-    mask = cv2.inRange(region, np.array([215, 215, 215]), np.array([225, 225, 225]))
+    # 按钮底色：旧版启动器约 RGB 220，1.6.11 起约 RGB 239 的中性浅白，都算就绪。
+    mask = cv2.inRange(region, np.array([205, 205, 205]), np.array([250, 250, 250]))
     return float((mask > 0).mean())
 
 

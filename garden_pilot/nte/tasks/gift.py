@@ -219,7 +219,7 @@ class NteGiftTask(NteDailyStep):
                     self._visited.append(avatar["fingerprints"])
                     name = remaining[profile_id]["display_name"]
                     self.log_info(f"头像匹配：{name}（相似度 {score:.2f}）")
-                    self._visit_avatar(avatar, remaining, crop=crop)
+                    self._visit_avatar(avatar, remaining, crop=crop, relocate=True)
                     continue
                 scrolls += 1
                 if scrolls > MAX_SIDEBAR_SCROLLS:
@@ -955,34 +955,68 @@ class NteGiftTask(NteDailyStep):
                 return False
             self.sleep(PANEL_POLL_INTERVAL)
 
-    def _visit_avatar(self, avatar: dict, remaining: dict, crop=None) -> None:
+    def _locate_avatar(self, frame, avatar):
+        """在最新画面上重新定位目标头像（角色栏可能仍在缓慢滚动）。"""
+        target = avatar.get("fingerprints") or []
+        best, best_score = None, 0.0
+        for candidate in self._detect_avatars(frame):
+            score = 0.0
+            for left in target:
+                for right in candidate["fingerprints"]:
+                    dot = float(np.dot(left, right))
+                    if dot > score:
+                        score = dot
+            if score > best_score:
+                best, best_score = candidate, score
+        return best if best is not None and best_score >= AVATAR_MATCH_THRESHOLD else None
+
+    def _visit_avatar(self, avatar: dict, remaining: dict, crop=None, *, relocate: bool = False) -> None:
         frame = self.frame if self.frame is not None else self.next_frame()
         height, width = frame.shape[:2]
-        before = self._name_signature(frame)
         if crop is None:
             crop = self._avatar_crop(
                 frame, avatar["x"], avatar["y"], float(avatar.get("radius", 0.0))
             )
-        x = avatar["x"] / width
-        y = avatar["y"] / height
+        current = avatar
         changed = False
+        profile_id = None
+        skipped = ""
         for _attempt in range(MAX_AVATAR_CLICK_ATTEMPTS):
+            if relocate:
+                # 头像视觉匹配后点击前重新定位：列表惯性会让旧坐标点到相邻角色。
+                frame = self._wait_sidebar_stable()
+                located = self._locate_avatar(frame, avatar)
+                if located is not None:
+                    current = located
+                height, width = frame.shape[:2]
+                before = self._name_signature(frame)
+            else:
+                frame = self.frame if self.frame is not None else self.next_frame()
+                height, width = frame.shape[:2]
+                before = self._name_signature(frame)
+            x = current["x"] / width
+            y = current["y"] / height
             self.click_ratio(x, y, after_sleep=CLICK_SETTLE)
             changed = self._wait_panel_change(before)
-            if changed:
+            if not changed:
+                continue
+            profile_id = self._match_current_profile(remaining)
+            if profile_id:
                 break
-        if not changed:
-            self.log_info("点击角色头像后人物面板没有刷新")
-        profile_id = self._match_current_profile(remaining)
+            name = self._read_name()
+            if name:
+                skipped = name
+            if not relocate:
+                break
         if not profile_id:
-            if changed:
-                name = self._read_name()
-                if name:
-                    self.log_info(f"跳过角色：{name}")
+            if skipped:
+                self.log_info(f"跳过角色：{skipped}")
+            elif not changed:
+                self.log_info("点击角色头像后人物面板没有刷新")
             return
         profile = remaining.pop(profile_id)
         self.log_info(f"匹配角色：{profile['display_name']}")
-        if self._avatar_safe_to_store(avatar, height):
+        if self._avatar_safe_to_store(current, height):
             self._learn_avatar_reference(profile_id, profile, crop)
         if not self._give(profile_id, profile):
             # Stop the roster traversal instead of continuing to click

@@ -267,6 +267,9 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
             if self.in_realm():
                 self.log_info('Daily Task started inside a realm, leaving it first')
                 self.esc_world_confirm()
+            elif self.handle_monthly_card():
+                # 登录后弹出的月卡（含新版月相观测卡）会盖住队伍栏。
+                return False
             elif self.find_one([Labels.confirm_btn_hcenter_vcenter, Labels.confirm_btn_highlight_hcenter_vcenter]):
                 self.log_info('a dialog covers the HUD after login, closing it')
                 self.back(after_sleep=2)

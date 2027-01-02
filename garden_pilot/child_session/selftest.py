@@ -90,6 +90,7 @@ def _check_config(tmp: Path) -> None:
         assert set(defaults["games"]) == set(config.CLIENT_GAMES)
         assert not any(defaults["games"].values())
         assert defaults["elevate"] is True and defaults["close_on_exit"] is True
+        assert defaults["mute_audio"] is True
         assert config.enabled_for("wuthering") is False
         assert config.enabled_for("dna") is False
         values = dict(defaults)
@@ -109,15 +110,27 @@ def _check_config(tmp: Path) -> None:
         # 任务 key → 游戏 key 的子会话路由判断
         from garden_pilot import child_session
 
-        assert child_session.route_game_for_keys(["daily"]) == "wuthering"
-        assert child_session.enabled_for_keys(["daily"]) is True
-        assert child_session.enabled_for_keys(["nte_routine"]) is False
+        assert child_session.route_game_for_keys(["ww_daily"]) == "wuthering"
+        assert child_session.enabled_for_keys(["ww_daily"]) is True
+        assert child_session.enabled_for_keys(["nte_daily"]) is False
         dna_values = dict(defaults)
         dna_values["games"] = dict(defaults["games"], dna=True)
         config.save_settings(dna_values)
         assert config.enabled_for("dna") is True
         assert child_session.enabled_for_keys(["dna_daily"]) is True
         assert child_session.enabled_for_keys(["dna_mijin"]) is True
+        # 在子会话中关闭：默认名单与设置页输入的解析
+        assert "Magpie.exe" in config.DEFAULT_CLOSE_APPS
+        assert "memreduct.exe" in config.DEFAULT_CLOSE_APPS
+        apps = config.parse_close_apps("Magpie, memreduct.exe，QQ.exe、magpie.EXE")
+        assert apps == ["Magpie.exe", "memreduct.exe", "QQ.exe"]
+        assert config.format_close_apps(apps) == "Magpie.exe, memreduct.exe, QQ.exe"
+        assert config.save_settings({"close_apps": apps})["close_apps"] == apps
+        assert config.load_settings()["close_apps"] == apps
+        assert config.save_settings({"close_apps": []})["close_apps"] == []
+        # 子会话默认静音开关
+        assert config.save_settings({"mute_audio": False})["mute_audio"] is False
+        assert config.load_settings()["mute_audio"] is False
     finally:
         config.settings_path = original_path  # type: ignore[assignment]
         config.reset_cache()

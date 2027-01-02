@@ -325,6 +325,298 @@ class HomePlanTest(unittest.TestCase):
         device.mouse_up.assert_called_once_with(key="left")
         self.task.smooth_drag.assert_not_called()
 
+    def test_production_timeout_falls_back_to_stock_ready_batches(self):
+        from gpcore.feature.Box import Box
+        from garden_pilot.ap.engine.data.home_buildings import HomeBuilding
+        from garden_pilot.ap.engine.home.advanced.building_session import BuildingObservation
+
+        counts = {1400502: 100000, 1400302: 100000, 400602: 100000, 1400402: 100000}
+        data = {
+            "revision": 1,
+            "requests": [{"id": 2, "quantity": 500, "remaining": 500, "kiln": False, "item": -18202002}],
+            "batches": [],
+            "stock": {int(k): {"last_count": counts.get(int(k), 0), "consumed": 0} for k in BACKPACK_ITEMS},
+        }
+        observations = {
+            (building, 0): BuildingObservation(building, 0, 0, Box(0, 0, 0, 0), 4)
+            for building in (HomeBuilding.COOKING_SHOP, HomeBuilding.MILL)
+        }
+        result = planner.plan(
+            data,
+            True,
+            (),
+            observations=observations,
+            excluded=set(),
+            now=time.time(),
+            options=planner.PlanningOptions(budget_ms=0),
+            limit=planner.opt.TimeLimit(0, cancel=lambda: False),
+            executing=True,
+        )
+        self.assertEqual((result.status, result.degradation), ("unknown", 2))
+        self.assertTrue(result.steps)
+        self.assertTrue(all(step.building is not None for step in result.steps))
+
+    def test_schedule_retries_partial_when_greedy_order_stalls(self):
+        from gpcore.feature.Box import Box
+        from garden_pilot.ap.engine.data.home_buildings import HomeBuilding
+        from garden_pilot.ap.engine.home.advanced.building_session import BuildingObservation
+
+        counts = {1400502: 100000, 1400302: 100000, 400602: 100000, 1400402: 100000}
+        data = {
+            "revision": 1,
+            "requests": [{"id": 2, "quantity": 500, "remaining": 500, "kiln": False, "item": -18202002}],
+            "batches": [],
+            "stock": {int(k): {"last_count": counts.get(int(k), 0), "consumed": 0} for k in BACKPACK_ITEMS},
+        }
+        observations = {
+            (building, 0): BuildingObservation(building, 0, 0, Box(0, 0, 0, 0), 4)
+            for building in (HomeBuilding.COOKING_SHOP, HomeBuilding.MILL)
+        }
+        real = planner.opt.list_schedule
+        calls = []
+
+        def stall_then_schedule(problem, *, active=None, priorities=None, limit=None, partial=False):
+            calls.append(partial)
+            if not partial:
+                return planner.opt.Solution("unknown", (), (), 0)
+            return real(problem, active=active, priorities=priorities, limit=limit, partial=partial)
+
+        with (
+            patch.object(planner, "_EXACT_BLOCK_LIMIT", 2),
+            patch.object(planner.opt, "list_schedule", side_effect=stall_then_schedule),
+        ):
+            result = planner.plan(
+                data,
+                True,
+                (),
+                observations=observations,
+                excluded=set(),
+                now=time.time(),
+                limit=planner.opt.TimeLimit(6000, cancel=lambda: False),
+                executing=True,
+            )
+        self.assertEqual(calls, [False, True])
+        self.assertEqual(result.degradation, 0)
+        self.assertTrue(result.steps)
+
+    def test_ready_order_card_submits_while_other_lines_wait(self):
+        counts = {i: 1000 for i in BACKPACK_ITEMS}
+        counts[self.item] = 0
+        ready_item = next(i for i in BACKPACK_ITEMS if i != self.item)
+        data = self.db.apply_scan(0, counts, time.time())
+        recipe = terminal.VirtualRecipe(((self.item, 2), (ready_item, 3)), "home.submit_orders")
+        self.db.replace_virtual_request(data["revision"], "home.orders", recipe)
+        data = self.db.read()
+        row = data["requests"][0]
+        stock = terminal.available_stock(data)
+        self.assertTrue(scheduler._order_ready(row, stock))
+        pending_only = {**row, "recipe": {"ingredients": ((self.item, 2),), "consumer": "home.submit_orders"}}
+        self.assertFalse(scheduler._order_ready(pending_only, stock))
+        with patch.dict(scheduler.CONSUMERS, {"home.submit_orders": lambda task, inputs, confirm: None}):
+            self.assertEqual(scheduler._consume(self.task, self.db, data["revision"], row), ("skipped", None))
+        with patch.dict(scheduler.CONSUMERS, {"home.submit_orders": lambda task, inputs, confirm: confirm([1])}):
+            status, _ = scheduler._consume(self.task, self.db, data["revision"], row)
+        self.assertEqual(status, "progress")
+        after = self.db.read()
+        self.assertEqual(after["requests"][0]["consumed_slots"], [1])
+        self.assertEqual(scheduler._order_costs(after["requests"][0]), {self.item: 2})
+
+    def test_consume_ready_does_not_rescan_board_after_skip(self):
+        counts = {i: 1000 for i in BACKPACK_ITEMS}
+        counts[self.item] = 0
+        ready_item = next(i for i in BACKPACK_ITEMS if i != self.item)
+        data = self.db.apply_scan(0, counts, time.time())
+        recipe = terminal.VirtualRecipe(((self.item, 2), (ready_item, 3)), "home.submit_orders")
+        self.db.replace_virtual_request(data["revision"], "home.orders", recipe)
+        session = scheduler.ProductionSession(self.task, self.db, set(), True, Mock(), scheduler._ProductionMemory(""))
+        session._read()
+        with (
+            patch.dict(scheduler.CONSUMERS, {"home.submit_orders": lambda task, inputs, confirm: None}),
+            patch.object(scheduler, "_consume", wraps=scheduler._consume) as consume,
+        ):
+            self.assertEqual(session.consume_ready(), scheduler.State.PROBE_BUILDINGS)
+            self.assertEqual(session.consume_ready(), scheduler.State.PROBE_BUILDINGS)
+        self.assertEqual(consume.call_count, 1)
+        self.assertEqual(session.order_skipped, {data["revision"] + 1})
+
+    def test_planned_sale_sells_stock_from_sale_plan_without_pending(self):
+        sellable = [9001402, 9002601]
+        counts = {i: 0 for i in BACKPACK_ITEMS}
+        counts[sellable[0]] = 7
+        counts[sellable[1]] = 4
+        self.db.apply_scan(0, counts, time.time())
+        plan = {sellable[0]: "increased", sellable[1]: "always", 9001403: "increased"}
+        sales = Mock()
+        sales.account.return_value = "cn:"
+        sales.requires_increase.side_effect = lambda policies: frozenset(
+            k for k, mode in policies.items() if mode == "increased"
+        )
+        sales.eligible.side_effect = lambda policies: [k for k in policies if policies[k] == "always"]
+        sold = []
+
+        def sell_max(group, *, require_increase=frozenset()):
+            sold.append((list(group), set(require_increase)))
+            sales.last_sold = dict.fromkeys(group, counts[group[0]])
+            return 1
+
+        sales.sell_max.side_effect = sell_max
+        with (
+            patch.object(scheduler, "HomeSales", return_value=sales),
+            patch.object(market, "market_day", return_value="2027-01-02"),
+            patch.object(market, "HOME_MARKET_FILE", self.root / "market.json"),
+            patch.object(scheduler, "claim_home") as claim,
+        ):
+            scheduler.process_sales(self.task, self.db, set(counts), sale_plan=plan, planned=True)
+            self.assertEqual(sold, [([sellable[1]], set())])
+            after = self.db.read()
+            self.assertEqual(after["stock"][sellable[1]]["consumed"], 4)
+            self.assertEqual(after["stock"][sellable[0]]["consumed"], 0)
+            sales.leave.assert_called_once()
+            claim.assert_not_called()
+            # 无定时窗口也没有待售记录时，非 planned 调用不进入出售。
+            sales.sell_max.reset_mock()
+            scheduler.process_sales(self.task, self.db, set(counts), sale_plan=plan)
+        sales.sell_max.assert_not_called()
+
+    def test_production_job_sells_planned_stock_without_window(self):
+        from garden_pilot.ap.engine.tasks import home_production
+
+        job = home_production.ProductionJob(self.db, set(), sale_window=None, sale_plan={9001402: "increased"})
+        task = Mock(tr=lambda s: s, current_account_id="")
+        with (
+            patch.object(home_production, "run_once", return_value=("waiting", time.time() + 100)) as once,
+            patch.object(home_production, "process_sales") as sales,
+        ):
+            self.assertEqual(job.advance(task)[0], "waiting")
+        once.assert_called_once()
+        sales.assert_called_once_with(task, self.db, job.scanned, sale_plan=job.sale_plan, planned=True)
+        job.sale_window = market.SaleWindow("", (9001402,), "increased", 30)
+        job.sale_window.next_at = Mock(return_value=time.time() + 10_000)
+        with (
+            patch.object(home_production, "run_once", return_value=("done", None)),
+            patch.object(home_production, "process_sales") as sales,
+        ):
+            job.advance(task)
+        sales.assert_not_called()
+
+    def _direct_session(self, counts, requests, batches=()):
+        data = {
+            "revision": 10,
+            "requests": list(requests),
+            "batches": list(batches),
+            "stock": {int(k): {"last_count": counts.get(int(k), 0), "consumed": 0} for k in BACKPACK_ITEMS},
+        }
+        session = scheduler.ProductionSession(self.task, self.db, set(), True, Mock(), scheduler._ProductionMemory(""))
+        session.snapshot = data
+        return session
+
+    def test_direct_fallback_crafts_requested_batches_when_planner_fails(self):
+        from gpcore.feature.Box import Box
+        from garden_pilot.ap.engine.data.home_buildings import HomeBuilding
+        from garden_pilot.ap.engine.home.advanced.building_session import BuildingObservation
+
+        counts = {1400502: 100000, 1400302: 100000, 400602: 100000, 1400402: 100000}
+        session = self._direct_session(
+            counts, [{"id": 2, "quantity": 500, "remaining": 500, "kiln": False, "item": -18202002}]
+        )
+        session.observations = {
+            (HomeBuilding.COOKING_SHOP, 0): BuildingObservation(
+                HomeBuilding.COOKING_SHOP, 0, 0, Box(0, 0, 0, 0), 2
+            )
+        }
+        degraded = planner.Plan((), planner.Counter(), "unknown", None, 2)
+        with patch.object(scheduler, "plan", return_value=degraded):
+            self.assertEqual(session.make_plan(), scheduler.State.DISPATCH)
+        self.assertTrue(session.direct)
+        self.assertEqual(
+            [(step.item, step.runs, step.building) for step in session.current_plan.steps],
+            [(-18202002, 50, HomeBuilding.COOKING_SHOP), (-18202002, 50, HomeBuilding.COOKING_SHOP)],
+        )
+
+    def test_direct_fallback_produces_missing_semifinished_first(self):
+        from gpcore.feature.Box import Box
+        from garden_pilot.ap.engine.data.home_buildings import HomeBuilding
+        from garden_pilot.ap.engine.home.advanced.building_session import BuildingObservation
+
+        counts = {1400502: 100000, 1400302: 100000, 400602: 100000, 400501: 10000}
+        session = self._direct_session(
+            counts, [{"id": 2, "quantity": 500, "remaining": 500, "kiln": False, "item": -18202002}]
+        )
+        session.observations = {
+            (HomeBuilding.COOKING_SHOP, 0): BuildingObservation(
+                HomeBuilding.COOKING_SHOP, 0, 0, Box(0, 0, 0, 0), 4
+            ),
+            (HomeBuilding.MILL, 0): BuildingObservation(HomeBuilding.MILL, 0, 0, Box(0, 0, 0, 0), 4),
+        }
+        degraded = planner.Plan((), planner.Counter(), "unknown", None, 2)
+        with patch.object(scheduler, "plan", return_value=degraded):
+            session.make_plan()
+        self.assertTrue(session.direct)
+        self.assertEqual(
+            [(step.item, step.runs, step.building) for step in session.current_plan.steps],
+            [(1400401, 500, HomeBuilding.MILL), (1400401, 300, HomeBuilding.MILL)],
+        )
+
+    def test_direct_fallback_only_tops_up_shortfall_before_full_queue(self):
+        from gpcore.feature.Box import Box
+        from garden_pilot.ap.engine.data.home_buildings import HomeBuilding
+        from garden_pilot.ap.engine.home.advanced.building_session import BuildingObservation
+
+        base = {1400502: 100000, 1400302: 100000, 400602: 100000, 400501: 10000}
+        request = [{"id": 2, "quantity": 500, "remaining": 500, "kiln": False, "item": -18202002}]
+        observations = {
+            (building, 0): BuildingObservation(building, 0, 0, Box(0, 0, 0, 0), 4)
+            for building in (HomeBuilding.COOKING_SHOP, HomeBuilding.MILL)
+        }
+        degraded = planner.Plan((), planner.Counter(), "unknown", None, 2)
+        # 已有 300 红茄酱，离 4 批成品（200 份 × 4）还差 500：只补 500，不拉满磨坊。
+        session = self._direct_session({**base, 1400401: 300}, request)
+        session.observations = observations
+        with patch.object(scheduler, "plan", return_value=degraded):
+            session.make_plan()
+        self.assertEqual(
+            [(step.item, step.runs, step.building) for step in session.current_plan.steps],
+            [(1400401, 500, HomeBuilding.MILL)],
+        )
+        # 半成品补齐后直接拉满 4 批成品。
+        session = self._direct_session({**base, 1400401: 800}, request)
+        session.observations = observations
+        with patch.object(scheduler, "plan", return_value=degraded):
+            session.make_plan()
+        self.assertEqual(
+            [(step.item, step.runs, step.building) for step in session.current_plan.steps],
+            [(-18202002, 50, HomeBuilding.COOKING_SHOP)] * 4,
+        )
+
+    def test_direct_fallback_awaits_intermediate_eta_only_without_target_batch(self):
+        counts = {1400502: 100000, 1400302: 100000, 400602: 100000, 400501: 10000}
+        request = {"id": 2, "quantity": 500, "remaining": 500, "kiln": False, "item": -18202002}
+        first = {"id": 3, "item": 1400401, "building": "mill", "eta_at": time.time() + 1500, "remaining": 500}
+        second = {"id": 4, "item": 1400401, "building": "mill", "eta_at": time.time() + 2400, "remaining": 300}
+        session = self._direct_session(counts, [request], [first, second])
+        # 半成品全部做完（最晚一批）再回来拉满成品。
+        self.assertEqual(session._await_intermediate_eta(), second["eta_at"])
+        target = {"id": 5, "item": -18202002, "building": "cooking_shop", "eta_at": time.time() + 4000, "remaining": 50}
+        session = self._direct_session(counts, [request], [first, second, target])
+        self.assertIsNone(session._await_intermediate_eta())
+
+    def test_production_job_waits_for_intermediate_then_runs_again(self):
+        from garden_pilot.ap.engine.tasks import home_production
+
+        job = home_production.ProductionJob(self.db, set(), sale_plan=None)
+        task = Mock(tr=lambda s: s, current_account_id="")
+        wake = time.time() + 100
+        with (
+            patch.object(home_production, "run_once", side_effect=[("awaiting", time.time()), ("waiting", wake)]) as once,
+            patch.object(home_production, "process_sales") as sales,
+        ):
+            status, detail = job.advance(task)
+        self.assertEqual((status, detail), ("waiting", wake))
+        self.assertEqual(once.call_count, 2)
+        self.assertTrue(any("等待半成品完工" in c.args[0] for c in task.log_info.call_args_list))
+        task.info_set.assert_called_with("预计完工", unittest.mock.ANY)
+        sales.assert_not_called()
+
     def test_options_round_trip_and_seed_limits(self):
         path = self.root / "settings.json"
         values = settings.ApSettings(
@@ -339,7 +631,6 @@ class HomePlanTest(unittest.TestCase):
             home_craft_items={"-18202002": 2},
             home_sell=True,
             home_sale_items=["9001401", "9001402"],
-            home_sell_lead_minutes=20,
         )
         settings.save_settings(values, path)
         loaded = settings.load_settings(path, strict=True)
@@ -357,7 +648,8 @@ class HomePlanTest(unittest.TestCase):
         self.assertEqual(parsed.ratios, {SeedKind.WHEAT: 2})
         self.assertEqual(parsed.crafts, ((-18202002, 2),))
         self.assertEqual(parsed.sale_plan, {9001401: "increased", 9001402: "increased"})
-        self.assertEqual(parsed.minutes_before_reset, 20)
+        self.assertFalse(home["定时收菜出售"])
+        self.assertIsNone(parsed.minutes_before_reset)
         raw = json.loads(path.read_text("utf-8-sig"))
         raw["home_crop_ratios"]["金麦"] = True
         path.write_text(json.dumps(raw), encoding="utf-8")

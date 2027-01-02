@@ -32,7 +32,7 @@ class CommandQueueTests(unittest.TestCase):
         self.assertTrue(self.client.run_command("close_session")["ok"])
 
     def test_remote_exceptions_always_finish_once(self):
-        for worker in (ChildPilotWorker(["nte_routine"], True, False), ChildLaunchWorker("sp")):
+        for worker in (ChildPilotWorker(["nte_daily"], True, False), ChildLaunchWorker("sp")):
             manager = Mock()
             manager.run_step.side_effect = ImportError("resolve_completion")
             finished = Mock()
@@ -152,7 +152,7 @@ class CommandQueueTests(unittest.TestCase):
 
     def test_workers_never_send_unscoped_stop(self):
         with patch.object(child_session, "get_manager") as manager:
-            ChildPilotWorker(["daily"], False, False).stop()
+            ChildPilotWorker(["ww_daily"], False, False).stop()
             ChildLaunchWorker("wuthering").stop()
             manager.assert_not_called()
 
@@ -167,11 +167,11 @@ class CommandQueueTests(unittest.TestCase):
 
     def test_only_current_job_can_update_hud_task(self):
         def dispatch(cmd, job_id, **kwargs):
-            for job, key in [("old", "nte_routine"), (job_id, "dna_daily"), (job_id, "nte_gift")]:
+            for job, key in [("old", "nte_daily"), (job_id, "dna_daily"), (job_id, "nte_gift")]:
                 self.client._handler({"event": "task", "job_id": job, "key": key}, b"")
             return {"ok": True, "finished": True}
         self.client.call.side_effect = dispatch
-        worker = ChildPilotWorker(["nte_routine", "nte_gift"], True, False)
+        worker = ChildPilotWorker(["nte_daily", "nte_gift"], True, False)
         updates = Mock(side_effect=worker._task_started)
         self.client.run_command("run_worker", {"keys": worker.task_keys}, on_task=updates)
         updates.assert_called_once_with("nte_gift")

@@ -24,12 +24,13 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from contextlib import contextmanager
 
-from . import host, protocol, win_api
+from . import host, protocol, proxy, win_api
+from .startup_apps import StartupAppCleanup
 
 AGENT_VERSION = protocol.AGENT_VERSION
-STARTUP_CLEANUP_SECONDS = 180.0
 LOG_MAX_BYTES = 2 * 1024 * 1024
 _LONG_COMMANDS = ("run_worker", "run_engine", "run_test", "launch", "close_session")
 
@@ -121,6 +122,9 @@ class RunnerServer:
         self._state_file = protocol.runner_file()
         self.pipe_name = protocol.pipe_name(project_dir)
         self._port = 0
+        self._startup_apps: StartupAppCleanup | None = None
+        self._startup_logs: deque[str] = deque(maxlen=32)
+        self._next_proxy_check = 0.0
 
     # ------------------------------------------------------------ helpers
     def _send_to(self, conn, message: dict, payload=None) -> bool:
@@ -182,30 +186,24 @@ class RunnerServer:
 
     # ------------------------------------------------------------ background cleanup
     def start_helpers(self) -> None:
+        self._startup_apps = StartupAppCleanup(self.session, self._log_startup_app)
+        self._startup_apps.sweep()
         threading.Thread(target=self._close_startup_apps, daemon=True, name="ChildRunnerStartupCleanup").start()
         threading.Thread(target=self._dismiss_system_app_errors, daemon=True, name="ChildRunnerDialogCleanup").start()
 
     def _close_startup_apps(self) -> None:
-        config = host.read_runner_config()
-        close_apps = {str(name).lower() for name in (config.get("close_apps") or []) if str(name).strip()}
-        if not close_apps:
-            return
-        import psutil
+        fast_until = time.monotonic() + 60.0
+        while not self.exit_event.wait(0.4 if time.monotonic() < fast_until else 1.0):
+            self._startup_apps.sweep()
 
-        deadline = time.time() + STARTUP_CLEANUP_SECONDS
-        closed = 0
-        while time.time() < deadline and not self.exit_event.is_set():
-            for proc in psutil.process_iter(["pid", "name"]):
-                name = str(proc.info.get("name") or "").lower()
-                if name in close_apps and win_api.process_session_id(proc.info["pid"]) == self.session:
-                    try:
-                        proc.kill()
-                        closed += 1
-                        self.log(f"closed startup app {proc.info['name']} pid={proc.info['pid']}")
-                    except Exception as exc:  # noqa: BLE001
-                        self.log(f"could not close {proc.info['name']}: {exc}")
-            time.sleep(2.0)
-        self.log(f"startup app cleanup finished, closed {closed}")
+    def _log_startup_app(self, message: str) -> None:
+        self.log(message)
+        with self._lock:
+            active = self._active
+            if active is None:
+                self._startup_logs.append(message)
+                return
+        self._send_to(active["conn"], {"event": "log", "job_id": active["job_id"], "message": message})
 
     def _dismiss_system_app_errors(self) -> None:
         """关闭子会话里无法运行的系统应用错误框（SystemApps 路径标题的 #32770 对话框）。"""
@@ -504,6 +502,19 @@ class RunnerServer:
     def _execute(self, cmd: str, req: dict, stop_event: threading.Event, conn) -> None:
         result = {"ok": False, "stopped": False, "error": "", "results": [], "failures": []}
         try:
+            if not stop_event.is_set() and self._startup_apps is not None and cmd != "close_session":
+                with self._lock:
+                    startup_logs = tuple(self._startup_logs)
+                    self._startup_logs.clear()
+                for message in startup_logs:
+                    self._send_to(conn, {"event": "log", "job_id": req["job_id"], "message": message})
+                self._startup_apps.sweep()
+                if time.monotonic() >= self._next_proxy_check:
+                    self._next_proxy_check = time.monotonic() + 30.0
+                    warning = proxy.loopback_proxy_warning()
+                    if warning:
+                        send_log, _ = self._event_sender(conn, req["job_id"])
+                        send_log(warning)
             if stop_event.is_set():
                 result["stopped"] = True
             elif cmd == "run_worker":
@@ -574,6 +585,7 @@ class RunnerServer:
             self.log(f"任务结束帧不可用：{exc}")
 
     def _run_worker(self, req: dict, stop_event: threading.Event, conn) -> dict:
+        from garden_pilot.game_packs import require_available
         from garden_pilot.modules import REGISTRY
         from garden_pilot.orchestration.executor import Worker
         from garden_pilot.tasks import get_spec
@@ -585,6 +597,7 @@ class RunnerServer:
         except Exception:  # noqa: BLE001 - 未知 key 交给 Worker 走原有的失败事件
             game_keys = []
         for game_key in game_keys:
+            require_available(game_key)
             REGISTRY.get(game_key).validate_run_settings()
             try:
                 REGISTRY.get(game_key).prepare_run(keys, auto=auto_run)
@@ -730,7 +743,9 @@ class RunnerServer:
     def _run_engine(self, req: dict, stop_event: threading.Event, conn) -> dict:
         from garden_pilot.ww.bridge import run_engine
 
-        mode = str(req.get("mode") or "daily")
+        mode = str(req.get("mode") or "ww_daily")
+        if mode == "daily":
+            mode = "ww_daily"
         settings = dict(req.get("settings") or {})
         on_log, _on_status = self._event_sender(conn, req["job_id"])
         results: list = []
@@ -841,7 +856,11 @@ def run_server(project_dir: str, any_session: bool = False, elevated: bool = Fal
         if mutex is None:
             log("another runner of this project is running in this session, exiting")
             return 0
+    server = None
     try:
+        server = RunnerServer(project_dir, log)
+        if is_child:
+            server.start_helpers()
         try:
             from garden_pilot.window import enable_dpi_awareness
 
@@ -860,13 +879,13 @@ def run_server(project_dir: str, any_session: bool = False, elevated: bool = Fal
             log("nte combat runtime primed on runner main thread")
         except Exception as exc:  # noqa: BLE001 - NTE 未参与时不影响其他游戏
             log(f"prime nte combat runtime failed: {exc!r}")
-        server = RunnerServer(project_dir, log)
-        server.start_helpers()
         server.serve()
     except Exception:
         log("runner failed:\n" + traceback.format_exc())
         return 1
     finally:
+        if server is not None:
+            server.exit_event.set()
         try:
             from garden_pilot.nte.combat_runner import shutdown_combat_runtime
 

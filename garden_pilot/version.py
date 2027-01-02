@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "GardenPilot"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 _PARTS = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _SOURCE_LINE = re.compile(r'^VERSION\s*=\s*"[^"]*"\s*$', re.MULTILINE)
 

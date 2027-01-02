@@ -1,12 +1,11 @@
-"""Semantic icon identifiers understood by optional UI adapters."""
+from enum import Enum
 
-from enum import StrEnum
-
-
-class Icon(StrEnum):
+class Icon(str, Enum):
     APPLICATION = "application"
+    CALENDAR = "calendar"
     GAME = "game"
     PEOPLE = "people"
     RINGER = "ringer"
+    SETTING = "setting"
     SYNC = "sync"
     UPDATE = "update"

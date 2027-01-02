@@ -201,7 +201,6 @@ class SpModule(BaseGameModule):
     key = "sp"
     retry_from_game_state = True
     profile = SP
-    plan_lane = "client"
     keeps_window_size = True
     launchable_without_window = True
     selftest_path = "garden_pilot.sp.selftest"

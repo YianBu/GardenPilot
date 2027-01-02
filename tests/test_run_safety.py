@@ -58,16 +58,16 @@ class RunSafety(unittest.TestCase):
         def options(*args):
             with patch.object(sys, "argv", ["garden_app", "--auto", *args]):
                 return garden_app._launch_options()[1]
-        a = plans.Plan("a", "A", "08:00", ["daily", "sp_daily"])
-        b = plans.Plan("b", "B", "08:00", ["daily", "ap_daily"], ["daily"])
+        a = plans.Plan("a", "A", "08:00", ["ww_daily", "sp_daily"])
+        b = plans.Plan("b", "B", "08:00", ["ww_daily", "ap_daily"], ["ww_daily"])
         with patch.object(garden_app, "load_plans", return_value=[a, b]) as load:
-            self.assertEqual(options("--tasks", "daily"), ["daily"])
+            self.assertEqual(options("--tasks", "ww_daily"), ["ww_daily"])
             self.assertEqual(options("--tasks", "sp_daily"), ["sp_daily"])
             load.assert_not_called()
             self.assertEqual(options("--plan-id", "b"), ["ap_daily"])
             load.assert_called_once_with(strict=True)
             for args in [("--tasks",), ("--tasks", ""), ("--tasks", "unknown"), ("--tasks=daily",),
-                         ("--tasks", "daily", "--plan-id", "a"), ("--plan-id", "stale")]:
+                         ("--tasks", "ww_daily", "--plan-id", "a"), ("--plan-id", "stale")]:
                 with self.assertRaises(ValueError):
                     options(*args)
 
@@ -96,9 +96,9 @@ class RunSafety(unittest.TestCase):
         moment = datetime.now()
         markers = PlanMarkers(self.root, moment, 5)
         coordinator = RunCoordinator()
-        plan = plans.Plan("a", "A", "08:00", ["daily"])
-        coordinator.begin_run(["daily"], [("engine", ["daily"])], moment.isoformat())
-        coordinator.state._auto_summaries = [dict(label="daily", outcome="success")]
+        plan = plans.Plan("a", "A", "08:00", ["ww_daily"])
+        coordinator.begin_run(["ww_daily"], [("engine", ["ww_daily"])], moment.isoformat())
+        coordinator.state._auto_summaries = [dict(label="ww_daily", outcome="success")]
         def mark(keys):
             return markers.mark(keys, plan.id, stopped=False, on_error=Mock())
         with patch.object(Path, "write_text", side_effect=PermissionError):
@@ -106,23 +106,23 @@ class RunSafety(unittest.TestCase):
             self.assertEqual(summary["outcome"], "failed")
             self.assertIn("防重", summary["error"])
             self.assertTrue(markers.skip_reason(plan))
-            self.assertTrue(markers.recent(["daily"], 300))
+            self.assertTrue(markers.recent(["ww_daily"], 300))
         markers.retry_pending()
         self.assertTrue(markers.path("a").is_file())
-        self.assertTrue(markers.path(["daily"]).is_file())
+        self.assertTrue(markers.path(["ww_daily"]).is_file())
 
     def test_partial_marker_failure_is_repaired(self):
         from garden_pilot.orchestration import markers as module
 
         markers = PlanMarkers(self.root, datetime.now(), 5)
         original = module._write_marker
-        for token in ("plan-id", "daily"):
+        for token in ("plan-id", ["ww_daily"]):
             def partial(path, when):
                 if path == markers.path(token):
                     raise PermissionError
                 original(path, when)
             with patch.object(module, "_write_marker", partial):
-                self.assertFalse(markers.mark(["daily"], "plan-id", stopped=False, on_error=Mock()))
+                self.assertFalse(markers.mark(["ww_daily"], "plan-id", stopped=False, on_error=Mock()))
                 self.assertTrue(markers.recent(token, 60))
             markers.retry_pending()
             self.assertTrue(markers.path(token).is_file())

@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from datetime import datetime
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -16,6 +17,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ..capture import create_capture
 from ..errors import StopRequested
 from ..failure_policy import classify_failure
+from ..game_packs import availability_error, require_available
 from ..games import get_game
 from ..input import GameInput
 from ..modules import REGISTRY
@@ -157,10 +159,12 @@ class Worker(QObject):
             except KeyError:
                 self.results.append(result(key, key, state, reason, attempts=0))
                 continue
-            if state in ("blocked", "unstarted") and self.scheduled:
-                REGISTRY.get(get_spec(key).game).defer_blocked(
-                    key, self.week, launch_failed=state == "unstarted",
-                )
+            game = get_spec(key).game
+            if state in ("blocked", "unstarted") and self.scheduled and not availability_error(game):
+                try:
+                    REGISTRY.get(game).defer_blocked(key, self.week, launch_failed=state == "unstarted")
+                except Exception as exc:
+                    self.log.emit(f"保存延期待办失败：{exc}")
 
     def stop(self) -> None:
         self.stop_requested = True
@@ -174,145 +178,116 @@ class Worker(QObject):
         with use_location(getattr(self, "location", None)):
             self._run_tasks()
 
+    @contextmanager
+    def _game_resources(self, module):
+        """Bind capability-specific resources for one group and release before returning."""
+        require_available(module.key)
+        if getattr(module, "owns_game_session", False):
+            yield None, None, lambda _spec: None
+            return
+
+        game = get_game(module.key)
+        window = find_game_window(game)
+        if window is None:
+            raise RuntimeError(f"没有找到{game.name}窗口，请先启动游戏")
+        watcher = None
+        watch_stop = threading.Event()
+        capture = None
+        try:
+            if module.keeps_window_size:
+                ensure_game_window_size(game, self.log.emit)
+                watcher = threading.Thread(
+                    target=watch_game_window_size, args=(game, self.log.emit, watch_stop),
+                    name=f"watch-window-{game.key}", daemon=True,
+                )
+                watcher.start()
+                window = find_game_window(game) or window
+
+            templates = load_templates(game)
+            try:
+                from ..child_session import in_runner
+
+                prefer_wgc = module.prefer_wgc_capture(in_child_session=in_runner())
+            except Exception:
+                prefer_wgc = True
+            capture, backend = create_capture(window, screen=game.screen, prefer_wgc=prefer_wgc)
+            self.log.emit(f"{game.name}：截图方式 {backend}")
+            warning = module.capture_backend_warning(backend)
+            if warning:
+                self.log.emit(warning)
+            inputs = {False: GameInput(window.hwnd, window.client_rect, use_foreground=False)}
+
+            def input_for(spec):
+                foreground = bool(self.foreground or game.foreground_default or spec.requires_foreground)
+                if foreground not in inputs:
+                    inputs[foreground] = GameInput(window.hwnd, window.client_rect, use_foreground=True)
+                return inputs[foreground]
+
+            yield templates, capture, input_for
+        finally:
+            watch_stop.set()
+            if watcher is not None and watcher.ident is not None:
+                watcher.join()
+            if capture is not None:
+                try:
+                    capture.close()
+                except Exception as exc:
+                    warning = f"截图会话关闭失败：{exc}"
+                    self.log.emit(warning)
+                    if self.results and self.results[-1].get("game") == module.key:
+                        self.results[-1]["cleanup_error"] = warning
+
+    def _run_group(self, module, keys, ocr) -> None:
+        with self._game_resources(module) as (templates, capture, input_for):
+            for index, key in enumerate(keys):
+                if self.stop_requested:
+                    raise StopRequested()
+                spec = get_spec(key)
+                runner = build_task(
+                    key, templates=templates, capture=capture, game_input=input_for(spec),
+                    ocr=ocr if capture is not None and (self.use_ocr or spec.requires_ocr) else None,
+                    on_log=self.log.emit, on_status=self.status.emit, on_frame=self.preview.emit,
+                )
+                try:
+                    can_continue = self._run_one(key, runner)
+                finally:
+                    if capture is not None and self.capture_checkpoint is not None and not self.stop_requested:
+                        self.capture_checkpoint(capture)
+                if not can_continue:
+                    self._skip(keys[index + 1:], "blocked", "未确认可继续的界面")
+                    break
+
     def _run_tasks(self) -> None:
-        captures = []
-        window_watches: list[threading.Event] = []
         self.failures.clear()
-        fatal_error = False
+        fatal_error = ""
         try:
             specs = [get_spec(key) for key in self.task_keys]
-            need_ocr = self.use_ocr or any(spec.requires_ocr for spec in specs)
             ocr = None
-            if need_ocr:
+            if self.use_ocr or any(spec.requires_ocr for spec in specs):
                 self.status.emit("初始化 OCR")
                 from garden_pilot.ocr import TextRecognizer
 
                 ocr = TextRecognizer()
-
             for game_key, keys in group_by_game(self.task_keys):
                 if self.stop_requested:
                     raise StopRequested()
-                module = REGISTRY.get(game_key)
-                if getattr(module, "owns_game_session", False):
-                    for index, key in enumerate(keys):
-                        if self.stop_requested:
-                            raise StopRequested()
-                        spec = get_spec(key)
-                        runner = build_task(
-                            key,
-                            templates=None,
-                            capture=None,
-                            game_input=None,
-                            ocr=None,
-                            on_log=self.log.emit,
-                            on_status=self.status.emit,
-                            on_frame=self.preview.emit,
-                        )
-                        if not self._run_one(key, runner):
-                            self._skip(keys[index+1:], "blocked", "未确认可继续的界面")
-                            break
-                    continue
-                game = get_game(game_key)
-                window = find_game_window(game)
-                if window is None:
-                    raise RuntimeError(f"没有找到{game.name}窗口，请先启动游戏")
-                if getattr(module, "keeps_window_size", False):
-                    ensure_game_window_size(game, self.log.emit)
-                    # 游戏登录/读图/切场景后会把窗口改回自己的分辨率，运行全程盯着。
-                    watch_stop = threading.Event()
-                    window_watches.append(watch_stop)
-                    threading.Thread(
-                        target=watch_game_window_size,
-                        args=(game, self.log.emit, watch_stop),
-                        name=f"watch-window-{game_key}",
-                        daemon=True,
-                    ).start()
-                    window = find_game_window(game) or window
-                templates = load_templates(game)
-                prefer_wgc = True
-                checker = getattr(module, "prefer_wgc_capture", None)
-                if callable(checker):
-                    try:
-                        from ..child_session import in_runner
-
-                        prefer_wgc = bool(checker(in_child_session=in_runner()))
-                    except Exception:  # noqa: BLE001 - 钩子异常时保持默认 WGC
-                        prefer_wgc = True
-                capture, backend = create_capture(
-                    window, screen=game.screen, prefer_wgc=prefer_wgc
-                )
-                captures.append(capture)
-                self.log.emit(f"{game.name}：截图方式 {backend}")
-                warning = module.capture_backend_warning(backend)
-                if warning:
-                    self.log.emit(warning)
-                background_input = GameInput(
-                    window.hwnd,
-                    window.client_rect,
-                    use_foreground=False,
-                )
-                foreground_input = None
-                for index, key in enumerate(keys):
-                    if self.stop_requested:
-                        raise StopRequested()
-                    spec = get_spec(key)
-                    task_foreground = bool(
-                        self.foreground
-                        or game.foreground_default
-                        or spec.requires_foreground
-                    )
-                    if task_foreground:
-                        if foreground_input is None:
-                            foreground_input = GameInput(
-                                window.hwnd,
-                                window.client_rect,
-                                use_foreground=True,
-                            )
-                        task_input = foreground_input
-                    else:
-                        task_input = background_input
-                    task_ocr = ocr if (self.use_ocr or spec.requires_ocr) else None
-                    runner = build_task(
-                        key,
-                        templates=templates,
-                        capture=capture,
-                        game_input=task_input,
-                        ocr=task_ocr,
-                        on_log=self.log.emit,
-                        on_status=self.status.emit,
-                        on_frame=self.preview.emit,
-                    )
-                    try:
-                        can_continue = self._run_one(key, runner)
-                    finally:
-                        if self.capture_checkpoint is not None and not self.stop_requested:
-                            self.capture_checkpoint(capture)
-                    if not can_continue:
-                        self._skip(keys[index+1:], "blocked", "未确认可继续的界面")
-                        break
+                self._run_group(REGISTRY.get(game_key), keys, ocr)
         except StopRequested:
             self.stop_requested = True
             self.log.emit("已停止")
             self.status.emit("已停止")
         except Exception as exc:  # noqa: BLE001 - surfaced in the UI
-            fatal_error = True
-            self.log.emit("错误：" + str(exc))
+            fatal_error = str(exc) or type(exc).__name__
+            self.log.emit("错误：" + fatal_error)
             traceback.print_exc()
-            self.failed.emit(str(exc))
+            self.failed.emit(fatal_error)
         finally:
             recorded = {row["key"] for row in self.results}
             missing = [key for key in self.task_keys if key not in recorded]
             if self.stop_requested:
                 self._skip(missing, "stopped", "已取消")
             elif fatal_error:
-                self._skip(missing, "unstarted", "任务初始化失败")
-            for watch_stop in window_watches:
-                watch_stop.set()
-            for capture in captures:
-                try:
-                    capture.close()
-                except Exception as exc:
-                    self.log.emit(f"截图会话关闭失败：{exc}")
+                self._skip(missing, "unstarted", fatal_error)
             self.runner = None
             self.current_key = ""
             if self.failures and not self.stop_requested and not fatal_error:

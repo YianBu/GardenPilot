@@ -13,11 +13,11 @@ from garden_pilot.sp.engine.daily_flow.frame_gate import FrameGate, read_frame
 from garden_pilot.sp.engine.daily_flow.modules import combat, energy_refill, training_combat_nav, training_targets, training_options
 from garden_pilot.sp.engine.daily_flow.modules.marker_walk import LAND, SLANT, SPEED, jump_forward
 from garden_pilot.sp.engine.daily_flow.modules.street_vision import watching
-from garden_pilot.sp.engine.daily_flow.modules.training_reward_walk import walk_reward
+from garden_pilot.sp.engine.daily_flow.modules.training_reward_walk import EDGE_TURN, RewardWalkLost, aim_units, bearing, walk_reward
 from garden_pilot.sp.engine.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from garden_pilot.sp.engine.daily_flow.modules.training_vision import Scene, _balance, _entry_balance, _read
 from garden_pilot.sp.engine.daily_flow.modules.training_reward_vision import (
-    GLOW_SHAPES, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key, take_label)
+    GLOW_SHAPES, UPPER_MARK_Y, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key, take_label)
 from garden_pilot.sp.engine.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from garden_pilot.sp.engine.daily_flow.ocr import read_region_words
@@ -547,12 +547,27 @@ def _retry_cta(frame, task):
         return None, None
     try:
         text = ''.join(read_region_words(frame, task, 1142,969,1288,1010))
+        if text != '再来一次':
+            return None, None
         fee = ''.join(read_region_words(frame, task, 1138,918,1291,954))
+        if re.fullmatch(r'消耗:?[.·]30', fee):
+            # 精力图标可能读成点号，再独立核对右侧数字。
+            if read_region_words(frame, task, 1240,918,1308,954) == ('30',):
+                return (1214, 989), 30
     except (RuntimeError, AttributeError):
         return None, None
-    if text == '再来一次' and re.fullmatch(r'消耗:?[-−]?30', fee):
+    if re.fullmatch(r'消耗:?[-−]?30', fee):
         return (1214, 989), 30
     return None, None
+
+
+def _double_badge_row(mark, y, bottom):
+    if mark('double', 575, y, 687, bottom, .84):
+        return True
+    # 首件角标被亮色图标背景吞掉时，复核同一排的两枚同形角标。
+    first = mark('double', 575, y, 687, bottom, .77)
+    second = mark('double', 723, y, 835, bottom, .77) if first else None
+    return bool(second and abs(second[0]-first[0]-148) <= 8 and abs(second[1]-first[1]) <= 5)
 
 
 def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None,
@@ -577,9 +592,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if mark('done', 838,185,1090,296,.84) or result_text('历练成功', (850,206,1070,268)):
         leave = mark('exit', 601,936,809,1037,.83) or result_text('退出历练', (601,936,809,1037))
         if leave and (mark('got', 895,253,1033,333) or result_text('获得', (895,253,1033,333))):
-            # 只找首件物品的角标。两种排布同时命中时不能确认倍率。
-            two_rows = mark('double', 575,410,687,492,.84)
-            one_row = mark('double', 575,494,687,576,.84)
+            # 两种排布同时命中时不能确认倍率。
+            two_rows = _double_badge_row(mark, 410, 492)
+            one_row = _double_badge_row(mark, 494, 576)
             if two_rows and one_row:
                 return unknown
             retry_point, label_cost = _retry_cta(frame, task) if in_run else (None, None)
@@ -658,6 +673,33 @@ def wait_for_clock(hit):
         return '计时仍在，已松键等候战斗提示恢复'
 
 
+REWARD_SEARCH_PAGES = frozenset(('reward_world', 'reward_search_world'))
+REWARD_FALLBACK_PAGES = REWARD_SEARCH_PAGES | {'reward_walk', 'reward_adjacent', 'reward_prompt', *TURNS}
+
+
+def reward_walk_fallback(task, error, sample, check_walk):
+    """GardenPilot：跟随宝箱丢标（RewardWalkLost）后重新取一帧，仍是奖励指引就交给近点对齐流程。
+
+    记录「历练领奖回退」诊断；新画面不是可接近的奖励指引时返回 None，由调用方保留原错误。"""
+    task.info_set('历练领奖回退', f'{error}；改用近点对齐流程')
+    check_walk()
+    fresh = sample(True)
+    return fresh if fresh.page in REWARD_FALLBACK_PAGES else None
+
+
+def turn_back_angle(view, *, right=True):
+    """有可靠宝箱方位时直接对准，丢标时只给有界补找的起始方向。"""
+    point = view.reward_marker or view.reward_edge
+    if point is None:
+        return 0.0, ('right' if right else 'left')
+    angle = bearing(view)
+    if abs(angle) < 3:
+        return 0.0, ('right' if right else 'left')
+    if view.reward_edge:
+        angle = max(-EDGE_TURN, min(EDGE_TURN, angle))
+    return angle, ('right' if angle > 0 else 'left')
+
+
 def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait, hold=None, charge=None):
     """Submit one already validated choice; an unknown result keeps the pending record.
 
@@ -718,7 +760,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         remaining_authorization = 60 if auto_rate and not single_only else limit
 
     reward = False
-    search_pages = {'reward_world', 'reward_search_world'}
+    search_pages = REWARD_SEARCH_PAGES
     search = SearchBudget()  # 本场战后补找共用；下一场重新调用 execute 时重算
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
@@ -727,6 +769,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         until = monotonic()+timeout
         last, seen = None, recoveries()
         stable_world = False
+        badge_missing = False
         while monotonic() < until:
             guard()
             view = sample(reward)
@@ -737,6 +780,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if limit == 30 and view.double_badge:
                     raise RuntimeError('单倍提交后出现双倍标记，需人工核对')
                 if limit == 60 and not view.double_badge:
+                    if not badge_missing:
+                        task.info_set('历练扣费核验', '已看到历练成功，正在复核双倍奖励角标')
+                        badge_missing = True
                     view = Scene()
             if view.page in accepted and _same_view(last, view):
                 if view.energy is not None:
@@ -759,6 +805,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             task.info_set('历练导航超时', f'{target}，等待 {"/".join(sorted(accepted))}，'
                                        f'最后画面 {last.page if last else "无"}')
             raise NavigationTimeout(reason)
+        if badge_missing:
+            raise RuntimeError('已看到历练成功，但双倍奖励角标未连续确认，保留待核验记录')
         raise RuntimeError(reason)
 
     def can_pay():
@@ -919,6 +967,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
         def movement(v):
             if v.page not in ('reward_walk','reward_adjacent') or v.reward_marker is None:
+                return None
+            if v.reward_distance is None and v.reward_marker[1] <= UPPER_MARK_Y:
                 return None
             dx = v.reward_marker[0]-960
             if abs(dx) < (NEAR_WIDE_PX if near.crossings else 65):
@@ -1148,6 +1198,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if view.page not in routes:
             return view
         moves = turns = recentered = 0
+        gate_confirmed = None
+        started = monotonic() if not reward else None
         last_walk = None
         turned_after_walk = False
         # 战后第一次接近前还没有转过：下一帧丢标时，也按指引所在一侧原地重读、继续补找。
@@ -1230,11 +1282,15 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 last_edge, edge_streak = None, 0
                 continue
             if view.page == prompt:
+                if moves and started is not None:
+                    task.info_set('历练入口确认', f'{moves} 步，{monotonic()-started:.1f} 秒，已看到进入提示')
                 return view
             check = check_budget if reward else guard
             check()
             journal.assert_clear()
-            fresh = sample(reward)
+            # 步后 wait 已在新画面上确认了两帧入口。页内无输入、无重连时直接使用这次确认。
+            fresh = view if gate_confirmed is not None and gate_confirmed == recoveries() else sample(reward)
+            gate_confirmed = None
             if not _same_view(view, fresh):
                 # 接近过程中 F 提示可能恰好出现，取消原移动，先确认新状态。
                 if (reward and settling and recent_turn and fresh.page != prompt
@@ -1357,9 +1413,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             # Keep the short final approach from a just-confirmed centered box.
             # An off-center target lost after a turn uses in-place reacquisition.
             can_search = reward and direction is not None and (turned_direction is not None or not can_step)
-            view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
+            # 非补找时每走一步/转一次都要重新确认两帧指引；慢帧或 OCR 慢时 3 秒只够采一两次，
+            # 放宽到 5 秒仍不发任何输入（01-02 08:47 实机：两次采样间隔约 1.4 秒，3 秒内没凑齐两帧）。
+            view = wait(routes, .64 if can_search else 5, allow_final_step=can_step,
                         search_fallback=can_search, allow_unread_search=can_search,
                         reason='未确认目标指引或交互提示，停止移动')
+            if not reward and view.page == walk:
+                gate_confirmed = recoveries()
             if can_search and view.page in search_pages | {'unknown'}:
                 view = reread()
             settling = can_search
@@ -1538,17 +1598,71 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         check_budget()
         journal.assert_clear()
 
-    marker = view.reward_marker or view.reward_edge
-    if marker:
-        check_walk()
-        check_turn(check_walk)
-    if marker and calibrated:
-        view = walk_reward(task, native, sample, check_walk, measure_turn, search, monotonic, marker)
-    else:
-        # 没量到转角时仍按原来的小步和上限逐次核对。
-        view = approach(view, 'reward_walk', 'reward_prompt')
-    send(view, True)
-    view = wait({'single','double'})
+    def walk_to_reward(view):
+        marker = view.reward_marker or view.reward_edge
+        upper = view.reward_marker is not None and view.reward_marker[1] <= UPPER_MARK_Y
+        if marker and (not view.reward_recovered or upper):
+            check_walk()
+
+            def measure_for_walk(check):
+                nonlocal calibrated
+                calibrated = bool(measure_turn(check))
+                return calibrated
+
+            try:
+                return walk_reward(task, native, sample, check_walk, measure_for_walk if measure_turn else None,
+                                   search, monotonic, marker,
+                                   rate_ready=calibrated is True, start_view=view)
+            except RewardWalkLost as error:
+                # 强光/特效/慢帧下跟随宝箱持续丢标时不直接判失败，改用旧的近点对齐流程再走一次。
+                fresh = reward_walk_fallback(task, error, sample, check_walk)
+                if fresh is None:
+                    raise
+                if fresh.page in search_pages:
+                    search.open_round('跟随宝箱丢标后重新补找')
+                    fresh = search_reward(fresh, reward_routes, TURNS.get(view.page, 'right_far'), initial=True)
+                return approach(fresh, 'reward_walk', 'reward_prompt')
+        # 只补读到弱标记时，按短步和上限逐次核对。
+        return approach(view, 'reward_walk', 'reward_prompt')
+
+    turn_backs = 0
+    while True:
+        if not (view.page == 'reward_prompt' and turn_backs > 0):
+            view = walk_to_reward(view)
+        send(view, True)
+        try:
+            view = wait({'single','double'})
+        except RuntimeError as exc:
+            if str(exc) != '未确认历练下一步，停止操作' or turn_backs >= 2:
+                raise
+            # 领奖交互没有打开结算页（常见于走过了宝箱）：先看 F 提示是否还在，
+            # 不在就按宝箱图标位置提示回头，重新对准、走近并核对交互提示，再试一次领取。
+            current = sample(True)
+            if current.page not in (*reward_routes, *search_pages, 'unknown'):
+                raise
+            turn_backs += 1
+            if current.page == 'reward_prompt':
+                task.info_set('历练导航', f'领奖提示仍在，重新发送 F（第 {turn_backs}/2 次）')
+                view = current
+                continue
+            right = turn_backs % 2 == 1
+            angle, direction = turn_back_angle(current, right=right)
+            if abs(angle) >= 3:
+                task.info_set('历练导航', f'领奖界面未出现，按宝箱图标位置回头 {angle:+.0f} 度（第 {turn_backs}/2 次）')
+                check_walk()
+                journal.assert_clear()
+                units = aim_units(max(-20000, min(20000, turn_rate.TURN.units(angle))), calibrated)
+                native.view_turn(units, check_walk)
+                task.sleep(turn_rate.SETTLE)
+                view = wait(reward_routes | search_pages, 6, reason='回头后未确认宝箱指引')
+            else:
+                view = (wait(reward_routes | search_pages, 6, reason='原地复核仍未确认宝箱指引')
+                        if current.page == 'unknown' else current)
+            if view.page in search_pages:
+                search.open_round('回头后未见奖励标记')
+                view = search_reward(view, reward_routes, direction, initial=True)
+            continue
+        break
     if view.energy is None:
         return '领奖页未读清当前精力，未提交领取'
     if not all_energy:

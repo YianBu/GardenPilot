@@ -6,6 +6,9 @@
 | --- | --- |
 | `ap_orders` | 刷新次数、材料不足和提交按钮 |
 | `ap_commission` | 剩余体力和宝箱倍率选择 |
+| `ap_potion_dialog`、`ap_potion_dialog_after` | 恢复原初之流弹窗（三张/两张道具、说明「凝萃原初水滴」/「原初水滴」、原初之流 16/137、取消/使用按钮） |
+| `ap_potion_detail`、`ap_potion_detail_max` | 凝萃原初水滴详情（拥有 2 个、输入框 1/2、MAX 与使用按钮） |
+| `ap_potion_reward` | 获得弹窗与大月卡领奖同款 `claim_popup` 模板匹配 |
 | `sp_parry`、`sp_battle_a`、`sp_battle_b` | 战斗状态、化解提示及两个反例 |
 | `sp_marker`、`sp_edge` | 视野内奖励坐标和右侧方向提示 |
 | `sp_coffee_heat` | 咖啡工坊 Step3 布粉：亮态「火候控制」按钮触发单次按住，暗态等待 |

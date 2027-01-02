@@ -116,6 +116,37 @@ class ChildSessionPanel(QWidget):
         )
         self.close_on_exit_check.setChecked(bool(settings.get("close_on_exit", True)))
         games_layout.addWidget(self.close_on_exit_check)
+        self.mute_audio_check = QCheckBox(
+            "静音子会话（不在主桌面播放子会话里的游戏声音）"
+        )
+        self.mute_audio_check.setChecked(bool(settings.get("mute_audio", True)))
+        self.mute_audio_check.setToolTip(
+            "只在子会话连接期间静音 GardenPilot 里的子会话声音；主桌面上的游戏和其他程序不受影响。"
+        )
+        games_layout.addWidget(self.mute_audio_check)
+        close_apps_row = QHBoxLayout()
+        close_apps_row.setSpacing(10)
+        close_apps_label = QLabel("在子会话中关闭")
+        close_apps_row.addWidget(close_apps_label)
+        self.close_apps_edit = QLineEdit()
+        self.close_apps_edit.setAccessibleName("在子会话中关闭的程序")
+        close_apps_label.setBuddy(self.close_apps_edit)
+        self.close_apps_edit.setText(
+            child_session.format_close_apps(settings.get("close_apps"))
+        )
+        self.close_apps_edit.setPlaceholderText("留空则不关闭任何程序")
+        self.close_apps_edit.setClearButtonEnabled(True)
+        self.close_apps_edit.setToolTip(
+            "程序名用逗号分隔，不写 .exe 会自动补全；只在子会话里关闭，不影响主桌面。"
+        )
+        close_apps_row.addWidget(self.close_apps_edit, 1)
+        games_layout.addLayout(close_apps_row)
+        close_apps_hint = QLabel(
+            "运行器在子会话内持续检查这些启动程序。用逗号分隔；留空则停止按名单清理。"
+        )
+        close_apps_hint.setObjectName("hint")
+        close_apps_hint.setWordWrap(True)
+        games_layout.addWidget(close_apps_hint)
         save_row = QHBoxLayout()
         save_row.setSpacing(10)
         self.save_button = QPushButton("保存子会话设置")
@@ -176,6 +207,8 @@ class ChildSessionPanel(QWidget):
         return {
             "elevate": self.elevate_check.isChecked(),
             "close_on_exit": self.close_on_exit_check.isChecked(),
+            "mute_audio": self.mute_audio_check.isChecked(),
+            "close_apps": child_session.parse_close_apps(self.close_apps_edit.text()),
         }
 
     def apply_settings(self, settings: dict) -> None:
@@ -183,6 +216,12 @@ class ChildSessionPanel(QWidget):
             self.elevate_check.setChecked(bool(settings["elevate"]))
         if "close_on_exit" in (settings or {}):
             self.close_on_exit_check.setChecked(bool(settings["close_on_exit"]))
+        if "mute_audio" in (settings or {}):
+            self.mute_audio_check.setChecked(bool(settings["mute_audio"]))
+        if "close_apps" in (settings or {}):
+            self.close_apps_edit.setText(
+                child_session.format_close_apps(settings["close_apps"])
+            )
 
     def set_status(self, message: str, error: bool = False) -> None:
         self.status_label.setText(str(message))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 NTE_DAILY_STEPS = {
-    "nte_daily": "claim",
+    "nte_claim_daily": "claim",
     "nte_coffee": "coffee",
     "nte_store": "store",
     "nte_cinema": "cinema",
@@ -20,7 +20,7 @@ NTE_DAILY_ORDER = (
     "nte_anomaly_domain",
     "nte_hunter",
     "nte_coffee",
-    "nte_daily",
+    "nte_claim_daily",
     "nte_cinema",
     "nte_gift",
     "nte_store",

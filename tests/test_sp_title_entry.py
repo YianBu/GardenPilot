@@ -90,6 +90,68 @@ class InstallTaskEntryTest(unittest.TestCase):
         self.assertTrue(_task_needs_title_entry(task))
 
 
+class UpdateRestartDialogTest(unittest.TestCase):
+    @staticmethod
+    def _box(name, x, y, width, height):
+        return types.SimpleNamespace(name=name, x=x, y=y, width=width, height=height)
+
+    def test_detects_update_complete_restart_prompt(self):
+        boxes = [
+            self._box("提示", 900, 370, 120, 40),
+            self._box("更新已完成，请重新启动游戏", 710, 516, 500, 40),
+            self._box("确认", 900, 690, 120, 44),
+        ]
+        self.assertEqual(title_entry.update_restart_target(boxes), (960, 712))
+
+    def test_requires_update_text_and_single_confirm_button(self):
+        body = self._box("更新已完成，请重新启动游戏", 710, 516, 500, 40)
+        confirm = self._box("确认", 900, 690, 120, 44)
+        self.assertIsNone(title_entry.update_restart_target(
+            [body, self._box("取消", 900, 690, 120, 44)]))
+        self.assertIsNone(title_entry.update_restart_target([body]))
+        self.assertIsNone(title_entry.update_restart_target([confirm]))
+        self.assertIsNone(title_entry.update_restart_target(
+            [body, confirm, self._box("确认", 1000, 690, 120, 44)]))
+        self.assertIsNone(title_entry.update_restart_target([]))
+
+
+class UpdateRestartRuntimeTest(unittest.TestCase):
+    def test_waits_for_old_window_and_relaunches_when_game_stays_closed(self):
+        from garden_pilot.sp import runtime
+
+        old = mock.Mock(hwnd=100)
+        windows = iter([old, None, None])
+        with (mock.patch.object(runtime, "find_game_window", side_effect=lambda *_: next(windows)),
+              mock.patch.object(runtime.time, "sleep"),
+              mock.patch("garden_pilot.sp.launcher.launch_sp", return_value=True) as launch):
+            self.assertTrue(runtime._wait_after_update_restart(mock.Mock(), lambda: False, 100))
+        launch.assert_called_once()
+
+    def test_auto_restarted_new_window_is_reused_without_relaunch(self):
+        from garden_pilot.sp import runtime
+
+        old = mock.Mock(hwnd=100)
+        new = mock.Mock(hwnd=200, client_rect=mock.Mock(return_value=(1920, 1080)))
+        windows = iter([old, new, new, new])
+        with (mock.patch.object(runtime, "find_game_window", side_effect=lambda *_: next(windows)),
+              mock.patch.object(runtime.time, "sleep"),
+              mock.patch("garden_pilot.sp.launcher.launch_sp", return_value=True) as launch):
+            self.assertTrue(runtime._wait_after_update_restart(
+                mock.Mock(), lambda: False, 100, settle=0.0))
+        launch.assert_not_called()
+
+    def test_unchanged_window_is_retried_after_timeout(self):
+        from garden_pilot.sp import runtime
+
+        old = mock.Mock(hwnd=100)
+        with (mock.patch.object(runtime, "find_game_window", return_value=old),
+              mock.patch.object(runtime.time, "sleep"),
+              mock.patch("garden_pilot.sp.launcher.launch_sp", return_value=True) as launch):
+            self.assertTrue(runtime._wait_after_update_restart(
+                mock.Mock(), lambda: False, 100, timeout=0.05))
+        launch.assert_not_called()
+
+
 class LauncherGuardTests(unittest.TestCase):
     def test_focus_loss_before_mouse_down_rescans_button_without_relaunch(self):
         event = mock.Mock()

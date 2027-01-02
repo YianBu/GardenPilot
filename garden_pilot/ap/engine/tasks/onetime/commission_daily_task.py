@@ -11,11 +11,13 @@ import numpy as np
 from gpcore import CannotFindException, find_boxes_by_name
 
 from garden_pilot.ap.engine.combat import Combat
+from garden_pilot.ap.engine.combat.flash_defense import FlashDefenseSettings
 from garden_pilot.ap.engine.core.base_game_task import BaseGameTask
 from garden_pilot.ap.engine.core.detector.ocr_detector import OcrDetector, restore_ocr_slash
 from garden_pilot.ap.engine.data.feature_list import FeatureList
 from garden_pilot.ap.engine.data.page import (
     Page,
+    page_claim_popup,
     page_commission_daily_boss,
     page_commission_daily_equipment,
     page_commission_daily_material,
@@ -23,7 +25,7 @@ from garden_pilot.ap.engine.data.page import (
 )
 from garden_pilot.ap.engine.icons import Icons
 from garden_pilot.ap.engine.image.button_detector import ButtonThresholds
-from garden_pilot.ap.engine.image.combat_hud import battle_visible
+from garden_pilot.ap.engine.image.combat_hud import battle_visible, target_direction_indicator
 from garden_pilot.ap.engine.interaction.mouse import InputFocusError
 from garden_pilot.ap.engine._paths import ASSETS_DIR
 
@@ -68,12 +70,61 @@ COMMISSION_PAGES = {
 MAX_CLAIM_MULTIPLIER = 3
 # 没打过的副本没有自动战斗选项：进入后返回该标记，由脚本走位/战斗并交互开宝箱。
 AUTO_UNAVAILABLE = "unavailable"
-# 脚本自动战斗沿用上游自动战斗的默认证据阈值（不提供配置）：
-# 入战红条灵敏度 100%、脱战红条灵敏度 70%、填充要求 55%，倒计时检测开启。
-AUTO_COMBAT_RED_THRESHOLD = 1.0
-AUTO_COMBAT_EXIT_RED_THRESHOLD = 0.7
-AUTO_COMBAT_BAR_FILL = 0.55
-AUTO_COMBAT_DETECT_TIMER = True
+# 体力不够一次但仍要去详情页用限时体力药：用后仍不足时返回该标记，不点单人挑战。
+POWER_INSUFFICIENT = "power_insufficient"
+# 限时体力药「凝萃原初水滴」流程（1920x1080 实测相对坐标）：
+# 委托详情页点右上角体力「+」打开「恢复原初之流」弹窗；逐个点道具卡片并核对底部说明为
+# 「使用【凝萃原初水滴】恢复 60 点原初之流」后才点「使用」进入道具详情；详情页点 MAX 并
+# 核对输入框数量与拥有数量一致后再点「使用」，出现「获得」弹窗（与大月卡领奖同款）时沿用
+# handle_claim_popup 点底部空白处关闭；回到「恢复原初之流」弹窗点「取消」继续原委托流程。
+STAMINA_PLUS_POINT = (0.9297, 0.0412)
+LIMITED_POTION_NAME = re.compile(r"凝[萃翠粹]原初水滴")
+POTION_DIALOG_HEADER_BOX = (0.19, 0.25, 0.35, 0.31)
+POTION_DIALOG_COUNTS_BOX = (0.30, 0.47, 0.70, 0.53)
+POTION_ITEM_CLICK_Y = 490 / 1080
+# 道具行居中排布（1~3 张）；数量 OCR 缺失时按实测格点兜底，点击卡片只会切换选中，安全。
+POTION_SLOT_FALLBACK_CENTERS = tuple(x / 1920 for x in (792.0, 873.5, 955.0, 1036.5, 1118.0))
+POTION_DIALOG_DESC_BOX = (0.35, 0.54, 0.68, 0.61)
+POTION_DIALOG_BUTTONS_BOX = (0.48, 0.64, 0.83, 0.73)
+POTION_DIALOG_POWER_BOX = (0.915, 0.015, 0.985, 0.07)
+POTION_MAIN_USE_POINT = (0.7273, 0.6921)
+POTION_MAIN_CANCEL_POINT = (0.5724, 0.6926)
+POTION_DETAIL_TITLE_BOX = (0.40, 0.315, 0.60, 0.39)
+POTION_DETAIL_OWNED_BOX = (0.19, 0.305, 0.27, 0.365)
+POTION_DETAIL_INPUT_BOX = (0.485, 0.605, 0.575, 0.665)
+POTION_DETAIL_MAX_BOX = (0.59, 0.61, 0.65, 0.66)
+POTION_DETAIL_USE_BOX = (0.63, 0.60, 0.80, 0.675)
+POTION_DETAIL_MAX_POINT = (0.6187, 0.639)
+POTION_DETAIL_USE_POINT = (0.7112, 0.6333)
+POTION_DETAIL_CLOSE_POINT = (0.8073, 0.3176)
+# 「获得」弹窗底部「点击下方空白处关闭」：模板漏判时用 OCR 兜底识别同一领取弹窗。
+POTION_REWARD_HINT_BOX = (0.43, 0.72, 0.57, 0.78)
+# 进本后等待自动战斗图标出现的宽限秒数：刚切场景时右上角 F1 图标可能比左上角目标文字晚淡入，
+# 立即判定会把已解锁托管的副本误判成未通关副本；宽限内继续逐帧检测图标。
+AUTO_OPTION_GRACE_SECONDS = 2.0
+# 脚本自动战斗（GardenPilot 杂项页「自动战斗」配置，默认值与上游 AutoCombatTask 一致）：
+# 入战红条灵敏度 100%、脱战红条灵敏度 70%、填充要求 55%，倒计时检测开启；
+# 红光闪避 / 黄光弹反关闭，闪光采样 60Hz，按键 lshift / mouse_right。
+AUTO_COMBAT_DEFAULTS: dict[str, object] = {
+    "自动战斗红光闪避": False,
+    "自动战斗黄光弹反": False,
+    "自动战斗闪光采样频率": 60,
+    "自动战斗红光闪避键": "lshift",
+    "自动战斗黄光弹反键": "mouse_right",
+    "自动战斗红条灵敏度": 100,
+    "自动战斗红条填充要求": 55,
+    "自动战斗脱战红条灵敏度": 70,
+    "自动战斗脱战红条填充要求": 55,
+    "自动战斗倒计时检测": True,
+}
+# 整数阈值范围：键 -> (下限, 上限)，与上游 AutoCombatTask 的 config_type 一致。
+AUTO_COMBAT_INT_RANGES: dict[str, tuple[int, int]] = {
+    "自动战斗闪光采样频率": (1, 120),
+    "自动战斗红条灵敏度": (50, 200),
+    "自动战斗红条填充要求": (10, 100),
+    "自动战斗脱战红条灵敏度": (30, 200),
+    "自动战斗脱战红条填充要求": (30, 100),
+}
 # 跳过剧情/动画：右上角跳过图标后的确认弹窗与剧情梗概复选框（与跳剧情触发任务一致）。
 SKIP_REMEMBER_BOX = (0.36, 0.497, 0.48, 0.53)
 SKIP_CONFIRM_BOX = (0.5755, 0.5935, 0.5979, 0.6352)
@@ -96,13 +147,21 @@ CHEST_DETOUR_SECONDS = 2.0
 CHEST_DETOUR_MOVE_DURATION = 1.0
 CHEST_DETOUR_SIDE_TRIES = 3
 CHEST_APPROACH_SESSION_GAP = 5.0
-# 标记落在屏幕底部或左右边缘表示目标在身后/画面外（方向指示）：先用鼠标把视角转向
-# 宝箱，面向宝箱后再走，否则会一直朝空气墙跑。实测约 90° 需要 1170 鼠标计数，每次转
-# 一小段，下一帧重新读标记位置，转到宝箱出现在画面里再恢复走位。
+# 标记落在屏幕底部或左右边缘表示目标在身后/画面外（方向指示）：原地用鼠标把视角转向
+# 宝箱。实测约 1170 鼠标计数 ≈ 90°；每步转约 60°（780 计数）、间隔 0.15 秒，
+# 比原来的 390 计数/0.25 秒更快把宝箱转回画面。
 CHEST_MARKER_BEHIND_Y = 0.62
 CHEST_MARKER_EDGE_X = 0.06
-CHEST_CAMERA_TURN_COUNTS = 390
-CHEST_CAMERA_LOOK_INTERVAL = 0.25
+CHEST_CAMERA_TURN_COUNTS = 780
+CHEST_CAMERA_LOOK_INTERVAL = 0.15
+# 标记已在画面内但偏左/偏右时，不再按 W+A / W+D 斜着往前走：先原地按偏离中心的幅度
+# 比例转视角（约 1170 计数 ≈ 90°，取 1.45 倍比例让每步收敛更快；最小 120 计数约 9°，
+# 最大 1000 计数约 77°），每 0.1 秒一步，把宝箱标记转到屏幕中间后再直走 W 靠近。
+CHEST_MARKER_CENTER_TOLERANCE = 0.055
+CHEST_TURN_GAIN = 1700
+CHEST_TURN_MIN_COUNTS = 120
+CHEST_TURN_MAX_COUNTS = 1000
+CHEST_TURN_INTERVAL = 0.1
 # 调视角后标记 4 秒不动说明鼠标位移没生效（或转了 20 秒还没把目标转到画面里）：
 # 退回键盘转身（偏左按 W+D、偏右按 W+A，8 秒没转出来换边）。
 CHEST_LOOK_STALL_SECONDS = 4.0
@@ -111,6 +170,18 @@ CHEST_TURN_FLIP_SECONDS = 8.0
 # 没有自动战斗选项的副本兜底（未通关副本及以后新增的无托管副本共用）：
 # 脱战后目标文字变为「打开宝箱，领取任务奖励」才算胜利；整场都显示的「击败当前敌人/完成委托」不算。
 DUNGEON_REWARD_TERMS: tuple[str, ...] = ("宝箱", "领取", "结算", "开启宝箱", "打开宝箱")
+# 目标文字里表示还要继续战斗的词：脱战后没有胜利目标时，据此主动寻找敌人。
+BATTLE_OBJECTIVE_TERMS: tuple[str, ...] = ("击败", "敌人", "波次", "首领")
+# 脚本战斗脱战且画面内没有战斗证据（小怪在屏幕外或下一波还没靠近）时的主动搜寻：
+# 屏幕左右侧出现白色四角星方向指示（长尖角指向画面外目标）时朝指示方向转视角；没有指示时
+# 原地持续转动视角扫视四周，并周期性中键尝试锁定目标，把敌人带回画面交给 Combat；
+# 进入战斗（combat_once 返回 True）后停止搜寻。视角标定与宝箱调视角一致（约 1170 计数 ≈ 90°），
+# 每步约 60°（780 计数）、0.12~0.15 秒一步，比原来的 390 计数/0.25~0.4 秒转得更快更多。
+SEEK_TURN_COUNTS = 780
+SEEK_TURN_INTERVAL = 0.15
+SEEK_TURN_GUIDED_INTERVAL = 0.12
+SEEK_TURN_DIRECTION = 1
+SEEK_LOCK_INTERVAL = 1.5
 # 打开宝箱弹窗底部两个按钮的文字区（「✕ 不领取结算」「✓ 领取结算」）：OCR 读到按钮文字
 # 才认为弹窗真的打开，避免战斗结束瞬间、过场或背景里的深色区域被按钮检测器误判。
 CHEST_DIALOG_BUTTONS_BOX = (0.470, 0.655, 0.820, 0.730)
@@ -240,6 +311,8 @@ class CommissionDailyTask(BaseGameTask):
         BOSS_ROTATION_START_KEY: "",
         BOSS_ROTATION_STATE_KEY: "",
         DIFFICULTY_KEY: 0,
+        # GardenPilot 杂项页「自动战斗」配置：脚本战斗的入战 / 脱战证据与闪光防御。
+        **AUTO_COMBAT_DEFAULTS,
     }
     # 与 sub_task_default_config 同键的说明文案
     sub_task_config_description: ClassVar[dict] = {
@@ -361,33 +434,49 @@ class CommissionDailyTask(BaseGameTask):
             return power if power <= 300 else None
         return None
 
+    # 领取后是否核对体力扣费差额；固定单次消耗的任务可关闭（领奖即记一次）。
+    _verify_claim_debit: ClassVar[bool] = True
+
     def _record_balance(self, power):
         # 开箱、返回按钮都可能连续出现。只在再次读到关卡余额且已扣体力后计入一场。
         if self._pending_claim is not None:
             before, multiplier, cost = self._pending_claim
-            # 短暂结算窗口允许跨过一次自然恢复。须连续两次读到同一笔可解释的扣费。
-            delta = before - power
-            actual = next((n for n in range(1, multiplier + 1) if n * cost - delta in (0, 1)), None)
-            if actual is None:
+            if not self._verify_claim_debit:
+                # 不核对扣费差额：确认领取即记录一次结算。
                 self._claim_candidate = None
-                if power >= before:
+                self._multipliers.append(multiplier)
+                stage = getattr(self, "_pending_stage", "") or self.commission_name
+                stage_multipliers = getattr(self, "_stage_multipliers", None)
+                if not isinstance(stage_multipliers, dict):
+                    stage_multipliers = self._stage_multipliers = {}
+                stage_multipliers.setdefault(stage, []).append(multiplier)
+                self._pending_claim = None
+                if ctx := vars(self).get("queue_context"):
+                    ctx.pending_review = ""
+            else:
+                # 短暂结算窗口允许跨过一次自然恢复。须连续两次读到同一笔可解释的扣费。
+                delta = before - power
+                actual = next((n for n in range(1, multiplier + 1) if n * cost - delta in (0, 1)), None)
+                if actual is None:
+                    self._claim_candidate = None
+                    if power >= before:
+                        return
+                    raise RuntimeError(f"委托领取待核验：体力 {before} → {power}，与单价 {cost} 不符，停止入场。")
+                if getattr(self, "_claim_candidate", None) != power:
+                    self._claim_candidate = power
                     return
-                raise RuntimeError(f"委托领取待核验：体力 {before} → {power}，与单价 {cost} 不符，停止入场。")
-            if getattr(self, "_claim_candidate", None) != power:
-                self._claim_candidate = power
-                return
-            self._claim_candidate = None
-            if actual != multiplier:
-                self.log_warning(f"选择 {multiplier} 倍后体力从 {before} 变为 {power}，按 {actual} 倍记录")
-            self._multipliers.append(actual)
-            stage = getattr(self, "_pending_stage", "") or self.commission_name
-            stage_multipliers = getattr(self, "_stage_multipliers", None)
-            if not isinstance(stage_multipliers, dict):
-                stage_multipliers = self._stage_multipliers = {}
-            stage_multipliers.setdefault(stage, []).append(actual)
-            self._pending_claim = None
-            if ctx := vars(self).get("queue_context"):
-                ctx.pending_review = ""
+                self._claim_candidate = None
+                if actual != multiplier:
+                    self.log_warning(f"选择 {multiplier} 倍后体力从 {before} 变为 {power}，按 {actual} 倍记录")
+                self._multipliers.append(actual)
+                stage = getattr(self, "_pending_stage", "") or self.commission_name
+                stage_multipliers = getattr(self, "_stage_multipliers", None)
+                if not isinstance(stage_multipliers, dict):
+                    stage_multipliers = self._stage_multipliers = {}
+                stage_multipliers.setdefault(stage, []).append(actual)
+                self._pending_claim = None
+                if ctx := vars(self).get("queue_context"):
+                    ctx.pending_review = ""
         self._entry_power = power
         self.daily_summary = self._summary_text(power)
         self.info["委托每日结算"] = self.daily_summary
@@ -415,6 +504,14 @@ class CommissionDailyTask(BaseGameTask):
                 self._record_balance(power)
                 if self._pending_claim is None:
                     return power
+
+    def _claim_multiplier(self, power: int, cost: int) -> int:
+        """本次领取的倍率；普通委托按体力取 1~3 倍，固定单倍任务可覆盖为 1。"""
+        return _reward_multiplier(power, cost)
+
+    def _claim_info_text(self, multiplier: int, cost: int) -> str:
+        """写入 info 与日志的领取说明。"""
+        return f"{multiplier} 倍，消耗 {multiplier * cost} 体力"
 
     def _chest_action(self, frame, claim, cost, *, power=None):
         """每帧只决定一次点击。展开、选倍数、确认领取分别使用新帧。"""
@@ -686,16 +783,25 @@ class CommissionDailyTask(BaseGameTask):
         self._chest_dist_last = value
         return value
 
+    @staticmethod
+    def _chest_center_counts(error: float) -> int:
+        """按宝箱标记偏离屏幕中心的幅度计算单步转视角的鼠标计数（偏离越大转得越多）。"""
+        return max(
+            CHEST_TURN_MIN_COUNTS,
+            min(CHEST_TURN_MAX_COUNTS, int(round(abs(error) * CHEST_TURN_GAIN))),
+        )
+
     def _approach_chest(self, frame) -> bool:
-        """没有自动战斗选项时走向宝箱标记：按标记位置走位并定期按 F。
+        """没有自动战斗选项时走向宝箱标记：先转视角把标记对到屏幕中间，再直走按 F。
 
         标记有两种形态：
-        * 画面内的位置标记（在宝箱上方，y 较小）：偏左按 W+A、偏右按 W+D、居中按 W。
-          标记下方显示距离（如 34m），约 3 秒没有减少视为被地形挡住：朝一侧斜向绕路
-          一段再继续朝宝箱走；同一侧连续多次绕路仍没进展时换另一侧。
+        * 画面内的位置标记（在宝箱上方，y 较小）：偏左/偏右时原地用鼠标转视角把标记
+          转到屏幕中间（按偏离幅度比例给步幅，偏得越多转得越多），居中后按 W 直走靠近；
+          中途标记再偏就停下继续转视角。标记下方显示距离（如 34m），约 3 秒没有减少
+          视为被地形挡住：朝一侧斜向绕路一段再继续；同一侧连续多次没进展时换另一边。
         * 屏幕底部或左右边缘的方向指示（目标在身后/画面外）：不能朝前走（会一直顶
           空气墙）。先原地用鼠标把视角转向宝箱（偏左的左转、偏右的右转），把宝箱转到
-          画面里再走；若调视角后标记迟迟不动（鼠标位移未生效），退回键盘转身。
+          画面里再居中直走；若调视角后标记迟迟不动（鼠标位移没生效），退回键盘转身。
         """
         now = self.active_time()
         if now - getattr(self, "_chest_call_at", -1e9) > CHEST_APPROACH_SESSION_GAP:
@@ -761,14 +867,25 @@ class CommissionDailyTask(BaseGameTask):
                 last_x = getattr(self, "_chest_last_marker_x", None)
                 if last_x is None or now - getattr(self, "_chest_marker_seen_at", -1e9) > 8.0:
                     return False
-                # 绕路或调视角后宝箱标记暂时不在画面里：朝它消失的方向转回去。
-                keys = ["w", "a"] if last_x < 0.5 else ["w", "d"]
+                # 绕路或调视角后宝箱标记暂时不在画面里：原位朝它消失的方向转回视角找它，不盲走。
+                if now >= getattr(self, "_chest_look_at", 0.0):
+                    side = -1 if last_x < 0.5 else 1
+                    self.active_and_send_mouse_delta(side * CHEST_CAMERA_TURN_COUNTS, 0)
+                    self._chest_look_at = now + CHEST_CAMERA_LOOK_INTERVAL
+                return True
+            elif abs(marker[0] - 0.5) > CHEST_MARKER_CENTER_TOLERANCE:
+                # 宝箱标记还偏左/偏右：先原地转视角把标记对到屏幕中间，转完再直走，
+                # 不要边斜走边追标记。转向期间不做「被挡住」判定与绕路。
+                self._chest_best_at = now
+                self._chest_detour_until = 0.0
+                if now >= getattr(self, "_chest_look_at", 0.0):
+                    error = 0.5 - marker[0]
+                    side = -1 if error > 0 else 1
+                    self.active_and_send_mouse_delta(side * self._chest_center_counts(error), 0)
+                    self._chest_look_at = now + CHEST_TURN_INTERVAL
+                return True
             else:
                 keys = ["w"]
-                if marker[0] < 0.44:
-                    keys = ["w", "a"]
-                elif marker[0] > 0.56:
-                    keys = ["w", "d"]
                 if now >= getattr(self, "_chest_dist_at", -1e9) + CHEST_DISTANCE_INTERVAL:
                     self._chest_dist_at = now
                     dist = self._read_chest_distance(frame, marker)
@@ -809,31 +926,104 @@ class CommissionDailyTask(BaseGameTask):
             self._chest_move_at = self.active_time() + 0.2
         return True
 
-    # ── 脚本自动战斗（上游「自动战斗」默认参数） ──
-    def _auto_combat_evidence(self, red_threshold: float) -> bool:
+    # ── 脚本自动战斗（杂项页「自动战斗」配置，默认值与上游自动战斗一致） ──
+    def _auto_combat_options(self) -> dict[str, object]:
+        """读取自动战斗配置；缺失或越界时回落到上游默认值。"""
+        options: dict[str, object] = {}
+        for key, default in AUTO_COMBAT_DEFAULTS.items():
+            value = self._sub_task_cfg(key, default)
+            if key in AUTO_COMBAT_INT_RANGES:
+                low, high = AUTO_COMBAT_INT_RANGES[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    value = default
+                options[key] = max(low, min(high, int(value)))
+            elif isinstance(default, bool):
+                options[key] = bool(value) if isinstance(value, (bool, int)) else default
+            else:
+                text = value.strip() if isinstance(value, str) else ""
+                options[key] = text or default
+        return options
+
+    @staticmethod
+    def _evidence_thresholds(options: dict[str, object], *, exit_: bool = False) -> tuple[float, float, bool]:
+        red_key = "自动战斗脱战红条灵敏度" if exit_ else "自动战斗红条灵敏度"
+        fill_key = "自动战斗脱战红条填充要求" if exit_ else "自动战斗红条填充要求"
+        return (
+            max(0.1, int(options[red_key]) / 100.0),
+            max(0.0, min(1.0, int(options[fill_key]) / 100.0)),
+            bool(options["自动战斗倒计时检测"]),
+        )
+
+    def _auto_combat_evidence(self, red_threshold: float, bar_fill: float, detect_timer: bool) -> bool:
         return battle_visible(
             self.frame,
-            bar_threshold=AUTO_COMBAT_BAR_FILL,
+            bar_threshold=bar_fill,
             red_threshold=red_threshold,
-            detect_timer=AUTO_COMBAT_DETECT_TIMER,
+            detect_timer=detect_timer,
+        )
+
+    def _auto_combat_flash_settings(self) -> FlashDefenseSettings:
+        options = self._auto_combat_options()
+        dodge = bool(options["自动战斗红光闪避"])
+        parry = bool(options["自动战斗黄光弹反"])
+        return FlashDefenseSettings(
+            enabled=dodge or parry,
+            dodge_enabled=dodge,
+            parry_enabled=parry,
+            sample_hz=int(options["自动战斗闪光采样频率"]),
+            dodge_key=str(options["自动战斗红光闪避键"]),
+            parry_key=str(options["自动战斗黄光弹反键"]),
         )
 
     def _new_auto_combat(self) -> Combat:
-        """创建脚本自动战斗：默认入战/脱战证据，入场自动锁定目标，并衔接跳过动画。"""
+        """创建脚本自动战斗：按杂项页配置的入战 / 脱战证据与闪光防御，入场自动锁定目标，并衔接跳过动画。"""
+        options = self._auto_combat_options()
+        entry_red, entry_fill, detect_timer = self._evidence_thresholds(options)
+        exit_red, exit_fill, _ = self._evidence_thresholds(options, exit_=True)
         return Combat(
             self,
-            battle_visible=lambda: self._auto_combat_evidence(AUTO_COMBAT_RED_THRESHOLD),
-            keep_battle_visible=lambda: self._auto_combat_evidence(AUTO_COMBAT_EXIT_RED_THRESHOLD),
+            battle_visible=lambda: self._auto_combat_evidence(entry_red, entry_fill, detect_timer),
+            keep_battle_visible=lambda: self._auto_combat_evidence(exit_red, exit_fill, detect_timer),
             interrupt_action=lambda: self._handle_skip_animation(self.frame),
+            flash_settings=self._auto_combat_flash_settings,
             auto_lock_by_default=True,
         )
 
+    def _seek_battle_target(self, frame=None) -> None:
+        """脚本战斗脱战且画面里没有战斗证据（敌人可能在画面外）时主动寻找敌人。
+
+        画面左右两侧出现白色四角星方向指示时（长尖角指向屏幕外目标），朝指示方向转动视角；
+        没有指示时原地持续转动视角扫视四周（每步约 30°，比盲目前进更容易把敌人带回画面），
+        并周期性中键尝试锁定最近目标；输入按各自间隔节流，不阻塞调用方的逐帧循环。
+        游戏窗口不在前台时抛 InputFocusError 交给调用方提示。
+        """
+        now = self.active_time()
+        direction = target_direction_indicator(frame) if frame is not None else None
+        if not getattr(self, "_seek_announced", False):
+            self._seek_announced = True
+            self.log_info(
+                "脚本战斗：按方向指示转动视角寻找敌人。"
+                if direction is not None
+                else "脚本战斗：画面内暂无战斗目标，转动视角寻找敌人。"
+            )
+        if now >= getattr(self, "_seek_turn_at", 0.0):
+            side = direction if direction is not None else SEEK_TURN_DIRECTION
+            self.active_and_send_mouse_delta(side * SEEK_TURN_COUNTS, 0)
+            self._seek_turn_at = now + (
+                SEEK_TURN_GUIDED_INTERVAL if direction is not None else SEEK_TURN_INTERVAL
+            )
+        if now >= getattr(self, "_seek_lock_at", 0.0):
+            self.middle_click(name="seek target", down_time=0.05, after_sleep=0.1)
+            self._seek_lock_at = now + SEEK_LOCK_INTERVAL
+
     def _fight_commission(self, objective_bounds=COMMISSION_OBJECTIVE_BOX):
-        """没有自动战斗选项时的保底脚本战斗：走位、战斗，脱战后按胜利条件返回。
+        """脚本战斗（无自动战斗选项的兜底 / 「使用游戏内自动战斗」关闭时的脚本战斗）。
 
         脱战后看到宝箱目标标记、「打开宝箱」弹窗，或目标文字变为「打开宝箱，领取任务奖励」
         等（宝箱/领取）即算胜利，交给结算阶段走位开箱。关卡里整场都显示的
-        「挑战目标：击败当前敌人 / 完成委托」不能当作胜利条件。
+        「挑战目标：击败当前敌人 / 完成委托」不能当作胜利条件；目标是击败敌人/波次但画面里
+        没有血条等战斗证据（小怪在屏幕外或下一波还没靠近）时，原地转动视角并尝试锁定敌人，
+        不原地站桩也不盲目前进。战斗使用的闪避 / 弹反与判定阈值来自「杂项」页，两条脚本战斗路径共用。
         """
         combat = self._new_auto_combat()
         time_out = 480
@@ -842,6 +1032,10 @@ class CommissionDailyTask(BaseGameTask):
         objective_box = self.box_of_screen(*objective_bounds)
         investigate = self.lang.commission.matchers_for_all_locales("investigate_objective")
         reward = self.lang.commission.matchers_for_all_locales("reward_objective")
+        self._seek_announced = False
+        self._seek_turn_at = 0.0
+        self._seek_lock_at = 0.0
+        combat_seen = False
         for frame in self.loop(time_out):
             if frame is None or self.is_loading_screen(frame):
                 continue
@@ -859,27 +1053,47 @@ class CommissionDailyTask(BaseGameTask):
             try:
                 if combat.combat_once(raise_if_not_found=False):
                     # 换波和演出也可能短暂脱战，下一帧再核对目标。
+                    combat_seen = True
+                    self._seek_announced = False
                     continue
                 if self.find_chest_marker(frame) is not None:
                     # 首领已击败：场地里出现「打开宝箱」目标标记。
+                    self.log_info("脚本战斗：出现宝箱目标标记，结束战斗。")
                     return
                 if self._chest_dialog_buttons(frame)[0] is not None:
                     # 开箱弹窗已经打开（例如用户已按 F），直接交给结算阶段。
+                    self.log_info("脚本战斗：开箱弹窗已打开，结束战斗。")
                     return
                 objective = self.ocr(box=objective_box, frame=frame)
                 text = "".join(str(getattr(box, "name", "") or "") for box in objective)
                 if find_boxes_by_name(objective, reward) or any(term in text for term in DUNGEON_REWARD_TERMS):
+                    self.log_info(f"脚本战斗：目标变为「{text.strip()[:30]}」，结束战斗。")
                     return
                 if find_boxes_by_name(objective, investigate) or any(
                     term in text for term in ("前往调查", "调查")
                 ):
                     progress = _fraction_pair(text)
                     if progress is not None and progress[1] > 0 and progress[0] >= progress[1]:
-                        # 目标进度已满（如 1/1），停止前进，交给结算阶段找宝箱/领奖界面。
-                        return
+                        if combat_seen:
+                            # 打完一场后目标回到「前往调查 1/1」：停止前进，交给结算阶段找宝箱/领奖界面。
+                            self.log_info("脚本战斗：调查进度已满，结束战斗。")
+                            return
+                        # 还没打过（刚走到调查点）：不当作胜利，继续前进等待敌人出现。
+                        self.send_key("w", down_time=0.6)
+                        continue
                     self.send_key("w", down_time=0.6)
+                    continue
+                if any(term in text for term in BATTLE_OBJECTIVE_TERMS):
+                    # 目标是击败敌人 / 波次，但画面里没有血条等战斗证据（小怪在屏幕外或
+                    # 下一波还没靠近）：有白色方向指示就朝指示方向转视角，否则原地转视角扫视，
+                    # 并尝试锁定敌人，避免原地站桩。
+                    self._seek_battle_target(frame)
             except InputFocusError:
                 # 游戏窗口暂时不在前台（例如用户正在操作其它窗口）：不终止整个委托，下一帧重试。
+                now = self.active_time()
+                if now >= getattr(self, "_next_focus_warning_at", 0.0):
+                    self._next_focus_warning_at = now + 10.0
+                    self.log_warning("发送战斗操作时游戏窗口不在前台，等待恢复后重试。")
                 self.sleep(self.once_sleep_time)
 
     def _event_challenge(self, frame, names):
@@ -995,19 +1209,300 @@ class CommissionDailyTask(BaseGameTask):
             term in text for term in ("前往调查", "调查", "宝箱", "领取奖励", "领取任务奖励")
         )
 
-    def _enter_daily(self, page, names, group=None):
+    # ── 限时体力药（凝萃原初水滴） ──
+    def _ocr_compact_text(self, frame, bounds) -> str:
+        boxes = self.ocr(box=self.box_of_screen(*bounds), frame=frame)
+        return _compact_text("".join(str(getattr(box, "name", "") or "") for box in boxes))
+
+    def _ocr_button_box(self, frame, bounds, label):
+        wanted = _compact_text(label).upper()
+        for box in self.ocr(box=self.box_of_screen(*bounds), frame=frame):
+            if _compact_text(getattr(box, "name", "")).upper() == wanted:
+                return box
+        return None
+
+    def _potion_dialog_open(self, frame) -> bool:
+        if frame is None:
+            return False
+        if "恢复原初之流" in self._ocr_compact_text(frame, POTION_DIALOG_HEADER_BOX):
+            return True
+        # 标题 OCR 偶发失败时，用弹窗底部同时存在的「取消 / 使用」两个按钮兜底确认。
+        if self._ocr_button_box(frame, POTION_DIALOG_BUTTONS_BOX, "取消") is None:
+            return False
+        return self._ocr_button_box(frame, POTION_DIALOG_BUTTONS_BOX, "使用") is not None
+
+    def _potion_slot_name(self, frame) -> bool:
+        """「恢复原初之流」弹窗底部说明是否为限时体力药「凝萃原初水滴」。"""
+        return bool(LIMITED_POTION_NAME.search(self._ocr_compact_text(frame, POTION_DIALOG_DESC_BOX)))
+
+    def _potion_slot_centers(self, frame) -> list[float]:
+        """按道具卡底部数量文字定位卡片中心横坐标，再用实测格点补齐可能漏检的卡片。"""
+        boxes = self.ocr(box=self.box_of_screen(*POTION_DIALOG_COUNTS_BOX), frame=frame)
+        centers: list[float] = []
+        for box in boxes:
+            if not re.fullmatch(r"\d{1,6}", _compact_text(getattr(box, "name", ""))):
+                continue
+            center_x = (float(box.x) + float(box.width) / 2.0) / float(self.width)
+            if all(abs(center_x - known) >= 0.02 for known in centers):
+                centers.append(center_x)
+        ordered = sorted(centers)
+        for fallback in POTION_SLOT_FALLBACK_CENTERS:
+            if all(abs(fallback - known) >= 0.02 for known in ordered):
+                ordered.append(fallback)
+        return ordered
+
+    def _potion_detail_title(self, frame) -> str:
+        return self._ocr_compact_text(frame, POTION_DETAIL_TITLE_BOX)
+
+    def _potion_detail_open(self, frame) -> bool:
+        if frame is None:
+            return False
+        if "原初水滴" in self._potion_detail_title(frame):
+            return True
+        return self._ocr_button_box(frame, POTION_DETAIL_MAX_BOX, "MAX") is not None
+
+    @staticmethod
+    def _first_int(text) -> int | None:
+        match = re.search(r"\d+", str(text or ""))
+        return int(match.group()) if match else None
+
+    def _potion_owned_count(self, frame) -> int | None:
+        return self._first_int(self._ocr_compact_text(frame, POTION_DETAIL_OWNED_BOX))
+
+    def _potion_input_count(self, frame) -> int | None:
+        return self._first_int(self._ocr_compact_text(frame, POTION_DETAIL_INPUT_BOX))
+
+    def _close_potion_dialog(self, timeout: float = 6.0) -> bool:
+        """点「取消」关闭「恢复原初之流」弹窗，回到委托详情页。"""
+        next_click = 0.0
+        for frame in self.loop(timeout, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if not self._potion_dialog_open(frame):
+                return True
+            now = self.active_time()
+            if now >= next_click:
+                box = self._ocr_button_box(frame, POTION_DIALOG_BUTTONS_BOX, "取消")
+                self.click(box if box is not None else POTION_MAIN_CANCEL_POINT)
+                next_click = now + 1.0
+                self.sleep(0.3)
+        return False
+
+    def _abort_potion_flow(self) -> None:
+        """中途放弃限时体力药流程：先关道具详情（若已打开），再取消「恢复原初之流」弹窗。"""
+        next_close = 0.0
+        for frame in self.loop(2.5, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if self._potion_dialog_open(frame):
+                self._close_potion_dialog()
+                return
+            if self._potion_detail_open(frame):
+                now = self.active_time()
+                if now >= next_close:
+                    self.click(*POTION_DETAIL_CLOSE_POINT)
+                    next_close = now + 0.8
+                    self.sleep(0.3)
+
+    def _use_limited_potion(self) -> bool:
+        """在选定副本与难度、点单人挑战前使用限时体力药「凝萃原初水滴」。
+
+        点右上角「+」打开「恢复原初之流」弹窗，点击道具图标并核对底部说明确为
+        「使用【凝萃原初水滴】恢复 60 点原初之流」后才点「使用」；详情页点 MAX 并核对
+        输入框与拥有数量一致后再点「使用」；「获得」弹窗按大月卡领奖同款
+        ``handle_claim_popup`` 点底部空白处关闭，最后点「取消」回到委托详情页。
+        找不到限时体力药或任何核对不通过时只取消退回，不使用其它道具。
+        """
+        self._limited_potion_checked = True
+        self._record_phase("委托导航与入场")
+        self.log_info("限时体力药：点右上角 + 打开恢复原初之流弹窗")
+        opened = None
+        next_click = 0.0
+        for frame in self.loop(8.0, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if self._potion_dialog_open(frame):
+                opened = frame
+                break
+            now = self.active_time()
+            if now >= next_click:
+                self.click(*STAMINA_PLUS_POINT)
+                next_click = now + 1.2
+        if opened is None:
+            self.log_warning("限时体力药：未能打开恢复原初之流弹窗，跳过使用。")
+            return False
+        power_before = self._read_power(opened, POTION_DIALOG_POWER_BOX)
+
+        # 逐个点击道具卡片，只认底部说明为「使用【凝萃原初水滴】…」的那一张。
+        selected_frame = None
+        for center_x in self._potion_slot_centers(opened):
+            self.click(center_x, POTION_ITEM_CLICK_Y)
+            self.sleep(0.35)
+            for frame in self.loop(1.2, raise_if_time_out=False):
+                if frame is None or self.is_loading_screen(frame):
+                    continue
+                if self._potion_slot_name(frame):
+                    selected_frame = frame
+                    break
+            if selected_frame is not None:
+                break
+        if selected_frame is None:
+            self.log_info("限时体力药：弹窗里没有凝萃原初水滴，跳过使用。")
+            self._close_potion_dialog()
+            return False
+
+        use_box = self._ocr_button_box(selected_frame, POTION_DIALOG_BUTTONS_BOX, "使用")
+        self.click(use_box if use_box is not None else POTION_MAIN_USE_POINT)
+
+        detail = None
+        for frame in self.loop(6.0, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if LIMITED_POTION_NAME.search(self._potion_detail_title(frame)):
+                detail = frame
+                break
+        if detail is None:
+            self.log_warning("限时体力药：未进入凝萃原初水滴详情，跳过使用。")
+            self._abort_potion_flow()
+            return False
+
+        owned = None
+        for frame in self.loop(3.0, raise_if_time_out=False):
+            if frame is None:
+                continue
+            owned = self._potion_owned_count(frame)
+            if owned:
+                break
+        if not owned:
+            self.log_warning("限时体力药：未能读取拥有数量，跳过使用。")
+            self._abort_potion_flow()
+            return False
+
+        max_clicked = 0
+        last_click_at = 0.0
+        input_count = None
+        matched_frame = None
+        for frame in self.loop(5.0, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if not self._potion_detail_open(frame):
+                break
+            if max_clicked:
+                input_count = self._potion_input_count(frame)
+                if input_count == owned:
+                    matched_frame = frame
+                    break
+            now = self.active_time()
+            if max_clicked == 0 or (max_clicked < 3 and now - last_click_at >= 1.2):
+                box = self._ocr_button_box(frame, POTION_DETAIL_MAX_BOX, "MAX")
+                self.click(box if box is not None else POTION_DETAIL_MAX_POINT)
+                max_clicked += 1
+                last_click_at = now
+                self.sleep(0.25)
+        if matched_frame is None:
+            self.log_warning(
+                f"限时体力药：点 MAX 后输入数量与拥有数量不一致（拥有 {owned}，输入 {input_count}），跳过使用。"
+            )
+            self._abort_potion_flow()
+            return False
+
+        use_box = self._ocr_button_box(matched_frame, POTION_DETAIL_USE_BOX, "使用")
+        self.click(use_box if use_box is not None else POTION_DETAIL_USE_POINT)
+
+        reward_seen = False
+        reward_closed = False
+        next_click = 0.0
+        next_use = self.active_time()
+        use_clicks = 1
+        for frame in self.loop(15.0, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            now = self.active_time()
+            visible = self._ui_page_appear_in_frame(page_claim_popup, frame)
+            if not visible:
+                if reward_seen:
+                    visible = "点击下方空白处关闭" in self._ocr_compact_text(frame, POTION_REWARD_HINT_BOX)
+                    if not visible:
+                        reward_closed = True
+                        break
+                elif self._potion_detail_open(frame):
+                    if use_clicks < 3 and now - next_use >= 1.5:
+                        box = self._ocr_button_box(frame, POTION_DETAIL_USE_BOX, "使用")
+                        self.click(box if box is not None else POTION_DETAIL_USE_POINT)
+                        use_clicks += 1
+                        next_use = now
+                        self.sleep(0.2)
+                    continue
+                else:
+                    visible = "点击下方空白处关闭" in self._ocr_compact_text(frame, POTION_REWARD_HINT_BOX)
+            if visible:
+                reward_seen = True
+                if now >= next_click:
+                    # 优先沿用大月卡领奖的 handle_claim_popup；模板漏判时按同一位置点底部空白处。
+                    if not self.handle_claim_popup(frame):
+                        self.click(self.safe_box)
+                    next_click = now + 0.8
+        if not reward_seen:
+            self.log_warning("限时体力药：点使用后未出现获得弹窗。")
+            self._abort_potion_flow()
+            return False
+        if not reward_closed:
+            self.log_warning("限时体力药：获得弹窗未能关闭。")
+            return False
+
+        back = None
+        for frame in self.loop(5.0, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            if self._potion_dialog_open(frame):
+                back = frame
+                break
+        if back is None:
+            self.log_warning("限时体力药：领奖后未回到恢复原初之流弹窗。")
+            self._abort_potion_flow()
+            return False
+
+        power_after = self._read_power(back, POTION_DIALOG_POWER_BOX)
+        if power_before is not None and (power_after is None or power_after <= power_before):
+            for frame in self.loop(2.0, raise_if_time_out=False):
+                if frame is None or self.is_loading_screen(frame):
+                    continue
+                value = self._read_power(frame, POTION_DIALOG_POWER_BOX)
+                if value is not None:
+                    power_after = value
+                    if value > power_before:
+                        break
+        used = not (
+            power_before is not None and power_after is not None and power_after <= power_before
+        )
+        if used:
+            if power_before is not None and power_after is not None:
+                note = f"凝萃原初水滴 ×{owned}：原初之流 {power_before} → {power_after}"
+            else:
+                note = f"凝萃原初水滴 ×{owned}"
+            self.info["限时体力药"] = note
+            self.log_info("限时体力药：已使用 " + note)
+        else:
+            self.log_warning(f"限时体力药：使用后原初之流未增加（{power_before} → {power_after}）。")
+        self._close_potion_dialog()
+        return used
+
+    def _enter_daily(self, page, names, group=None, *, require_power=False):
         self.ui_ensure(page)
         scroll_box = self.scroll_box
         title_box = self.box_of_screen(*self._commission_title_box())
         listing = OcrDetector(match=names, box=scroll_box)
         desired = self._difficulty_target(group)
         tier_count = self._difficulty_tier_count(group)
+        cost = COMMISSION_COSTS.get(group or "", 0)
         difficulty_clicks = 0
         next_difficulty_click = 0.0
         difficulty_missing_since = None
+        power_missing_since = None
         solo_clicked_at = None
         start_clicked_at = None
         loading_after_start = False
+        dungeon_seen_at = None
 
         for frame in self.loop(120):
             if frame is None:
@@ -1022,11 +1517,10 @@ class CommissionDailyTask(BaseGameTask):
             if initial_auto is not None:
                 return initial_auto
             if solo_clicked_at is not None or start_clicked_at is not None:
-                # 没打过的副本没有自动战斗选项：看到关卡目标（或开始后加载完成离开原页）即算进本。
-                if self._commission_dungeon_visible(frame, page):
-                    self.log_info("未检测到自动战斗选项（未通关副本），使用脚本战斗。")
-                    return AUTO_UNAVAILABLE
-                if (
+                # 没打过的副本没有自动战斗选项：看到关卡目标（或开始后加载完成离开原页）即算进本；
+                # 进本后先等图标宽限 AUTO_OPTION_GRACE_SECONDS 秒（每帧仍先检测图标），
+                # 仍未出现才按未通关副本走脚本战斗。
+                in_dungeon = self._commission_dungeon_visible(frame, page) or (
                     start_clicked_at is not None
                     and loading_after_start
                     and self.active_time() - start_clicked_at >= 2.0
@@ -1036,7 +1530,12 @@ class CommissionDailyTask(BaseGameTask):
                         frame=frame,
                         thresholds=COMMISSION_START_BUTTON,
                     )
-                ):
+                )
+                if in_dungeon and dungeon_seen_at is None:
+                    dungeon_seen_at = self.active_time()
+                if dungeon_seen_at is not None:
+                    if self.active_time() - dungeon_seen_at < AUTO_OPTION_GRACE_SECONDS:
+                        continue
                     self.log_info("未检测到自动战斗选项（未通关副本），使用脚本战斗。")
                     return AUTO_UNAVAILABLE
 
@@ -1078,6 +1577,22 @@ class CommissionDailyTask(BaseGameTask):
                             next_difficulty_click = self.active_time() + 1.0
                         continue
                     difficulty_missing_since = None
+                if not getattr(self, "_limited_potion_checked", False):
+                    # 选好副本与难度、点单人挑战前先用限时体力药；用完回到本循环继续。
+                    self._use_limited_potion()
+                    continue
+                if require_power:
+                    # 体力不足一次时仅为用限时体力药进入详情页：用后仍不够一次就不点单人挑战。
+                    power = self._read_power(frame, BOARD_POWER_BOX)
+                    if power is None:
+                        if power_missing_since is None:
+                            power_missing_since = self.active_time()
+                        elif self.active_time() - power_missing_since >= 2.0:
+                            return POWER_INSUFFICIENT
+                        continue
+                    power_missing_since = None
+                    if cost and power < cost:
+                        return POWER_INSUFFICIENT
                 self.click(button)
                 solo_clicked_at = self.active_time()
                 self.sleep(self.once_sleep_time)
@@ -1181,16 +1696,25 @@ class CommissionDailyTask(BaseGameTask):
         self.ui_ensure(COMMISSION_PAGES["daily_boss"])
         cost = COMMISSION_COSTS["daily_boss"]
         power = self._get_power()
-        while power >= cost:
+        while power >= cost or not getattr(self, "_limited_potion_checked", False):
+            insufficient = power < cost
             stage = stages[index]
             self._rotation_current = stage
             self._rotation_next = stage
-            self.log_info(
-                f"首领挑战轮换：挑战 {stage}（顺序 {index + 1}/{len(stages)}，"
-                f"下一个 {stages[(index + 1) % len(stages)]}）"
-            )
+            if not insufficient:
+                self.log_info(
+                    f"首领挑战轮换：挑战 {stage}（顺序 {index + 1}/{len(stages)}，"
+                    f"下一个 {stages[(index + 1) % len(stages)]}）"
+                )
             confirmed = len(self._multipliers)
-            self.run_once()
+            if insufficient:
+                # 体力不足一次时只为进详情页用限时体力药；用后仍不足（或没有药）即结束。
+                self.run_once(potion_only=True)
+            else:
+                self.run_once()
+            if insufficient and self._pending_claim is None and len(self._multipliers) == confirmed:
+                power = self._get_power()
+                continue
             if self._pending_claim is None or self._pending_stage != stage:
                 raise RuntimeError(f"首领挑战 {stage} 未确认提交领取，未推进轮换，请核验奖励。")
             # 只有列表页连续两次读到可解释的扣费才能推进，包括体力耗尽的最后一场。
@@ -1226,7 +1750,7 @@ class CommissionDailyTask(BaseGameTask):
         self.info["首领挑战进度"] = note
         self.log_info(note)
 
-    def run_once(self, previous: EventStage | None = None):
+    def run_once(self, previous: EventStage | None = None, *, potion_only: bool = False):
         self._record_phase("委托扣费核验" if previous else "委托导航与入场")
         stage = self.commission_name
         use_game_auto = self._sub_task_cfg("使用游戏内自动战斗")
@@ -1241,7 +1765,14 @@ class CommissionDailyTask(BaseGameTask):
             event, initial_auto = entry
             cost = event.cost
         else:
-            initial_auto = self._enter_daily(COMMISSION_PAGES[group], names, group)
+            if potion_only:
+                initial_auto = self._enter_daily(
+                    COMMISSION_PAGES[group], names, group, require_power=True
+                )
+            else:
+                initial_auto = self._enter_daily(COMMISSION_PAGES[group], names, group)
+            if initial_auto is POWER_INSUFFICIENT:
+                return None
             cost = COMMISSION_COSTS[group]
 
         self._record_phase("委托战斗")
@@ -1311,7 +1842,7 @@ class CommissionDailyTask(BaseGameTask):
                 power = self._read_power(frame, power_box)
                 # 入场至开箱尚未扣费。若少读高位会降低倍率，先等体力刷新，不能直接按低倍领取。
                 if (not settled and submitted_power is None and power is not None
-                        and _reward_multiplier(power, cost) < _reward_multiplier(self._entry_power, cost)):
+                        and self._claim_multiplier(power, cost) < self._claim_multiplier(self._entry_power, cost)):
                     if low_read_since is None:
                         low_read_since = self.active_time()
                     elif self.active_time() - low_read_since >= 3:
@@ -1330,14 +1861,14 @@ class CommissionDailyTask(BaseGameTask):
                 ):
                     if action is claim:
                         submitted_power = power
-                        multiplier = _reward_multiplier(power, cost)
+                        multiplier = self._claim_multiplier(power, cost)
                         self._claim_candidate = None
                         self._pending_claim = power, multiplier, cost
                         self._pending_stage = self.commission_name
-                        self.info_set("委托领取", f"{multiplier} 倍，消耗 {multiplier * cost} 体力")
+                        self.info_set("委托领取", self._claim_info_text(multiplier, cost))
                         self.info_set("领取前体力", power)
                         self.info_set("领取关卡", self.commission_name)
-                        if ctx:
+                        if self._verify_claim_debit and ctx:
                             ctx.pending_review = self.tr("委托领取待核验，请核对剩余体力与奖励。")
                     if self.click(action) is False and action is claim:
                         raise RuntimeError("委托领奖未确认，已停止重复点击")
@@ -1387,6 +1918,7 @@ class CommissionDailyTask(BaseGameTask):
         self._rotation_stages = []
         self._rotation_next = ""
         self._stage_multipliers = {}
+        self._limited_potion_checked = False
         if getattr(self, "_garden_preview_only", False) is True or (self.config or {}).get(TEST_MODE_KEY) is True:
             self._run_preview()
             return
@@ -1401,6 +1933,14 @@ class CommissionDailyTask(BaseGameTask):
                     return
         self._record_phase("委托导航与入场")
         self.ui_ensure(COMMISSION_PAGES[self.commission_type])
-        while self._get_power() >= COMMISSION_COSTS[self.commission_type]:
-            self.run_once()
+        cost = COMMISSION_COSTS[self.commission_type]
+        while True:
+            power = self._get_power()
+            if power >= cost:
+                self.run_once()
+                continue
+            if getattr(self, "_limited_potion_checked", False):
+                break
+            # 体力不足一次时也进详情页用限时体力药；用后够一次会当场接着开战。
+            self.run_once(potion_only=True)
         self.ui_ensure(page_main)

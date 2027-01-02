@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .paths import APP_DIR, CONFIG_DIR, LOG_DIR
+from .settings_io import atomic_json, read_object
 from .version import VERSION, version_tag, version_tuple
 
 REPO = "YianBu/GardenPilot"
@@ -37,6 +38,9 @@ MAX_ARCHIVE_ENTRIES = 30000
 MAX_ARCHIVE_BYTES = 4 * 1024 ** 3
 PACKAGE_ASSET_TEMPLATE = "GardenPilot-{tag}-win64.zip"
 UPDATE_SETTINGS_PATH = CONFIG_DIR / "updates.json"
+PROXY_SYSTEM = "system"
+PROXY_DIRECT = "direct"
+PROXY_CUSTOM = "custom"
 SOURCE_ARCHIVE_TEMPLATE = f"{REPO_URL}/archive/refs/tags/{{tag}}.zip"
 UPDATE_DIR_PREFIX = "GardenPilot-update-"
 _LAUNCH_DROP_ARGS = {"--wait-instance", "--background", "--tray"}
@@ -139,9 +143,9 @@ def fetch_latest_release(
     return parse_release(payload)
 
 
-def check_for_update(current: str = VERSION, *, fetcher=fetch_latest_release) -> dict:
+def check_for_update(current: str = VERSION, *, fetcher=None) -> dict:
     """返回 ``{status, current, version, tag, url, name, notes, published_at, assets}``。"""
-    latest = fetcher()
+    latest = fetcher() if fetcher is not None else fetch_latest_release(opener=download_opener())
     status = "available" if is_newer(latest["version"], current) else "latest"
     return {
         "status": status,
@@ -241,41 +245,59 @@ def update_target(release: dict, *, frozen: bool | None = None) -> dict | None:
 
 
 def normalize_proxy(value: str) -> str:
-    """规范化更新下载代理地址；空字符串表示使用系统/环境变量代理或直连。"""
+    """规范化可选的 HTTP/HTTPS 下载代理地址。"""
     text = str(value or "").strip()
     if not text:
         return ""
     if "://" not in text:
         text = "http://" + text
-    parsed = urlparse(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise UpdateError("下载代理格式不正确，应形如 http://主机:端口。")
-    return text
+    try:
+        parsed = urlparse(text)
+        if (parsed.scheme in ("http", "https") and parsed.hostname
+                and parsed.port != 0 and parsed.path in ("", "/")
+                and not parsed.query and not parsed.fragment
+                and not any(ch.isspace() for ch in text)):
+            return text.rstrip("/")
+    except ValueError:
+        pass
+    raise UpdateError("下载代理格式不正确，应形如 http://主机:端口。")
+
+
+def load_download_proxy(path: Path | None = None) -> tuple[str, str]:
+    target = Path(path) if path is not None else UPDATE_SETTINGS_PATH
+    raw = read_object(target, strict=False) or {}
+    try:
+        address = normalize_proxy(raw.get("proxy") or "")
+    except UpdateError:
+        address = ""
+    mode = raw.get("proxy_mode")
+    if mode in (PROXY_SYSTEM, PROXY_DIRECT):
+        return mode, address
+    # 旧版仅保存地址。缺省时继续跟随系统，有地址时沿用指定代理。
+    return (PROXY_CUSTOM if address else PROXY_SYSTEM), address
+
+
+def save_download_proxy(mode: str, address: str, path: Path | None = None) -> tuple[str, str]:
+    if mode not in (PROXY_SYSTEM, PROXY_DIRECT, PROXY_CUSTOM):
+        raise UpdateError("请选择有效的下载连接方式。")
+    address = normalize_proxy(address)
+    if mode == PROXY_CUSTOM and not address:
+        raise UpdateError("请填写下载代理地址。")
+    target = Path(path) if path is not None else UPDATE_SETTINGS_PATH
+    raw = read_object(target) or {}
+    raw.update(proxy_mode=mode, proxy=address)
+    atomic_json(target, raw)
+    return mode, address
 
 
 def load_proxy(path: Path | None = None) -> str:
-    target = Path(path) if path is not None else UPDATE_SETTINGS_PATH
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(raw, dict):
-        return ""
-    try:
-        return normalize_proxy(raw.get("proxy") or "")
-    except UpdateError:
-        return ""
+    mode, address = load_download_proxy(path)
+    return address if mode == PROXY_CUSTOM else ""
 
 
 def save_proxy(proxy: str, path: Path | None = None) -> str:
     text = normalize_proxy(proxy)
-    target = Path(path) if path is not None else UPDATE_SETTINGS_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps({"proxy": text}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    return text
+    return save_download_proxy(PROXY_CUSTOM if text else PROXY_SYSTEM, text, path)[1]
 
 
 def proxy_opener(proxy: str):
@@ -284,6 +306,16 @@ def proxy_opener(proxy: str):
         return None
     handler = urllib.request.ProxyHandler({"http": text, "https": text})
     return urllib.request.build_opener(handler).open
+
+
+def download_opener():
+    """为下一次下载创建独立连接，直连时忽略系统代理与环境变量。"""
+    mode, address = load_download_proxy()
+    if mode == PROXY_CUSTOM:
+        return proxy_opener(address)
+    if mode == PROXY_DIRECT:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    return urllib.request.build_opener().open
 
 
 def download_file(
@@ -468,7 +500,7 @@ def download_and_prepare(
     stage=None,
     temp_dir: Path | str | None = None,
     opener=None,
-    proxy: str = "",
+    proxy: str | None = None,
 ) -> dict:
     """下载并解压更新，返回交给更新助手执行的计划（不会改动当前安装目录）。"""
     target = update_target(release, frozen=frozen)
@@ -482,6 +514,8 @@ def download_and_prepare(
     archive = work_dir / target["name"]
     try:
         _notify(stage, "download")
+        if opener is None and proxy is None:
+            opener = download_opener()
         download_file(
             target["url"],
             archive,
@@ -489,7 +523,7 @@ def download_and_prepare(
             expected_size=target["size"],
             expected_sha256=target["sha256"],
             opener=opener,
-            proxy=proxy,
+            proxy=proxy or "",
         )
         _notify(stage, "extract")
         stage_root = extract_archive(archive, work_dir / "extracted")

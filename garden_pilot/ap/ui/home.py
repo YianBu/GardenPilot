@@ -23,13 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...ui_art import set_symbol
 from ...ui_common import TaskLogPanel, append_log_line, repolish, setting_row
 from .. import home_catalog
 from ..settings import (
     CROP_KEYS,
     DEFAULT_HOME_CROP_RATIOS,
     MAX_HOME_QUANTITY,
-    MINUTES_PER_DAY,
     SEED_KEYS,
     load_settings,
     save_settings,
@@ -213,8 +213,8 @@ class ApHomePage(QWidget):
         self.production_button.setObjectName("start")
         self.production_button.setMinimumHeight(40)
         self.production_button.setToolTip(
-            "只做不领：按制作清单安排开工，不等新批次完工；成品留到下次家园每日收菜时顺带领取，"
-            "已完工的出售清单与到点的定时出售也在这里处理。"
+            "只做不领：按制作清单安排开工，不等新批次完工；成品留到下次家园每日收菜时顺带领取。"
+            "结束时按出售清单出售可卖库存（仅涨价时出售按当期行情），并处理已完工的待售。"
         )
         self.production_button.clicked.connect(self._run_production)
         header.addWidget(self.production_button)
@@ -475,7 +475,7 @@ class ApHomePage(QWidget):
         layout.addWidget(
             self._switch_row(
                 "出售",
-                "完工时只卖清单中选定星级的整堆物品。定时出售还会检查其他清单库存。"
+                "完工时只卖清单中选定星级的整堆物品。"
                 "临近周上限时自动减量，卖满后本周停止出售。",
                 self.home_sell_check,
             )
@@ -491,27 +491,6 @@ class ApHomePage(QWidget):
                 "仅涨价时出售",
                 "价格固定的物品随时出售。",
                 self.sell_increased_only,
-            )
-        )
-        self.timed_collect_sell = QCheckBox()
-        group_layout.addWidget(
-            self._switch_row(
-                "定时收菜出售",
-                "行情刷新前收菜并尝试出售一次。当天完工后已卖出过物品，就跳过本次定时收菜和出售。",
-                self.timed_collect_sell,
-            )
-        )
-        self.sell_lead_spin = _quantity_spin(
-            self.settings.home_sell_lead_minutes, "提前出售分钟数", upper=MINUTES_PER_DAY, width=120
-        )
-        self.sell_lead_spin.setMinimum(1)
-        group_layout.addWidget(
-            setting_row(
-                "提前出售分钟数",
-                "行情按当地时间在国服 00:00、日服 01:00 刷新。",
-                self.sell_lead_spin,
-                min_width=120,
-                max_width=160,
             )
         )
         layout.addWidget(group)
@@ -538,14 +517,18 @@ class ApHomePage(QWidget):
             reserve_title.setObjectName("hint")
             row.addWidget(reserve_title)
             row.addWidget(reserve)
-        for text, tip, enabled, handler in (
-            ("↑", "上移", index > 0, lambda: on_move(-1)),
-            ("↓", "下移", index < total - 1, lambda: on_move(1)),
-            ("×", "删除", True, on_remove),
+        for symbol, tip, enabled, handler in (
+            ("up", "上移", index > 0, lambda: on_move(-1)),
+            ("down", "下移", index < total - 1, lambda: on_move(1)),
+            ("close", "删除", True, on_remove),
         ):
-            button = QPushButton(text)
+            button = QPushButton()
             button.setObjectName("ghost")
             button.setFixedSize(30, 28)
+            button.setIconSize(QSize(15, 15))
+            # 按钮基础样式带 7px 14px 内边距，定宽小按钮里会把内容裁成一个空框。
+            button.setStyleSheet("padding: 0;")
+            set_symbol(button, symbol, 15)
             button.setToolTip(tip)
             button.setAccessibleName(tip)
             button.setEnabled(enabled)
@@ -611,16 +594,13 @@ class ApHomePage(QWidget):
             self.home_craft_check,
             self.home_sell_check,
             self.sell_increased_only,
-            self.timed_collect_sell,
         ):
             check.toggled.connect(self._save)
         for spin in self.seed_limits.values():
             spin.valueChanged.connect(self._save)
         for spin in self.crop_ratios.values():
             spin.valueChanged.connect(self._save)
-        self.sell_lead_spin.valueChanged.connect(self._save)
         self.order_submit_normal.toggled.connect(self._sync_controls)
-        self.timed_collect_sell.toggled.connect(self._sync_controls)
         for check in (
             self.auto_buy_seeds,
             self.adjust_farm,
@@ -653,14 +633,11 @@ class ApHomePage(QWidget):
         self.home_craft_check.setChecked(bool(values.home_craft))
         self.home_sell_check.setChecked(bool(values.home_sell))
         self.sell_increased_only.setChecked(bool(values.home_sell_increased_only))
-        self.timed_collect_sell.setChecked(bool(values.home_timed_collect_sell))
-        self.sell_lead_spin.setValue(int(values.home_sell_lead_minutes))
         self._render_craft()
         self._render_sale()
 
     def _sync_controls(self, *_args) -> None:
         self.order_refresh_row.setVisible(self.order_submit_normal.isChecked())
-        self.sell_lead_spin.setEnabled(self.timed_collect_sell.isChecked())
         self._sync_steps()
         self._reflow()
 
@@ -710,8 +687,6 @@ class ApHomePage(QWidget):
             home_sell=self.home_sell_check.isChecked(),
             home_sale_items=[str(key) for key in self._sale_items],
             home_sell_increased_only=self.sell_increased_only.isChecked(),
-            home_timed_collect_sell=self.timed_collect_sell.isChecked(),
-            home_sell_lead_minutes=self.sell_lead_spin.value(),
         )
         values.update(overrides)
         self.settings = replace(load_settings(), **values)

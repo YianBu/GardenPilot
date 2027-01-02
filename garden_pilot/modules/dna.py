@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from ..games import DNA
 from ..task_spec import TaskSpec
 from .base import BaseGameModule, RunContext
@@ -43,7 +41,7 @@ DNA_TASKS: tuple[TaskSpec, ...] = (
 class DnaModule(BaseGameModule):
     key = "dna"
     profile = DNA
-    plan_lane = "cloud"
+    cloud_client = True
     # The cloud client lives in a Playwright-controlled Edge window, so the
     # generic window lookup must not expect a game process.
     owns_game_session = True
@@ -97,7 +95,9 @@ class DnaModule(BaseGameModule):
     def diagnostics(self) -> list:
         from ..diagnostics import CheckResult
 
-        entry = Path(__file__).resolve().parent.parent / "dna" / "engine_main.py"
+        from ..dna.engine_config import DNA_DIR
+
+        entry = DNA_DIR / "engine_main.py"
         if entry.is_file():
             return [CheckResult("二重螺旋引擎", "ok", str(entry))]
         return [CheckResult("二重螺旋引擎", "warn", f"未找到 {entry}")]

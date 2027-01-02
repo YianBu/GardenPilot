@@ -1,27 +1,22 @@
 from PySide6.QtWidgets import QLabel
 
-ROLES = ("display", "title", "subtitle", "body", "strong", "secondary", "caption", "section", "mono", "kbd", "chip")
-
 
 class Label(QLabel):
-    """A QLabel whose typography comes from its ``role``.
-
-    ``section`` labels are shown upper-case, as stylesheets cannot transform
-    text.
-    """
-
-    def __init__(self, text: str = "", role: str = "body", parent=None, word_wrap: bool = False):
-        super().__init__(parent)
-        if role not in ROLES:
-            raise ValueError(f"unknown label role: {role!r}")
-        self._role = role
-        self.setProperty("role", role)
+    def __init__(self, text="", role="body", parent=None, word_wrap=False, **options):
+        super().__init__(str(text), parent)
         self.setWordWrap(word_wrap)
-        self.setText(text)
+        font = self.font()
+        if role in ("title", "subtitle", "strong", "display"):
+            font.setBold(True)
+        if role in ("title", "display"):
+            font.setPointSize(15)
+        self.setFont(font)
+        self.setProperty("role", role)
+        for key, value in options.items():
+            self.setProperty(key, value)
 
-    @property
-    def role(self) -> str:
-        return self._role
 
-    def setText(self, text: str) -> None:
-        super().setText(text.upper() if self._role == "section" else text)
+class Pill(Label):
+    def __init__(self, text="", tone="neutral", parent=None):
+        super().__init__(text, "caption", parent, tone=tone)
+        self.setMargin(4)

@@ -21,12 +21,22 @@ from ..settings import (
     HOTEL_MODE_LABELS,
     HOTEL_MODES,
     HOTEL_POLICIES,
+    HOTEL_REWARD_CHOICES,
+    hotel_reward_label,
     load_settings,
+    parse_hotel_reward_picks,
     save_settings,
 )
 
+REWARD_PLACEHOLDER = "未选择"
+REWARD_HINT = (
+    "选择奖励：登记入住前在住宿激励栏打开自选入口，清空旧选择后点选这两个奖励并确认；"
+    "下拉显示为「奖励名/角色名」，按所选层级列出对应奖励。未选择时跳过；"
+    "辉煌岁月从难度 IV 起、窃语与秘辛与摩登时代从难度 III 起才会出现自选入口。"
+)
+
 MODE_HINTS = {
-    "off": "关闭：只在周常任务页手动运行，按下方「刷取次数」「自动领取宝箱奖励」「四层速刷」设置执行。",
+    "off": "关闭：只在周常任务页手动运行，按下方「刷取次数」「退房后领取免费奖励」「自动领取宝箱奖励」「四层速刷」设置执行；两项领奖设置在各模式下均可调整。",
     "weekly": (
         "周常：达标（功绩进度 3000 且领完每周报酬）前替代每日主任务（重案回顾/历练），"
         "每天一轮完整旅馆；达标当天回到大世界补跑常规历练（剩余 0~59 精力时不补跑），次日刷新后恢复正常每日。"
@@ -37,9 +47,10 @@ MODE_HINTS = {
     ),
 }
 GUIDE_HINT = (
-    "周常 / 周常+日常模式固定：每天一轮完整旅馆；自动按实时精力领取 5/12 与 12/12 住宿激励"
-    "（≥120 双倍 120、60~119 单倍 60、不足 60 放弃，5/12 放弃后退出本局，12/12 放弃后照常退房结算）；"
-    "领取每周报酬与积分兑换；关闭四层速刷；结束后退回大世界。"
+    "周常 / 周常+日常模式固定：每天一轮完整旅馆、关闭四层速刷、结束后退回大世界。"
+    "「退房后领取旅馆免费奖励」与「自动领取 5/12、12/12 住宿激励宝箱」仍按下方勾选执行，不随模式锁定；"
+    "领奖时按实时精力选倍率（≥120 双倍 120、60~119 单倍 60、不足 60 放弃，5/12 放弃后退出本局，"
+    "12/12 放弃后照常退房结算）。"
 )
 BAILOUT_HINT = (
     "实在无法继续时自动按 Esc 点「保留进度」并退回大世界；当天改跑选定的普通历练，"
@@ -86,6 +97,18 @@ class SpHotelSettings(QWidget):
         self.level.addItems(HOTEL_LEVELS)
         self.level.setCurrentText(self.settings.hotel_level)
         layout.addWidget(option_row("旅馆层级", self.level))
+
+        self.reward_1 = QComboBox()
+        self.reward_2 = QComboBox()
+        self.reward_1.setObjectName("hotel_reward_1")
+        self.reward_2.setObjectName("hotel_reward_2")
+        layout.addWidget(option_row("选择奖励一", self.reward_1))
+        layout.addWidget(option_row("选择奖励二", self.reward_2))
+        self._load_rewards()
+        self.reward_hint = QLabel(REWARD_HINT)
+        self.reward_hint.setObjectName("hint")
+        self.reward_hint.setWordWrap(True)
+        layout.addWidget(self.reward_hint)
 
         self.difficulty = QComboBox()
         self.difficulty.addItems(HOTEL_DIFFICULTIES)
@@ -144,8 +167,11 @@ class SpHotelSettings(QWidget):
         layout.addStretch(1)
 
         self._apply_mode()
-        for combo in (self.mode, self.level, self.difficulty, self.policy):
+        for combo in (self.mode, self.difficulty, self.policy):
             combo.currentIndexChanged.connect(self._save)
+        self.level.currentIndexChanged.connect(self._level_changed)
+        self.reward_1.currentIndexChanged.connect(lambda *_: self._reward_changed(self.reward_2))
+        self.reward_2.currentIndexChanged.connect(lambda *_: self._reward_changed(self.reward_1))
         self.run_count.valueChanged.connect(self._save)
         self.difficulty_offset.valueChanged.connect(self._save)
         self.timeout.valueChanged.connect(self._save)
@@ -154,6 +180,37 @@ class SpHotelSettings(QWidget):
                       self.auto_roster, self.auto_register):
             check.toggled.connect(self._save)
         self._loading = False
+
+    def _load_rewards(self) -> None:
+        level = self.level.currentText()
+        choices = HOTEL_REWARD_CHOICES.get(level, ())
+        picks = parse_hotel_reward_picks(
+            level, (getattr(self.settings, "hotel_rewards", {}) or {}).get(level, "")
+        ) or ()
+        for combo, index in ((self.reward_1, 0), (self.reward_2, 1)):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(REWARD_PLACEHOLDER, "")
+            for name in choices:
+                combo.addItem(hotel_reward_label(level, name), name)
+            found = combo.findData(picks[index]) if len(picks) > index else -1
+            combo.setCurrentIndex(found if found >= 0 else 0)
+            combo.setEnabled(bool(choices))
+            combo.blockSignals(False)
+
+    def _level_changed(self, *_args) -> None:
+        self._load_rewards()
+        self._save()
+
+    def _reward_changed(self, other: QComboBox) -> None:
+        if self._loading:
+            return
+        current = self.reward_1 if other is self.reward_2 else self.reward_2
+        if current.currentData() and current.currentData() == other.currentData():
+            other.blockSignals(True)
+            other.setCurrentIndex(0)
+            other.blockSignals(False)
+        self._save()
 
     def _mode(self) -> str:
         label = self.mode.currentText()
@@ -177,12 +234,10 @@ class SpHotelSettings(QWidget):
         mode = self._mode()
         guide = mode in ("weekly", "daily")
         if guide:
-            # 接管模式固定：每天一轮完整旅馆、自动领奖、领每周报酬、关闭四层速刷。
+            # 接管模式固定：每天一轮完整旅馆、关闭四层速刷；两项领奖开关不锁定，按勾选值执行。
             self._set_silently(self.run_count, 1)
-            self._set_silently(self.claim_reward, True)
-            self._set_silently(self.free, True)
             self._set_silently(self.four_floor, False)
-        for widget in (self.run_count, self.claim_reward, self.free, self.four_floor):
+        for widget in (self.run_count, self.four_floor):
             widget.setEnabled(not guide)
         self.mode_hint.setText(MODE_HINTS.get(mode, MODE_HINTS["off"]))
         self.guide_hint.setVisible(guide)
@@ -192,10 +247,18 @@ class SpHotelSettings(QWidget):
             return
         self._apply_mode()
         self.difficulty_offset.setEnabled(self.difficulty.currentText() == "最高-X")
+        fresh = load_settings()
+        level = self.level.currentText()
+        rewards = dict(fresh.hotel_rewards or {})
+        first, second = self.reward_1.currentData() or "", self.reward_2.currentData() or ""
+        if (parse_hotel_reward_picks(level, f"{first},{second}") if first and second else None):
+            rewards[level] = f"{first},{second}"
+        else:
+            rewards.pop(level, None)
         self.settings = replace(
-            load_settings(),
+            fresh,
             hotel_mode=self._mode(),
-            hotel_level=self.level.currentText(),
+            hotel_level=level,
             hotel_difficulty=self.difficulty.currentText(),
             hotel_difficulty_offset=int(self.difficulty_offset.value()),
             hotel_policy_mode=self.policy.currentText(),
@@ -207,6 +270,7 @@ class SpHotelSettings(QWidget):
             hotel_auto_roster=self.auto_roster.isChecked(),
             hotel_auto_register=self.auto_register.isChecked(),
             hotel_lineup=self.lineup.text().strip(),
+            hotel_rewards=rewards,
             hotel_timeout=int(self.timeout.value()),
         )
         save_settings(self.settings)

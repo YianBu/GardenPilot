@@ -15,10 +15,8 @@ from garden_pilot.child_session.executors import ChildLaunchExecutor
 from garden_pilot.modules import REGISTRY
 from garden_pilot.orchestration.coordinator import RunCoordinator
 from garden_pilot.orchestration.dispatch import Route, WorkerRequest, make_engine, worker_route
-from garden_pilot.orchestration.lanes import ParallelLanes
 from garden_pilot.orchestration.plan import build_plan_groups
 from garden_pilot.orchestration.sequence import AutoSequence
-from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
 from garden_pilot.orchestration.steps import WorkerStepExecutor
 
 
@@ -51,80 +49,54 @@ class DispatchContract(unittest.TestCase):
                     self.assertEqual(self.route(module, remote), Route.LAUNCH)
                     self.assertEqual(self.route(module, remote, allow=False), Route.WORKER)
 
-    def test_same_five_game_events_in_single_queue_and_compatibility_lane(self):
-        keys = ["dna_daily", "daily", "nte_routine", "ap_daily", "sp_daily"]
+    def test_five_games_run_in_order_after_each_executor_closes(self):
+        keys = ["dna_daily", "ww_daily", "nte_daily", "ap_daily", "sp_daily"]
         groups = build_plan_groups(keys, nte_extras=[])
 
-        def simulate(legacy):
-            events, timers = [], []
-            win = Mock(_step=None, _pending_closes=0, _auto_release_pending=False,
-                       _lane_release_pending=set(), _schedule_queue=[], boards={},
-                       _plan_limits=None, _background_run_active=True)
+        events, timers = [], []
+        win = Mock(_step=None, _pending_closes=0, _auto_release_pending=False,
+                   _schedule_queue=[], boards={},
+                   _plan_limits=None, _background_run_active=True)
 
-            def release(*args, **kwargs):
-                events.append(("check", args[-1]))
-                return True
+        def release(*args, **kwargs):
+            events.append(("check", args[-1]))
+            return True
 
-            def execute(kind, actions):
-                events.append((kind, actions[0]))
-                if legacy:
-                    lane.active_kind = ""
-                    lane.executor = object()
-                    controller.schedule_lane_advance("client")
-                else:
-                    win._step = object()
-                    controller.step_finished()
+        def execute(kind, actions):
+            events.append((kind, actions[0]))
+            win._step = object()
+            controller.step_finished()
 
-                def closed():
-                    events.append(("closed", actions[0]))
-                    if legacy:
-                        lane.executor = None
-                    else:
-                        win._step = None
+            def closed():
+                events.append(("closed", actions[0]))
+                win._step = None
 
-                # 先执行一次仍被占用的轮询，再交还执行位置。
-                timers.append(closed)
+            # 先执行一次仍被占用的轮询，再交还执行位置。
+            timers.append(closed)
 
-            timer = Mock()
-            timer.singleShot.side_effect = lambda delay, cb: timers.append(cb)
-            with (patch("garden_pilot.orchestration.lanes.QTimer", timer),
-                  patch("garden_pilot.orchestration.sequence.QTimer", timer),
-                  patch("garden_pilot.orchestration.lanes.pending_group", return_value=[]),
-                  patch("garden_pilot.orchestration.sequence.pending_group", return_value=[]),
-                  patch("garden_pilot.orchestration.sequence.current_actions", side_effect=lambda ks, _: ks)):
-                if legacy:
-                    lane = AutoLaneState("client", "compat", keys, groups)
-                    win._parallel_run = ParallelAutoRun("test", "p", keys, [lane])
-                    controller = ParallelLanes(win)
-                    win._advance_parallel_lane = controller.advance_lane
-                    win._start_parallel_lane_step = controller.start_lane_step
-                    win._wait_and_advance_parallel_lane = controller.wait_and_advance_lane
-                    win._finish_parallel_lane = controller.finish_lane
-                    win._release_lane_game_for_next = release
-                    controller.start_lane_executor = lambda lid, ks, kind, allow: execute(kind, ks)
-                    controller.advance_lane("client")
-                else:
-                    controller = AutoSequence(win)
-                    controller.begin_run(keys, groups, "2026-12-27 06:00:00")
-                    win._run_next_auto_plan = controller.run_next_inner
-                    win._release_auto_game_for_next = release
-                    win._launch_auto_plan = controller.launch_plan
-                    win._schedule_auto_advance = controller.schedule_advance
-                    win._auto_advance_when_idle = controller.advance_when_idle
-                    win._finish_auto_sequence = controller.end_run
-                    win.start = lambda board, keys, internal: execute("worker", keys)
-                    win._auto_start_engine = lambda ks: execute("engine", ks)
-                    controller.run_next_inner()
-                for _ in range(50):
-                    if not timers:
-                        break
-                    timers.pop(0)()
-                self.assertFalse(timers)
-                self.assertTrue(lane.done if legacy else not controller.run.accepts(controller.run.token))
-            return events
+        timer = Mock()
+        timer.singleShot.side_effect = lambda delay, cb: timers.append(cb)
+        with (patch("garden_pilot.orchestration.sequence.QTimer", timer),
+              patch("garden_pilot.orchestration.sequence.pending_group", return_value=[]),
+              patch("garden_pilot.orchestration.sequence.current_actions", side_effect=lambda ks, _: ks)):
+            controller = AutoSequence(win)
+            controller.begin_run(keys, groups, "2026-12-27 06:00:00")
+            win._run_next_auto_plan = controller.run_next_inner
+            win._release_auto_game_for_next = release
+            win._launch_auto_plan = controller.launch_plan
+            win._schedule_auto_advance = controller.schedule_advance
+            win._auto_advance_when_idle = controller.advance_when_idle
+            win._finish_auto_sequence = controller.end_run
+            win.start = lambda board, keys, internal: execute("worker", keys)
+            win._auto_start_engine = lambda ks: execute("engine", ks)
+            controller.run_next_inner()
+            for _ in range(50):
+                if not timers:
+                    break
+                timers.pop(0)()
+            self.assertFalse(timers)
+            self.assertFalse(controller.run.accepts(controller.run.token))
 
-        events = simulate(False)
-        self.assertEqual(events, simulate(True))
         self.assertEqual([key for event, key in events if event == "check"],
                          ["dna", "wuthering", "nte", "ap", "sp"])
         self.assertEqual([event for event, key in events],
@@ -139,19 +111,19 @@ class DispatchContract(unittest.TestCase):
         with (use_location(host), patch("garden_pilot.ww.save_settings"),
               patch("garden_pilot.child_session.enabled_for") as configured,
               patch("garden_pilot.window.find_game_window") as find):
-            executor = make_engine(owner, module, ["daily"], remote)
+            executor = make_engine(owner, module, ["ww_daily"], remote)
             self.assertIs(executor.location, remote)
             self.assertIs(bound_location(), host)
             find.assert_not_called()
             configured.assert_not_called()
             with patch.object(module, "engine_executor", side_effect=ValueError("engine")):
                 with self.assertRaises(ValueError):
-                    make_engine(owner, module, ["daily"], remote)
+                    make_engine(owner, module, ["ww_daily"], remote)
             self.assertIs(bound_location(), host)
 
     def test_handoff_only_removes_actions_and_preserves_runner_identity(self):
         location = RunLocation("nte", True)
-        keys = ("nte_routine", "nte_fishing")
+        keys = ("nte_daily", "nte_fishing")
         request = WorkerRequest(keys, location, True, False, False, False, False, ())
         request.validate(keys[1:], location)
         for invalid in ([], keys[::-1], keys + keys, ["garden"]):
@@ -166,10 +138,10 @@ class DispatchContract(unittest.TestCase):
         core = RunCoordinator()
         core.state._pending_closes = 1
         with self.assertRaises(RuntimeError):
-            core.begin_run(["daily"], [("engine", ["daily"])], "first")
+            core.begin_run(["ww_daily"], [("engine", ["ww_daily"])], "first")
         self.assertIsNone(core.run)
         core.state._pending_closes = 0
-        core.begin_run(["daily"], [("engine", ["daily"])], "second")
+        core.begin_run(["ww_daily"], [("engine", ["ww_daily"])], "second")
         wait = Mock()
         core.state._step = object()
         self.assertIsNone(core.take_ready(busy=False, wait=wait, complete=self.fail))
@@ -179,8 +151,8 @@ class DispatchContract(unittest.TestCase):
     def test_terminal_decision_is_idempotent_and_preserves_resource_ownership(self):
         core = RunCoordinator()
         state = core.state
-        core.prepare_background(["daily"], "scheduled", "p")
-        core.begin_run(["daily"], [("engine", ["daily"])], "2026-12-27 06:00:00")
+        core.prepare_background(["ww_daily"], "scheduled", "p")
+        core.begin_run(["ww_daily"], [("engine", ["ww_daily"])], "2026-12-27 06:00:00")
         state._auto_summaries = [{"outcome": "success", "task_results": [{"outcome": "uncertain"}]}]
         state._pending_closes = 1
         mark = Mock()
@@ -195,7 +167,7 @@ class DispatchContract(unittest.TestCase):
     def test_abort_and_marker_failure_release_execution_rights(self):
         for aborted in (True, False):
             core = RunCoordinator()
-            core.begin_run(["daily"], [("engine", ["daily"])], "2026-12-27 06:00:00")
+            core.begin_run(["ww_daily"], [("engine", ["ww_daily"])], "2026-12-27 06:00:00")
             mark, log = Mock(side_effect=OSError("read-only")), Mock()
             core.finalize(mark=mark, log=log, aborted=aborted, mark_stopped=True)
             self.assertFalse(core.state._auto_sequence_active)
@@ -208,7 +180,7 @@ class StartupWindow(GardenWindow):
     def __init__(self):
         QMainWindow.__init__(self)
         self.sequence = AutoSequence(self, self.runtime)
-        self._parallel_run = self._test_thread = self._active_step_target = None
+        self._test_thread = self._active_step_target = None
         self._schedule_queue = []
         self._auto_lock = Mock(owned=False)
         self._refresh_run_indicators = Mock()
@@ -282,15 +254,15 @@ class HandoffTests(unittest.TestCase):
     def test_background_cleanup_survives_notification_failure(self):
         win = self.win
         seq = win.sequence
-        seq.prepare_background(["daily"], "scheduled", "p")
-        seq.begin_run(["daily"], [("engine", ["daily"])], "2026-12-27 06:00:00")
+        seq.prepare_background(["ww_daily"], "scheduled", "p")
+        seq.begin_run(["ww_daily"], [("engine", ["ww_daily"])], "2026-12-27 06:00:00")
         win._auto_summaries = [{"outcome": "success"}]
         win._mark_plan_done = Mock()
         win._notify_run_finished = Mock(side_effect=RuntimeError("notification"))
         with patch("garden_pilot.orchestration.sequence.QTimer") as timer:
             seq.finish_sequence()
             seq.finish_sequence()
-        win._mark_plan_done.assert_called_once_with(["daily"])
+        win._mark_plan_done.assert_called_once_with(["ww_daily"])
         win._notify_run_finished.assert_called_once()
         self.assertFalse(win._any_run_active())
         self.assertEqual(win._auto_summaries, [])

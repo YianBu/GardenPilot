@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..plans import OneOffPlan
+from ..task_keys import marker_task_key
 from .plan import select_plan
 
 # 主窗口串行处理标记。磁盘暂不可写时，保留原逻辑日和文件名供下轮扫描重试。
@@ -21,7 +22,7 @@ def _write_marker(path, when):
 
 def _token(keys) -> str:
     if isinstance(keys, (list, tuple, set)):
-        return "_".join(str(key) for key in keys if key)
+        return "_".join(marker_task_key(str(key)) for key in keys if key)
     return str(keys or "")
 
 

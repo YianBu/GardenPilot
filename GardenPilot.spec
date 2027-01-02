@@ -16,8 +16,9 @@ for build_path in (engine_dir, runtime_dir):
 
 # 各游戏模块声明的资源目录、随附包与隐式导入（见 garden_pilot/build_manifest.py）。
 from garden_pilot.build_manifest import module_bundle_entries
+from garden_pilot.game_packs import PACK_CODES
 
-module_datas, module_hidden_imports, module_collect_packages, module_pathex = (
+_module_datas, module_hidden_imports, module_collect_packages, module_pathex = (
     module_bundle_entries()
 )
 for build_path in module_pathex:
@@ -25,9 +26,18 @@ for build_path in module_pathex:
         sys.path.insert(0, build_path)
 
 # 主许可证与统一许可说明随程序分发；第三方许可原文另由 assets 与各游戏 licenses/ 目录随附。
-datas = [("assets", "assets"), ("LICENSE", "."), ("docs/licenses.md", "docs")]
+datas = [("LICENSE", "."), ("docs/licenses.md", "docs"), ("docs/screenshot.png", "docs"), ("assets/THIRD_PARTY_LICENSE.txt", "assets")]
+datas += [
+    (os.path.join("assets", name), "assets" if os.path.isfile(os.path.join("assets", name))
+     else os.path.join("assets", name))
+    for name in os.listdir("assets") if name not in ("templates", "THIRD_PARTY_LICENSE.txt")
+]
 datas += [("README.md", "."), ("GardenPilot.spec", ".")]
-datas += module_datas
+datas += [("garden_pilot/runtime/licenses", "garden_pilot/runtime/licenses")]
+datas += [
+    ("garden_pilot/ap/licenses", "garden_pilot/ap/licenses"),
+    ("garden_pilot/sp/licenses", "garden_pilot/sp/licenses"),
+]
 binaries = []
 hiddenimports = ["config"]
 hiddenimports += module_hidden_imports
@@ -48,6 +58,10 @@ hiddenimports += [
     "garden_pilot.child_session.host",
     "garden_pilot.child_session.credentials",
     "garden_pilot.child_session.win_api",
+    "garden_pilot.child_session.audio",
+    "pycaw",
+    "pycaw.api.audioclient",
+    "pycaw.utils",
 ]
 
 for package in module_collect_packages:
@@ -95,6 +109,21 @@ a = Analysis(
 )
 
 a.binaries = [item for item in a.binaries if not item[0].lower().startswith(blocked_prefixes)]
+
+# Analyze all five adapters to collect their shared Python and native dependencies.
+# The game code and resources themselves are loaded from optional release packs.
+optional_modules = (*(f"garden_pilot.{code}" for code in PACK_CODES.values()),
+                    "src", "config", "nte_combat")
+optional_data = (*(f"garden_pilot/{code}/" for code in PACK_CODES.values()),
+                 "src/", "nte_combat/", "assets/templates/")
+a.pure = [item for item in a.pure if not any(
+    item[0] == name or item[0].startswith(name + ".") for name in optional_modules
+)]
+a.datas = [
+    item for item in a.datas
+    if not item[0].replace("\\", "/").startswith(optional_data)
+    or item[0].replace("\\", "/").startswith(("garden_pilot/ap/licenses/", "garden_pilot/sp/licenses/"))
+]
 
 pyz = PYZ(a.pure)
 

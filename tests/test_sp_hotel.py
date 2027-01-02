@@ -485,12 +485,16 @@ class StateAndConfigTests(unittest.TestCase):
             ))
             self.assertEqual(guide["接管策略"], policy)
             self.assertEqual(guide["刷取次数"], 1)
-            self.assertTrue(guide["自动领取宝箱奖励"] and guide["领取旅馆免费奖励"])
+            # 两项领奖设置解除锁定：接管模式下按勾选值原样传递。
+            self.assertFalse(guide["自动领取宝箱奖励"] or guide["领取旅馆免费奖励"])
             self.assertFalse(guide["四层速刷"])
             self.assertTrue(guide["完成后返回大世界"])
             self.assertEqual(guide["每周报酬目标"], 3000)
             self.assertFalse(guide["本周已达标"])
             self.assertNotIn("领奖倍率", guide)
+            chosen = runtime.hotel_config(SpSettings(
+                hotel_mode=mode, hotel_claim_reward=True, hotel_free=True))
+            self.assertTrue(chosen["自动领取宝箱奖励"] and chosen["领取旅馆免费奖励"])
         hotel_state.record_result(
             progress=3000, weekly_status="已领取", settings=SpSettings(hotel_mode="weekly"))
         daily = runtime.hotel_config(SpSettings(hotel_mode="daily"))
@@ -520,6 +524,315 @@ class StateAndConfigTests(unittest.TestCase):
                          ("关闭", "周常", "周常+日常"))
         self.assertTrue(callable(hotel_bail.save_and_home))
         self.assertTrue(callable(hotel_bail.quit_run))
+
+
+class HotelRewardPickTests(unittest.TestCase):
+    """旅馆登记前的通关奖励自选：位置规律、配置解析、弹窗状态机与登记流程插入点。"""
+
+    def setUp(self):
+        import numpy as np
+        from garden_pilot.sp.engine.daily_flow.modules import hotel_reward_pick as rp
+
+        self.np = np
+        self.rp = rp
+
+    def _task(self, config, *, state="", level=None):
+        task = SimpleNamespace(
+            config=config, info={}, ocr=lambda **_kwargs: (),
+            info_set=lambda key, value: task.info.__setitem__(key, value),
+        )
+        if state:
+            task._hotel_reward_state = state
+        if level:
+            task._hotel_reward_level = level
+        return task
+
+    def test_reward_tables_match_settings(self):
+        from garden_pilot.sp.settings import (
+            HOTEL_REWARD_CHARACTERS, HOTEL_REWARD_CHOICES, HOTEL_REWARD_COUNT, hotel_reward_label,
+        )
+
+        self.assertEqual(HOTEL_REWARD_COUNT, self.rp.PICK_COUNT)
+        self.assertEqual(
+            {level: tuple(names) for level, names in HOTEL_REWARD_CHOICES.items()},
+            self.rp.LEVEL_REWARDS,
+        )
+        self.assertEqual(tuple(HOTEL_REWARD_CHOICES), tuple(self.rp.LEVEL_REWARDS))
+        self.assertEqual(tuple(HOTEL_REWARD_CHARACTERS), tuple(HOTEL_REWARD_CHOICES))
+        for level, names in self.rp.LEVEL_REWARDS.items():
+            self.assertEqual(len(names), 7)
+            self.assertEqual(len(set(names)), 7)
+            self.assertEqual(len(HOTEL_REWARD_CHARACTERS[level]), 7)
+        self.assertEqual(hotel_reward_label("辉煌岁月", "灰姑娘"), "灰姑娘/厄什栗")
+        self.assertEqual(hotel_reward_label("窃语与秘辛", "变虫记"), "变虫记/馨西亚二世")
+        self.assertEqual(hotel_reward_label("摩登时代", "杀死汝爱"), "杀死汝爱/边沁")
+
+    def test_slot_index_and_selectable_by_level_and_tier(self):
+        rp = self.rp
+        expected = {
+            "辉煌岁月": {"I": 0, "II": 1, "III": 2, "IV": 3, "V": 4, "VI": 5},
+            "窃语与秘辛": {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6},
+            "摩登时代": {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6},
+        }
+        for level, ranks in expected.items():
+            for tier, rank in ranks.items():
+                self.assertEqual(rp.effective_rank(level, tier), rank, (level, tier))
+                self.assertEqual(rp.selectable(level, tier), rank >= 3, (level, tier))
+                want = 7 - rank if rank >= 3 else None
+                self.assertEqual(rp.slot_index(level, tier), want, (level, tier))
+        self.assertEqual(rp.slot_index("辉煌岁月", "IV"), 4)
+        self.assertEqual(rp.slot_index("辉煌岁月", "V"), 3)
+        self.assertEqual(rp.slot_index("窃语与秘辛", "III"), 4)
+        self.assertIsNone(rp.slot_index("不存在", "IV"))
+        self.assertIsNone(rp.slot_index("辉煌岁月", "VII"))
+
+    def test_parse_and_validate_picks(self):
+        rp = self.rp
+        raw = ('{"辉煌岁月": ["荒岛生存记", "莫戈街惨案"], "窃语与秘辛": ["变虫记", "少年的烦恼"], '
+               '"摩登时代": ["杀死汝爱", "杀死汝爱"]}')
+        self.assertEqual(rp.parse_picks(raw), {
+            "辉煌岁月": ("荒岛生存记", "莫戈街惨案"),
+            "窃语与秘辛": ("变虫记", "少年的烦恼"),
+        })
+        self.assertEqual(rp.parse_picks('{"辉煌岁月": ["不存在", "灰姑娘"]}'), {})
+        self.assertEqual(rp.parse_picks('{"辉煌岁月": ["灰姑娘"]}'), {})
+        self.assertEqual(rp.parse_picks("坏 json"), {})
+        self.assertEqual(rp.parse_picks("辉煌岁月=灰姑娘,红舞鞋"), {"辉煌岁月": ("灰姑娘", "红舞鞋")})
+        self.assertEqual(rp.parse_picks("灰姑娘,红舞鞋"), {})
+        self.assertEqual(rp.parse_picks(None), {})
+        task = self._task({"旅馆层级": "摩登时代", rp.CFG_PICKS: "雷霆之击,圣骑士之歌"})
+        self.assertEqual(rp.picks_for(task, "摩登时代"), ("雷霆之击", "圣骑士之歌"))
+        self.assertIsNone(rp.picks_for(task, "辉煌岁月"))
+        self.assertTrue(rp.has_config(task))
+        self.assertFalse(rp.has_config(self._task({})))
+
+    def _refresh_frame(self, slot=None):
+        np = self.np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        if slot is not None:
+            cx, _cy = self.rp.SLOT_CENTERS[slot - 1]
+            y0, y1 = self.rp.SLOT_ROWS
+            crop = frame[y0:y1, cx - 34:cx + 34]
+            crop[:] = 28
+            yy, xx = np.mgrid[0:crop.shape[0], 0:crop.shape[1]]
+            dist = np.hypot(yy - crop.shape[0] / 2, xx - crop.shape[1] / 2)
+            crop[(dist >= 10) & (dist <= 16)] = 92
+        return frame
+
+    def test_refresh_slot_detection_and_open_point(self):
+        rp = self.rp
+        for slot in (1, 2, 3, 4):
+            self.assertEqual(rp.refresh_slot(self._refresh_frame(slot)), slot)
+        self.assertIsNone(rp.refresh_slot(self._refresh_frame(None)))
+        # 彩色图标（宝箱/卡面）不会被当成更换入口。
+        colored = self._refresh_frame(4)
+        cx, _ = rp.SLOT_CENTERS[3]
+        colored[480:524:4, cx - 30:cx + 30:4] = (40, 170, 220)
+        self.assertIsNone(rp.refresh_slot(colored))
+        frame = self._refresh_frame(4)
+        self.assertEqual(rp.open_point(frame, "辉煌岁月", "IV"), rp.SLOT_CENTERS[3])
+        self.assertEqual(rp.open_point(self._refresh_frame(3), "辉煌岁月", "V"), rp.SLOT_CENTERS[2])
+        self.assertEqual(rp.open_point(self._refresh_frame(2), "辉煌岁月", "IV"), rp.SLOT_CENTERS[1])
+        self.assertEqual(rp.open_point(self._refresh_frame(None), "窃语与秘辛", "III"), rp.SLOT_CENTERS[3])
+        self.assertIsNone(rp.open_point(frame, "辉煌岁月", "III"))
+        self.assertIsNone(rp.open_point(frame, "窃语与秘辛", "II"))
+
+    def _picker_frame(self, marked=()):
+        np = self.np
+        rp = self.rp
+        frame = np.full((1080, 1920, 3), 17, dtype=np.uint8)
+        spans = ((552, 655), (670, 773), (787, 891), (905, 1008),
+                 (1022, 1126), (1140, 1243), (1258, 1361))
+        for left, right in spans:
+            frame[425:495, left:right + 1] = 45
+        centers = rp.tile_centers(len(spans))
+        for index in marked:
+            cx, cy = centers[index]
+            bx, by = cx - rp.BADGE_OFFSET[0], cy - rp.BADGE_OFFSET[1]
+            frame[by - 10:by + 11, bx - 10:bx + 11] = 230
+        return frame
+
+    def test_tile_detection_marks_and_modal_actions(self):
+        rp = self.rp
+        frame = self._picker_frame((3, 4))
+        spans = rp.tile_spans(frame)
+        self.assertEqual(len(spans), 7)
+        self.assertEqual(spans[0], (552, 655))
+        centers = rp.tile_centers(7)
+        self.assertEqual(centers[3], (956, 460))
+        self.assertEqual(rp.marked_tiles(frame, centers),
+                         (False, False, False, True, True, False, False))
+        picks = ["荒岛生存记", "莫戈街惨案"]  # 下标 1、0
+        config = {"旅馆层级": "辉煌岁月", rp.CFG_PICKS: '{"辉煌岁月": ["荒岛生存记", "莫戈街惨案"]}'}
+        task = self._task(config, level="辉煌岁月")
+
+        def texts(count, confirm):
+            def read(_frame, _task, box):
+                if box == rp.TITLE_BOX:
+                    return "请选择通关奖励"
+                if box == rp.COUNT_BOX:
+                    return f"选择数量{count}/2"
+                if box == rp.CONFIRM_BOX:
+                    return confirm
+                return ""
+            return read
+
+        # 旧选择不是目标两项 → 先清空。
+        with patch.object(rp, "_text", side_effect=texts(2, "确认")):
+            self.assertEqual(rp.entry_action(frame, task), (rp.CLEAR_LABEL, rp.TRASH_POINT))
+        # 空选 → 点第一个目标奖励（只点一下，不长按）。
+        empty = self._picker_frame()
+        with patch.object(rp, "_text", side_effect=texts(0, "请先选择奖励")):
+            self.assertEqual(rp.entry_action(empty, task),
+                             (rp.PICK_PREFIX + picks[0], centers[1]))
+        # 已选第一个目标 → 补选第二个。
+        one = self._picker_frame((1,))
+        with patch.object(rp, "_text", side_effect=texts(1, "请先选择奖励")):
+            self.assertEqual(rp.entry_action(one, task),
+                             (rp.PICK_PREFIX + picks[1], centers[0]))
+        # 两项都选中且按钮变为「确认」→ 确认。
+        both = self._picker_frame((0, 1))
+        with patch.object(rp, "_text", side_effect=texts(2, "确认")):
+            self.assertEqual(rp.entry_action(both, task), (rp.CONFIRM_LABEL, rp.CONFIRM_POINT))
+        # 按钮还没变成「确认」或读数与勾选不一致 → 等下一帧。
+        with patch.object(rp, "_text", side_effect=texts(2, "请先选择奖励")):
+            self.assertIsNone(rp.entry_action(both, task))
+        with patch.object(rp, "_text", side_effect=texts(1, "确认")):
+            self.assertIsNone(rp.entry_action(both, task))
+        # 不是该弹窗 / 未配置：没有动作。
+        with patch.object(rp, "_text", return_value="其他页面"):
+            self.assertIsNone(rp.entry_action(both, task))
+        with patch.object(rp, "_text", side_effect=texts(2, "确认")):
+            self.assertIsNone(rp.entry_action(both, self._task({})))
+
+    def _registration_frame(self):
+        np = self.np
+        frame = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        for x in (1510, 1700):
+            frame[970:1006, x:x + 65] = 230
+        return frame
+
+    def test_registration_runs_reward_step_between_difficulty_and_checkin(self):
+        from garden_pilot.sp.engine.daily_flow.modules import hotel_entry
+
+        frame = self._registration_frame()
+        picks = '{"辉煌岁月": ["荒岛生存记", "莫戈街惨案"], "窃语与秘辛": ["变虫记", "少年的烦恼"]}'
+
+        def run(level, tier, config, task):
+            with patch.object(hotel_entry.difficulty, "read_slots", return_value=(tier, tier)), \
+                    patch.object(hotel_entry, "page_level", return_value=level), \
+                    patch.object(hotel_entry, "_tier_title", return_value="难度" + tier), \
+                    patch.object(hotel_entry, "_text", return_value="登记入住"), \
+                    patch.object(hotel_entry.difficulty, "levels", return_value=(30, 100)):
+                return hotel_entry._registration(frame, task)
+
+        task = self._task({"旅馆难度": "难度 IV", self.rp.CFG_PICKS: picks})
+        self.assertEqual(run("辉煌岁月", "IV", task.config, task),
+                         (self.rp.OPEN_LABEL, self.rp.SLOT_CENTERS[3]))
+        self.assertEqual(task._hotel_reward_level, "辉煌岁月")
+        # 确认后回到登记页：记为已完成并继续登记入住，不再重复打开自选。
+        task._hotel_reward_state = "confirming"
+        self.assertEqual(run("辉煌岁月", "IV", task.config, task), ("登记入住难度IV", (1518, 988)))
+        self.assertEqual(task.info["旅馆奖励选择"], "已选择：荒岛生存记、莫戈街惨案")
+        self.assertEqual(task._hotel_reward_state, "done")
+        self.assertEqual(run("辉煌岁月", "IV", task.config, task), ("登记入住难度IV", (1518, 988)))
+        # 窃语与秘辛 III 相当于辉煌 IV：第 4 格；IV 相当于 V：第 3 格。
+        for tier, slot in (("III", 4), ("IV", 3)):
+            t = self._task({"旅馆难度": "难度 " + tier, self.rp.CFG_PICKS: picks})
+            self.assertEqual(run("窃语与秘辛", tier, t.config, t),
+                             (self.rp.OPEN_LABEL, self.rp.SLOT_CENTERS[slot - 1]))
+        # 辉煌 III 没有自选入口：跳过并按原流程登记入住。
+        low = self._task({"旅馆难度": "难度 III", self.rp.CFG_PICKS: picks})
+        self.assertEqual(run("辉煌岁月", "III", low.config, low), ("登记入住难度III", (1518, 988)))
+        self.assertIn("没有通关奖励自选入口", low.info["旅馆奖励选择"])
+        self.assertEqual(low._hotel_reward_state, "skipped")
+        # 未配置奖励：流程与原来一致。
+        plain = self._task({"旅馆难度": "难度 IV"})
+        self.assertEqual(run("辉煌岁月", "IV", plain.config, plain), ("登记入住难度IV", (1518, 988)))
+
+    def test_entry_action_handles_picker_before_registration_header(self):
+        from garden_pilot.sp.engine.daily_flow.modules import hotel_entry
+
+        frame = self.np.zeros((1080, 1920, 3), dtype=self.np.uint8)
+        task = self._task({"旅馆层级": "辉煌岁月", self.rp.CFG_PICKS: '{"辉煌岁月": ["灰姑娘", "红舞鞋"]}'})
+        with patch.object(hotel_entry.hotel_reward_pick, "entry_action",
+                          return_value=("确认选择奖励", (1131, 761))):
+            self.assertEqual(hotel_entry.entry_action(frame, task, None),
+                             ("确认选择奖励", (1131, 761)))
+
+    def test_hotel_config_passes_reward_picks_json(self):
+        import json
+
+        cfg = runtime.hotel_config(SpSettings(
+            hotel_rewards={"辉煌岁月": "荒岛生存记,莫戈街惨案", "窃语与秘辛": "变虫记,少年的烦恼"},
+        ))
+        self.assertEqual(json.loads(cfg["选择通关奖励"]), {
+            "辉煌岁月": ["荒岛生存记", "莫戈街惨案"],
+            "窃语与秘辛": ["变虫记", "少年的烦恼"],
+        })
+        self.assertEqual(runtime.hotel_config(SpSettings())["选择通关奖励"], "")
+
+
+class HotelRewardSettingsUiTests(unittest.TestCase):
+    def test_reward_combos_follow_level_and_save_picks(self):
+        from garden_pilot.selftest_kit import qt_app
+        from garden_pilot.sp.settings import HOTEL_REWARD_CHOICES, SpSettings, hotel_reward_label
+        from garden_pilot.sp.ui.hotel import SpHotelSettings
+
+        qt_app()
+        saved = []
+        initial = SpSettings(hotel_rewards={"辉煌岁月": "灰姑娘,红舞鞋"})
+        self.enterContext(patch(
+            "garden_pilot.sp.ui.hotel.load_settings",
+            side_effect=lambda: saved[-1] if saved else initial,
+        ))
+        self.enterContext(patch("garden_pilot.sp.ui.hotel.save_settings", side_effect=saved.append))
+        widget = SpHotelSettings()
+        self.addCleanup(widget.deleteLater)
+        # 两项领奖设置不随模式锁定：周常/周常+日常下仍可勾选，按勾选值保存。
+        self.assertTrue(widget.free.isEnabled() and widget.claim_reward.isEnabled())
+        self.assertTrue(widget.free.isChecked())
+        self.assertFalse(widget.claim_reward.isChecked())
+        widget.claim_reward.setChecked(True)
+        widget.free.setChecked(False)
+        self.assertTrue(saved[-1].hotel_claim_reward)
+        self.assertFalse(saved[-1].hotel_free)
+        widget.mode.setCurrentText("周常")
+        self.assertTrue(widget.free.isEnabled() and widget.claim_reward.isEnabled())
+        self.assertTrue(widget.claim_reward.isChecked())
+        self.assertFalse(widget.free.isChecked())
+        self.assertFalse(widget.run_count.isEnabled())
+        self.assertFalse(widget.four_floor.isEnabled())
+        widget.free.setChecked(True)
+        self.assertTrue(saved[-1].hotel_free)
+        widget.mode.setCurrentText("关闭")
+        self.assertTrue(widget.free.isEnabled() and widget.claim_reward.isEnabled())
+        items = lambda combo: [combo.itemText(i) for i in range(combo.count())]
+        labels = lambda level: [hotel_reward_label(level, name) for name in HOTEL_REWARD_CHOICES[level]]
+        self.assertEqual(items(widget.reward_1), ["未选择", *labels("辉煌岁月")])
+        self.assertEqual(widget.reward_1.itemText(widget.reward_1.currentIndex()), "灰姑娘/厄什栗")
+        self.assertEqual(widget.reward_1.currentData(), "灰姑娘")
+        self.assertEqual(widget.reward_2.currentData(), "红舞鞋")
+        # 两个奖励不能选成同一个：后选的会把另一个清回「未选择」。
+        widget.reward_2.setCurrentIndex(widget.reward_1.currentIndex())
+        self.assertEqual(widget.reward_1.currentIndex(), 0)
+        self.assertEqual(saved[-1].hotel_rewards, {})
+        # 选满两个后按层级保存；切换层级时下拉选项和已存选择跟着切换。
+        widget.reward_1.setCurrentIndex(2)  # 荒岛生存记
+        widget.reward_2.setCurrentIndex(1)  # 莫戈街惨案
+        self.assertEqual(saved[-1].hotel_rewards, {"辉煌岁月": "荒岛生存记,莫戈街惨案"})
+        widget.level.setCurrentText("窃语与秘辛")
+        self.assertEqual(items(widget.reward_1), ["未选择", *labels("窃语与秘辛")])
+        self.assertEqual(widget.reward_1.currentIndex(), 0)
+        widget.reward_1.setCurrentIndex(1)  # 再见，骑士时代
+        widget.reward_2.setCurrentIndex(2)  # 亡者归途
+        self.assertEqual(saved[-1].hotel_rewards["窃语与秘辛"], "再见，骑士时代,亡者归途")
+        self.assertEqual(saved[-1].hotel_rewards["辉煌岁月"], "荒岛生存记,莫戈街惨案")
+        widget.level.setCurrentText("摩登时代")
+        self.assertEqual(items(widget.reward_1), ["未选择", *labels("摩登时代")])
+        widget.level.setCurrentText("窃语与秘辛")
+        self.assertEqual(widget.reward_1.currentData(), "再见，骑士时代")
+        self.assertEqual(widget.reward_2.currentData(), "亡者归途")
 
 
 if __name__ == '__main__':

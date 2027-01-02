@@ -30,11 +30,11 @@ class ConnectionTests(unittest.TestCase):
     def sequence(self, remote=True):
         win = Mock(_step=None, _pending_closes=0, _plan_limits=None, _auto_release_pending=False)
         seq = AutoSequence(win)
-        seq.build_auto_plans = Mock(return_value=[("engine", ["daily"]), ("worker", ["nte_routine"])])
+        seq.build_auto_plans = Mock(return_value=[("engine", ["ww_daily"]), ("worker", ["nte_daily"])])
         manager = Mock()
         with (patch.object(child_session, "dispatch_games", return_value={"nte": remote}),
               patch.object(child_session, "get_manager", return_value=manager)):
-            seq.begin_sequence(["daily", "nte_routine"], False)
+            seq.begin_sequence(["ww_daily", "nte_daily"], False)
         return seq, manager
 
     def test_mixed_plan_waits_before_first_local_game(self):
@@ -281,9 +281,9 @@ class DisplayTests(unittest.TestCase):
             self.addCleanup(step.deleteLater)
             step.update_step(name, board._step_states.get(key, "pending"), detail)
             board._step_widgets[key] = step
-        state = SimpleNamespace(_parallel_run=None, ww_engine_worker=object(), _active_ww_engine_label="鸣潮每日",
+        state = SimpleNamespace(ww_engine_worker=object(), _active_ww_engine_label="鸣潮每日",
                                 active_ww_engine_status_label=None, _background_plan_name="", _auto_sequence_active=True,
-                                _step=SimpleNamespace(mode="daily", daily_page=board))
+                                _step=SimpleNamespace(mode="ww_daily", daily_page=board))
         snap = running_snapshot(state)
         self.assertEqual(snap["title"], "鸣潮每日")
         hud = RunHud()
@@ -315,8 +315,8 @@ class DisplayTests(unittest.TestCase):
         board._step_widgets = {k: SimpleNamespace(title=Mock(text=Mock(return_value=v)),
                                                  detail=Mock(text=Mock(return_value="")))
                                for k, v in (("login", "登录"), ("play", "排球之星"))}
-        state = SimpleNamespace(_parallel_run=None, ww_engine_worker=None, nte_launch_worker=None,
-                                worker=SimpleNamespace(task_keys=["nte_routine"], current_key="nte_routine"),
+        state = SimpleNamespace(ww_engine_worker=None, nte_launch_worker=None,
+                                worker=SimpleNamespace(task_keys=["nte_daily"], current_key="nte_daily"),
                                 _active_step_target=board, _auto_sequence_active=True, _background_plan_name="")
         snap = running_snapshot(state)
         self.assertEqual(snap["title"], "异环每日")

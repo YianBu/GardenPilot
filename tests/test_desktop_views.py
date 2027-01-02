@@ -76,6 +76,37 @@ class DesktopViews(unittest.TestCase):
         QTest.mouseClick(button, Qt.LeftButton)
         self.assertEqual(changes, [("sp", "child_session"), "settings"])
 
+    def test_library_pack_button_is_in_the_header_and_dispatches_its_action(self):
+        entries = [
+            ("wuthering", "鸣潮", ""), ("nte", "异环", ""), ("dna", "二重螺旋", ""),
+            ("ap", "蓝色星原", ""), ("sp", "白银之城", ""),
+        ]
+        page = self.display(GameLibraryPage(entries, pack_states={
+            "wuthering": "installed", "nte": "absent", "dna": "invalid", "sp": "installed",
+        }))
+        actions = []
+        page.pack_requested.connect(lambda game, action: actions.append((game, action)))
+        page.game_selected.connect(lambda game: actions.append((game, "navigate")))
+
+        for key, label, action in (
+            ("wuthering", "卸载", "uninstall"), ("nte", "安装", "install"), ("dna", "安装", "install"),
+            ("ap", "卸载", None), ("sp", "卸载", "uninstall"),
+        ):
+            card = page.cards[key]
+            button = card.pack_button
+            self.assertFalse(button.isHidden())
+            self.assertEqual(button.text(), label)
+            self.assertGreater(button.x(), card.state_label.x())
+            self.assertLess(button.y(), card.height() // 2)
+            self.assertEqual(button.isEnabled(), action is not None)
+
+        QTest.mouseClick(page.cards["nte"].pack_button, Qt.LeftButton)
+        installed_button = page.cards["wuthering"].pack_button
+        installed_button.setFocus()
+        QTest.keyClick(installed_button, Qt.Key_Return)
+        installed_button.actions()[0].trigger()
+        self.assertEqual(actions, [("nte", "install"), ("wuthering", "uninstall"), ("wuthering", "manage")])
+
     def test_export_scope_and_explicit_level(self):
         page = self.display(LogsPage())
         page.append("系统", "失败 0 次", level="info")
@@ -216,10 +247,19 @@ class DesktopViews(unittest.TestCase):
         self.assertEqual(events, ["task"])
 
     def test_weekly_page_lists_independent_tasks(self):
+        from garden_pilot.ap.settings import ApSettings
         from garden_pilot.ap.ui.page import ApPage
 
-        with isolated_daily_progress():
+        with isolated_daily_progress(), \
+                patch("garden_pilot.ap.ui.daily.load_settings", lambda *a, **k: ApSettings()), \
+                patch("garden_pilot.ap.ui.daily.save_settings", lambda *a, **k: None), \
+                patch("garden_pilot.ap.ui.weekly.load_settings", lambda *a, **k: ApSettings()), \
+                patch("garden_pilot.ap.ui.weekly.save_settings", lambda *a, **k: None):
             page = self.display(ApPage())
+            self.assertEqual(
+                [button.text() for button in page.tab_buttons],
+                ["日常任务", "周常任务", "家园", "杂项"],
+            )
             runs = []
             page.weekly.run_requested.connect(runs.append)
             page.show_tab(page.stack.indexOf(page.weekly))
@@ -231,6 +271,29 @@ class DesktopViews(unittest.TestCase):
             self.assertEqual(page.weekly.selected_keys(), ["ap_weekly_crisis"])
             self.assertIs(page.stack.currentWidget(), page.weekly)
             self.assertTrue(page.tab_buttons[page.current_index()].isChecked())
+            # 每日任务页只增加同名勾选项，详细配置留在周常任务页。
+            options = page.daily.options
+            self.assertEqual(options.wange_check.text(), "往厄残影")
+            self.assertEqual(options.crisis_check.text(), "危机讨伐")
+            self.assertTrue(options.wange_check.isChecked())
+            self.assertTrue(options.crisis_check.isChecked())
+            self.assertFalse(hasattr(options, "wange_target_combo"))
+            self.assertFalse(hasattr(options, "crisis_target_combo"))
+            self.assertEqual(
+                page.daily.selected_keys(),
+                [
+                    "ap_weekly_wange",
+                    "ap_daily",
+                    "ap_home_daily",
+                    "ap_claim_daily",
+                    "ap_home_production",
+                    "ap_weekly_crisis",
+                ],
+            )
+            self.assertEqual(page.daily._run_step_keys[:4], [
+                "launch", "login", "monthly", "ap_weekly_wange",
+            ])
+            self.assertEqual(page.daily._run_step_keys[-1], "ap_weekly_crisis")
 
     def test_tall_daily_editor_opens_at_top_and_weekly_fits(self):
         from garden_pilot.sp.ui.page import SpPage

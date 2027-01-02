@@ -20,6 +20,7 @@ from .child_session.protocol import AGENT_VERSION, BUILD_ID
 from .games import get_game
 from .modules.registry import REGISTRY
 from .paths import LOG_DIR
+from .task_keys import TASK_KEY_SCHEMA
 from .report_store import (
     HISTORY_PATH, REPORT_DAYS, REPORT_ROOT, ReportStore, _OUTCOME_LABELS, _parse_time,
 )
@@ -1380,6 +1381,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
             "ended_at": ended.strftime("%Y-%m-%d %H:%M:%S"),
             "duration_seconds": duration,
             **self.timing.report_fields(),
+            "task_key_schema": TASK_KEY_SCHEMA,
             "task_keys": list(self.task_keys),
             "game_keys": list(self.game_keys),
             "run_location": {
@@ -1438,6 +1440,7 @@ overflow-wrap:anywhere}}.log .err{{color:var(--bad);font-weight:600}}
             {
                 "id": self.report_id,
                 "label": self.label,
+                "task_key_schema": TASK_KEY_SCHEMA,
                 "task_keys": list(self.task_keys),
                 "task_results": list(self.results),
                 "game_keys": list(self.game_keys),

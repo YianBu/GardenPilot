@@ -9,6 +9,11 @@ from garden_pilot import window
 
 
 class TestWindow(unittest.TestCase):
+    def test_unattended_session_without_windows_is_empty(self):
+        with patch.object(window.win32gui, "EnumWindows",
+                          side_effect=pywintypes.error(18, "EnumWindows", "no more files")):
+            self.assertEqual(window._iter_windows(), [])
+
     def test_iter_windows_skips_own_pid_and_error(self):
         with patch.object(window, "win32gui") as gui, patch.object(
             window, "win32process"

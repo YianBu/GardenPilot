@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from ...engine_scope import engine_scope
+from garden_pilot.runtime.engine.scope import engine_scope
 from .. import engine_config
 
 

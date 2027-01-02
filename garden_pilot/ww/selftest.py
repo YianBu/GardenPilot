@@ -37,7 +37,7 @@ def check_ww() -> None:
     )
     from garden_pilot.ww import bridge
     from garden_pilot.ww import settings as ww_settings
-    from garden_pilot.ww.runtime import WwEngineController, WwEngineWorker
+    from garden_pilot.ww.runtime import WwEngineWorker
     from garden_pilot.runner import GardenRunner as LegacyGardenRunner
     from garden_pilot.ww.runner import GardenRunner
 
@@ -224,14 +224,10 @@ def check_ww() -> None:
             ww_settings.CONFIG_DIR = old_config_dir
             ww_settings.should_check_weekly_garden = old_week_check
 
-    worker = WwEngineWorker("daily", {"farm": FARM_CULTIVATION})
+    worker = WwEngineWorker("ww_daily", {"farm": FARM_CULTIVATION})
     assert not worker.stop_event.is_set()
     worker.stop()
     assert worker.stop_event.is_set()
-    controller = WwEngineController()
-    assert controller.worker is None and controller.thread is None
-    assert controller.stop() is False
-    assert controller.shutdown(10) is True
 
     # 鸣潮只能经库洛官方启动器启动：解析 launcher.exe、点「进入游戏」与桥接接入。
     import threading
@@ -282,17 +278,23 @@ def check_ww() -> None:
         QRadioButton,
     )
 
-    from garden_pilot.ww.ui import WwDailyPage, WwPage, WwWeeklyPage
+    from garden_pilot.ww.ui import WwDailyPage, WwMiscPage, WwPage, WwWeeklyPage
 
     app = _qt_app()
     page = WwPage()
-    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务"]
+    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务", "杂项"]
     assert page.current_index() == 0
     page.show_tab(1)
     assert page.current_index() == 1 and page.tab_buttons[1].isChecked()
+    page.show_tab(2)
+    assert page.current_index() == 2 and page.tab_buttons[2].isChecked()
+    assert page.stack.currentWidget() is page.misc
+    page.show_tab(0)
     assert page.weekly.TASKS[0][0] == "garden"
     assert isinstance(page.daily, WwDailyPage)
     assert isinstance(page.weekly, WwWeeklyPage)
+    assert isinstance(page.misc, WwMiscPage)
+    assert page.misc not in page.panels and page.primary_board is page.weekly
     from PySide6.QtWidgets import QScrollArea
 
     assert isinstance(page.weekly.task_scroll, QScrollArea)
@@ -314,10 +316,20 @@ def check_ww() -> None:
     assert sorted(button.text() for button in daily.findChildren(QPushButton)) == [
         "停止",
         "复制日志",
-        "手动标准融合…",
         "编辑配置",
         "运行任务",
     ]
+    assert not hasattr(daily, "fusion_button")
+    misc = page.misc
+    assert misc.current_key == "ww_fusion" and list(misc.rows) == ["ww_fusion"]
+    assert misc.SECTION_TITLE == "杂项" and misc.settings_title.text() == "说明"
+    assert misc.task_title.text() == "鸣潮-手动标准融合"
+    assert misc.run_button.text() == "运行任务" and misc.run_button.objectName() == "start"
+    assert misc.run_button.isEnabled() and not misc.stop_button.isEnabled()
+    assert misc.reset_button.isHidden()
+    assert misc.rows["ww_fusion"].play.text() == "▶"
+    misc.append_log("融合测试日志")
+    assert "融合测试日志" in misc.log_view.toPlainText()
     # 方向 A 运行台：原有 QGroupBox 换成卡片与步骤流水线。
     assert not daily.findChildren(QGroupBox)
     from PySide6.QtWidgets import QFrame
@@ -369,6 +381,8 @@ def check_ww() -> None:
     assert daily._step_states.get("login") == "running"
     daily.log_view.appendPlainText("07:12:40 打开每日任务")
     assert daily._step_states.get("farm") == "running"
+    # 没有出现月卡提示：月卡记为无需完成，不阻塞后续步骤。
+    assert daily._step_states.get("monthly") == "skipped"
     daily.log_view.appendPlainText("07:15:00 步骤：领取每日任务奖励")
     assert daily._step_states.get("farm") == "done"
     assert daily._step_states.get("reward") == "running"
@@ -387,7 +401,8 @@ def check_ww() -> None:
     daily.set_running(True)
     for key in ("launch", "login", "reward", "mail"):
         assert daily._step_states.get(key) == "done", (key, daily._step_states)
-    assert daily._step_states.get("monthly") == "running"
+    assert daily._step_states.get("monthly") == "skipped"
+    assert daily._step_states.get("farm") == "running"
     daily.set_running(False)
     clear_daily_progress("wuthering")
     daily._reset_flow_to_config()

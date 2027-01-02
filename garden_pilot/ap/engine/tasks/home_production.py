@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 # GardenPilot 不需要在等待回访时关闭游戏，这里仅保留上游接口的接收位。
 WAIT_REPORT_INTERVAL = 60.0
+# 保底只排上半成品时最多等这么久，避免整轮计划一直被半成品拖住。
+AWAIT_INTERMEDIATE_LIMIT = 120 * 60.0
 
 
 def has_production_work(snapshot) -> bool:
@@ -70,10 +72,27 @@ class ProductionJob:
         status, detail = run_once(
             task, self.terminal, scanned=self.scanned, include_equipment=include_equipment, sale_plan=self.sale_plan
         )
+        deadline = time.time() + AWAIT_INTERMEDIATE_LIMIT
+        while status == "awaiting" and detail <= deadline:
+            # 配平失效时的保底只排上了半成品：等半成品完工收菜后继续下成品单；成品批本身不等。
+            stamp = datetime.fromtimestamp(detail).strftime("%m-%d %H:%M:%S")
+            task.info_set(task.tr("预计完工"), stamp)
+            task.log_info(f"等待半成品完工：预计 {stamp}")
+            while (delay := detail - time.time()) > 0:
+                task.executor.check_enabled()
+                task.sleep(min(delay, 1.0))
+            status, detail = run_once(
+                task, self.terminal, scanned=self.scanned, include_equipment=include_equipment, sale_plan=self.sale_plan
+            )
+        if status == "awaiting":
+            status = "waiting"
         if status == "waiting":
             detail = self.deadline(detail)
         elif sale_at is not None and now < sale_at <= time.time():
             process_sales(task, self.terminal, self.scanned, window=self.sale_window, sale_plan=self.sale_plan)
+        if status != "blocked" and self.sale_plan and self.sale_window is None:
+            # 只做不领无法等到定时回访：结束前按出售清单处理手里已有的现货，仅涨价时出售由行情是否上涨决定。
+            process_sales(task, self.terminal, self.scanned, sale_plan=self.sale_plan, planned=True)
         return status, detail
 
 

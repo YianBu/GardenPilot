@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..engine_scope import prepare_runtime as prepare_paths
+from garden_pilot.runtime.engine.scope import prepare_runtime as prepare_paths
 from ..paths import CONFIG_DIR, LOG_DIR
 from .assets import ASSETS_DIR, I18N_DIR
 

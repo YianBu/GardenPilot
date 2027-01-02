@@ -51,7 +51,12 @@ class FlowProgress(QWidget):
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setPen(Qt.NoPen)
             for i, state in enumerate(self.states):
-                color = theme.line if state == "pending" else colors.get(state, colors["pending"])[1]
+                if state == "skipped":
+                    color = theme.muted
+                elif state == "pending":
+                    color = theme.line
+                else:
+                    color = colors.get(state, colors["pending"])[1]
                 rect = QRectF(i * step, 0, max(1, step - 4), 5)
                 if i in self._changed:
                     painter.setBrush(QColor(colors["running"][1]))
@@ -93,6 +98,8 @@ class DailyFlowMixin:
 
     已完成的步骤按逻辑日保存在 ``daily_progress``，第二天刷新时间点前一直有效；
     页面重新打开时恢复为已完成，重跑时由各页面与引擎跳过。
+    可选步骤（如小月卡弹窗）出现在流程里但不是必走步骤：出现即完成；
+    没有出现时记为无需完成（skipped），不计入完成步数，也不阻塞今日完成。
     """
 
     result_keys = {}
@@ -101,6 +108,9 @@ class DailyFlowMixin:
     # 没有逐项结果、只凭阶段/日志推进的步骤（启动、登录、月卡等），
     # 被下一步推进过去时同样记为今日完成。
     daily_live_steps: tuple[str, ...] = ()
+    # 可选步骤：出现就完成，未出现则随流程推进或结束时记为 skipped。
+    optional_steps: tuple[str, ...] = ("monthly",)
+    optional_skip_detail = "未出现月卡提示"
 
     def hud_steps(self):
         """与运行台共用本轮已选步骤、展示名称、状态和说明。"""
@@ -120,18 +130,31 @@ class DailyFlowMixin:
             return {}
 
     def daily_flow_progress(self) -> tuple[int, int, str]:
-        """今日执行流程完成情况：(已完成步骤数, 总步骤数, 最后完成时刻 HH:MM)。"""
+        """今日执行流程完成情况：(已完成步骤数, 总步骤数, 最后完成时刻 HH:MM)。
+
+        可选步骤只有真正出现并完成时才计入总步数；没有出现时不算未完成。
+        """
         keys = list(dict.fromkeys(
             str(key) for key in getattr(self, "_run_step_keys", ()) if key
         ))
         done = self._daily_done()
-        finished = sum(1 for key in keys if key in done)
-        return finished, len(keys), max(done.values(), default="")
+        optional = set(self.optional_steps)
+        counted = [key for key in keys if key not in optional or key in done]
+        finished = sum(1 for key in counted if key in done)
+        return finished, len(counted), max(done.values(), default="")
 
     def _restore_daily_states(self, keys) -> dict[str, str]:
         self._flow_day = daily_progress.logical_day()
         done = self._daily_done()
-        return {str(key): "done" for key in keys if str(key) in done}
+        states = {str(key): "done" for key in keys if str(key) in done}
+        optional = set(self.optional_steps)
+        required = [str(key) for key in keys if key not in optional]
+        if required and all(states.get(key) == "done" for key in required):
+            # 必走步骤已全部完成（如今日完成后重新打开页面）：未出现的可选步骤记无需完成。
+            for key in keys:
+                if key in optional and str(key) not in states:
+                    states[str(key)] = "skipped"
+        return states
 
     def _progress_warning(self, exc):
         from .runtime_log import append_runtime_log
@@ -141,14 +164,22 @@ class DailyFlowMixin:
         if hasattr(self, "log_view"):
             self.log_view.appendPlainText(message)
 
-    def _accept_live_progress(self):
+    def _progress_today(self) -> bool:
         # 日志没有核验时间。跨过刷新点后只接受带时间的逐项回执。
-        return self.progress_game and getattr(self, "_flow_day", None) == daily_progress.logical_day()
+        return bool(self.progress_game) and getattr(self, "_flow_day", None) == daily_progress.logical_day()
+
+    def _accept_live_progress(self):
+        return self._progress_today()
 
     def _persist_done(self, *keys) -> None:
-        if not self._accept_live_progress():
+        if not self._progress_today():
             return
-        valid = [str(key) for key in keys if key and key in self._run_step_keys]
+        accept = bool(self._accept_live_progress())
+        valid = [
+            str(key) for key in keys
+            if key and key in self._run_step_keys
+            and (accept or str(key) in self.daily_live_steps)
+        ]
         if not valid:
             return
         try:
@@ -157,9 +188,13 @@ class DailyFlowMixin:
             self._progress_warning(exc)
 
     def _forget_done(self, *keys) -> None:
-        if not self._accept_live_progress():
+        if not self._progress_today():
             return
-        valid = [str(key) for key in keys if key]
+        accept = bool(self._accept_live_progress())
+        valid = [
+            str(key) for key in keys
+            if key and (accept or str(key) in self.daily_live_steps)
+        ]
         if not valid:
             return
         try:
@@ -170,7 +205,7 @@ class DailyFlowMixin:
     def _pending_step_keys(self) -> list[str]:
         return [
             key for key in self._run_step_keys
-            if self._step_states.get(key) != "done"
+            if key not in self.optional_steps and self._step_states.get(key) != "done"
         ]
 
     def _toggle_editor(self) -> None:
@@ -212,27 +247,35 @@ class DailyFlowMixin:
         keys = self._run_step_keys
         for key, row in self._step_widgets.items():
             row.setVisible(key in keys)
-        total = len(keys)
-        for position, key in enumerate(keys, 1):
+        states_map = {key: self._step_states.get(key, "pending") for key in keys}
+        visible = [key for key in keys if states_map[key] != "skipped"]
+        total = len(visible)
+        for position, key in enumerate(visible, 1):
             self._step_widgets[key].set_number(position, total)
+        for key in keys:
+            if states_map[key] == "skipped":
+                # 无需完成的步骤不占编号，灰显短横，但仍保留时间线连线。
+                self._step_widgets[key].set_number(0, total)
         self.flow_progress.set_steps(keys, self._step_states)
         states = self.flow_progress.states
-        done = states.count("done")
+        visible_states = [state for state in states if state != "skipped"]
+        done = visible_states.count("done")
         started = bool(self._flow_started)
         self.flow_count.setText(
             f"{done} / {total} 完成" if (started or done) else f"共 {total} 步"
         )
-        if "running" in states:
-            index = states.index("running")
-            caption = f"第 {index + 1} / {total} 步   {self._step_widgets[keys[index]].title.text()}"
-        elif "failed" in states:
-            caption = "未完成   " + self._step_widgets[keys[states.index("failed")]].title.text()
+        if "running" in visible_states:
+            index = visible_states.index("running")
+            caption = f"第 {index + 1} / {total} 步   {self._step_widgets[visible[index]].title.text()}"
+        elif "failed" in visible_states:
+            index = visible_states.index("failed")
+            caption = "未完成   " + self._step_widgets[visible[index]].title.text()
         elif total and done == total and not started:
             caption = f"今日已完成 {done} / {total} 步"
         elif started or done:
             caption = f"已完成 {done} / {total} 步"
-        elif keys:
-            caption = "第一步   " + self._step_widgets[keys[0]].title.text()
+        elif visible:
+            caption = "第一步   " + self._step_widgets[visible[0]].title.text()
         else:
             caption = "暂无已启用的步骤"
         self.step_caption.setText(caption)
@@ -267,13 +310,35 @@ class DailyFlowMixin:
             self._progress_warning(exc)
         self._render_flow()
 
+    def _advance_to_step(self, key: str) -> None:
+        """任务步骤开始前，先推进尚未收尾的「游戏启动」「大世界」实况步骤。"""
+        keys = list(getattr(self, "_run_step_keys", ()) or ())
+        if key in keys:
+            target = keys.index(key)
+            for phase in ("launch", "login"):
+                if (phase in keys and keys.index(phase) < target
+                        and self._step_states.get(phase) != "done"):
+                    self._advance_to(phase)
+        self._advance_to(key)
+
     def _advance_to(self, key: str) -> None:
         if not self._flow_started or self._flow_finished:
             return
         keys = self._run_step_keys
         if key not in keys:
             return
+        if key in self.optional_steps:
+            # 有就完成：可选步骤（如小月卡弹窗）出现时直接记为完成，不占用当前步骤。
+            if self._step_states.get(key) != "done":
+                self._step_states[key] = "done"
+                self._persist_done(key)
+                self._render_flow()
+            return
         target = keys.index(key)
+        for step in keys[:target]:
+            if step in self.optional_steps and self._step_states.get(step) not in ("done", "skipped"):
+                # 没有出现就推进过去：记为无需完成，不计入完成步数。
+                self._step_states[step] = "skipped"
         current = keys.index(self._current_step) if self._current_step in keys else -1
         if target < current:
             return
@@ -305,6 +370,14 @@ class DailyFlowMixin:
             self._live_detail = None
             self._render_flow()
 
+    def _complete_launch(self) -> bool:
+        """启动器回报「启动完成」：收尾「游戏启动」步骤，接着进入大世界。"""
+        if (not self._flow_started or self._flow_finished
+                or self._current_step != "launch"):
+            return False
+        self._complete_current()
+        return True
+
     def _fail_current(self) -> None:
         if not self._flow_started or self._flow_finished:
             return
@@ -314,7 +387,11 @@ class DailyFlowMixin:
             self._forget_done(self._current_step)
         else:
             pending = next(
-                (key for key in keys if self._step_states.get(key, "pending") == "pending"),
+                (
+                    key for key in keys
+                    if key not in self.optional_steps
+                    and self._step_states.get(key, "pending") == "pending"
+                ),
                 None,
             )
             if pending is not None:
@@ -328,6 +405,10 @@ class DailyFlowMixin:
         if not self._flow_started or self._flow_finished:
             return
         keys = self._run_step_keys
+        for key in keys:
+            if key in self.optional_steps and self._step_states.get(key) not in ("done", "skipped"):
+                # 结束时仍未出现的可选步骤（如小月卡）记为无需完成，不算未完成。
+                self._step_states[key] = "skipped"
         if final_state == "done":
             if self._step_states.get(self._current_step) == "running":
                 self._step_states[self._current_step] = "done"
@@ -339,7 +420,11 @@ class DailyFlowMixin:
                 self._forget_done(self._current_step)
             elif not already:
                 pending = next(
-                    (key for key in keys if self._step_states.get(key, "pending") == "pending"),
+                    (
+                        key for key in keys
+                        if key not in self.optional_steps
+                        and self._step_states.get(key, "pending") == "pending"
+                    ),
                     None,
                 )
                 if pending is not None:
@@ -397,6 +482,17 @@ class StepGlyph(QWidget):
         ring = QRectF(1.5, 1.5, w - 3.0, w - 3.0)
         if state == "done":
             painter.drawPixmap(0, 0, glyph("harvest", self.width()))
+            return
+        if state == "skipped":
+            theme = current_theme()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.soft))
+            painter.drawEllipse(QRectF(0, 0, w, w))
+            pen = QPen(QColor(theme.muted))
+            pen.setWidthF(1.6)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(w * 0.34, w * 0.5), QPointF(w * 0.66, w * 0.5))
             return
         if state in ("failed", "stopped"):
             theme = current_theme()

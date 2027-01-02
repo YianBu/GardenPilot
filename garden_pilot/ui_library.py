@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QRectF, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -47,6 +47,7 @@ class GameLibraryCard(QFrame):
     clicked = Signal(str)
     session_mode_changed = Signal(str, str)
     section_requested = Signal(str, str)
+    pack_requested = Signal(str, str)
 
     STATE_LABELS = {
         "done": "今日已领",
@@ -67,6 +68,7 @@ class GameLibraryCard(QFrame):
         summary: tuple[str, str] = ("", ""),
         child_session: bool = False,
         child_session_supported: bool = True,
+        pack_state: str = "bundled",
     ) -> None:
         super().__init__(parent)
         self.game_key = str(game_key)
@@ -74,6 +76,7 @@ class GameLibraryCard(QFrame):
         self.daily_key = str(daily_key or "")
         self._state = "pending"
         self._detail = ""
+        self._pack_state = pack_state
         self.setObjectName("libraryCard")
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -110,6 +113,21 @@ class GameLibraryCard(QFrame):
         self.state_label = QLabel()
         self.state_label.setObjectName("libraryState")
         head.addWidget(self.state_label)
+        self.pack_button = QPushButton("卸载" if pack_state in ("bundled", "installed") else "安装")
+        self.pack_button.setObjectName("ghost")
+        self.pack_button.setAccessibleName(f"{self.pack_button.text()}{self.title_text}游戏包")
+        head.addWidget(self.pack_button)
+        if pack_state == "bundled":
+            self.pack_button.setEnabled(False)
+            self.pack_button.setToolTip("源码版内置此游戏，分包版支持独立卸载。")
+        else:
+            action = "uninstall" if pack_state == "installed" else "install"
+            self.pack_button.clicked.connect(lambda: self.pack_requested.emit(self.game_key, action))
+            manage = QAction("管理游戏包…", self.pack_button)
+            manage.triggered.connect(lambda: self.pack_requested.emit(self.game_key, "manage"))
+            self.pack_button.addAction(manage)
+            self.pack_button.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+            self.pack_button.setToolTip("右键可选择从本地文件安装等操作。")
         layout.addLayout(head)
         layout.addStretch(1)
         # 卡片与游戏页统一使用「日常任务 / 周常任务」页签名称，点击直接跳到对应分段。
@@ -120,7 +138,7 @@ class GameLibraryCard(QFrame):
                 line.setSpacing(10)
                 tag = QPushButton(caption)
                 tag.setObjectName("librarySection")
-                tag.setEnabled(value != "暂未接入")
+                tag.setEnabled(value != "暂未接入" and pack_state in ("bundled", "installed"))
                 tag.setAccessibleName(f"{self.title_text}{caption}")
                 tag.setToolTip(f"打开{self.title_text}的{caption}页。" if tag.isEnabled() else value)
                 tag.clicked.connect(
@@ -188,6 +206,10 @@ class GameLibraryCard(QFrame):
             0,
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
+        if pack_state in ("absent", "invalid"):
+            self.enter.hide()
+            self.location_label.hide()
+            self.session_combo.hide()
         layout.addLayout(foot)
         for label in self.findChildren(QLabel):
             label.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -245,6 +267,8 @@ class GameLibraryCard(QFrame):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
+        if self.enter.isHidden():
+            return
         with QPainter(self) as painter:
             title = self.enter.geometry()
             x = title.right() + 8 + round(self._hover.currentValue() * 5)
@@ -252,6 +276,9 @@ class GameLibraryCard(QFrame):
 
     def set_state(self, state: str, detail: str = "") -> None:
         """Update today's daily-task state pill (matches HarvestStamp states)."""
+        if self._pack_state in ("absent", "invalid"):
+            self.state_label.setText("未安装" if self._pack_state == "absent" else "包不可用")
+            return
         if state not in self.STATE_LABELS:
             state = "pending"
         if self.state_label.text() and (self._state, self._detail) == (state, str(detail or "")):
@@ -277,7 +304,7 @@ class GameLibraryCard(QFrame):
         ):
             return
         hit = self.childAt(event.position().toPoint())
-        if hit is self.session_combo or (
+        if isinstance(hit, QPushButton) or hit is self.session_combo or (
             hit is not None and self.session_combo.isAncestorOf(hit)
         ):
             return
@@ -296,7 +323,10 @@ class GameLibraryCard(QFrame):
             Qt.Key.Key_Enter,
             Qt.Key.Key_Space,
         ):
-            self.clicked.emit(self.game_key)
+            if self.pack_button.hasFocus():
+                self.pack_button.click()
+            else:
+                self.clicked.emit(self.game_key)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -309,6 +339,7 @@ class GameLibraryPage(QWidget):
     session_mode_changed = Signal(str, str)
     section_requested = Signal(str, str)
     session_settings_requested = Signal()
+    pack_requested = Signal(str, str)
 
     COLUMNS = 2
 
@@ -319,6 +350,7 @@ class GameLibraryPage(QWidget):
         *,
         child_session_games=None,
         session_specs=None,
+        pack_states=None,
     ) -> None:
         super().__init__(parent)
         self.cards: dict[str, GameLibraryCard] = {}
@@ -344,10 +376,12 @@ class GameLibraryPage(QWidget):
                 summary=rest[1] if len(rest) > 1 else ("", ""),
                 child_session=bool(session_states.get(key, False)),
                 child_session_supported=child_session_supported,
+                pack_state=(pack_states or {}).get(key, "bundled"),
             )
             card.clicked.connect(self.game_selected)
             card.section_requested.connect(self.section_requested)
             card.session_mode_changed.connect(self.session_mode_changed)
+            card.pack_requested.connect(self.pack_requested)
             grid.addWidget(card, index // self.COLUMNS, index % self.COLUMNS)
             self.cards[card.game_key] = card
         for column in range(self.COLUMNS):

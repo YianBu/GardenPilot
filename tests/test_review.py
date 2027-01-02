@@ -30,7 +30,7 @@ class ReviewTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.now = datetime(2026, 12, 27, 9)
         self.once = OneOffPlan("once", "nte", "2026-12-27", "08:55")
-        self.plan = Plan("regular", "日常", "9:00", ["daily", "nte_routine"])
+        self.plan = Plan("regular", "日常", "9:00", ["ww_daily", "nte_daily"])
 
     def test_every_remote_test_uses_bound_runner(self):
         manager = Mock()
@@ -52,7 +52,7 @@ class ReviewTests(unittest.TestCase):
             local.assert_not_called()
 
     def test_bad_location_precedes_report_and_worker(self):
-        win = Mock(_step=None, _parallel_run=None, _test_finalizing=False)
+        win = Mock(_step=None, _test_finalizing=False)
         win._any_run_active.return_value = False
         with patch.object(child_session, "resolve_location", side_effect=ValueError("broken")), patch.object(
             garden_app, "RunReportRecorder"
@@ -100,7 +100,7 @@ class ReviewTests(unittest.TestCase):
     def test_preview_requires_typed_readback(self):
         from garden_pilot.ap import engine_config as ac
         from garden_pilot.sp import engine_config as sc
-        from garden_pilot.headless_engine import require_task_config
+        from garden_pilot.runtime.engine.headless import require_task_config
 
         class Reject(dict):
             def __setitem__(self, k, v):
@@ -210,7 +210,12 @@ class ReviewTests(unittest.TestCase):
 
     def test_empty_and_corrupt_game_never_marked(self):
         with patch.object(ap, "SETTINGS_PATH", self.root / "ap.json"):
-            ap.save_settings(ap.ApSettings(daily_tasks=[], extra_tasks=[]))
+            ap.save_settings(
+                ap.ApSettings(
+                    daily_tasks=[], extra_tasks=[],
+                    weekly_wange_in_daily=False, weekly_crisis_in_daily=False,
+                )
+            )
             issues = []
             groups = build_plan_groups(["ap_daily"], issues=issues)
             self.assertEqual(groups, [])
@@ -225,13 +230,13 @@ class ReviewTests(unittest.TestCase):
                 build_plan_groups(["ap_daily"])
             issues.clear()
             with patch("garden_pilot.ww.settings.SETTINGS_PATH", self.root / "ww.json"):
-                self.assertEqual(build_plan_groups(["ap_daily", "daily"], issues=issues), [("engine", ["daily"])])
+                self.assertEqual(build_plan_groups(["ap_daily", "ww_daily"], issues=issues), [("engine", ["ww_daily"])])
             self.assertIn("ap.json", issues[0])
 
     def test_backup_and_schedule_reject_same_bad_input(self):
         for name, key, row in (("schedule_plans.json", "plans", self.plan.to_dict()),
                                ("one_off_plans.json", "one_off_plans", self.once.to_dict())):
-            invalid = [{key: [row, row]}, {key: [row], "version": True}, {key: [row], "version": 2},
+            invalid = [{key: [row, row]}, {key: [row], "version": True}, {key: [row], "version": 3},
                        {key: [{k: v for k, v in row.items() if k != "id"}]}]
             invalid.extend({key: [dict(row, **{k: "false"})]} for k in (
                 "enabled", "logoff_child_session", "wait_previous", "exit_after",
@@ -249,10 +254,10 @@ class ReviewTests(unittest.TestCase):
         for stop in (True, False):
             folder = self.root / str(stop)
             markers = PlanMarkers(folder, self.now, 5)
-            markers.mark(["daily"], "other", stopped=stop, on_error=self.fail)
+            markers.mark(["ww_daily"], "other", stopped=stop, on_error=self.fail)
             self.assertFalse(markers.skip_reason(self.plan))
             self.assertTrue(PlanMarkers(folder, self.now, 5, (self.once,)).skip_reason(self.plan))
-            self.plan.disabled_task_keys = ["nte_routine"]
+            self.plan.disabled_task_keys = ["nte_daily"]
             self.assertIn("停止" if stop else "完成", markers.skip_reason(self.plan))
             self.plan.disabled_task_keys = []
             self.assertFalse(markers.skip_reason(self.once))
@@ -338,7 +343,7 @@ class ReviewTests(unittest.TestCase):
         with patch.multiple(run_reports, REPORT_ROOT=self.root, HISTORY_PATH=self.root / "history.json"), patch.object(
             run_reports, "find_game_window", side_effect=AssertionError("host capture")
         ) as capture:
-            rec = run_reports.RunReportRecorder("每日", ["daily"], ["wuthering"])
+            rec = run_reports.RunReportRecorder("每日", ["ww_daily"], ["wuthering"])
             rec.location = RunLocation("wuthering", True)
             rec.location.bind({"session": 2, "pid": 100, "version": protocol.AGENT_VERSION, "build": protocol.BUILD_ID})
             rec.start()
@@ -398,6 +403,6 @@ class ReviewTests(unittest.TestCase):
                    results=[dict(key="daily", seconds=5, timings=t.samples)])
         (folder / "report.json").write_text(json.dumps(doc))
         phases = {row["phase"]: row for row in summarize(self.root)}
-        self.assertEqual(phases["daily:战斗"]["samples"], 2)
-        self.assertEqual(phases["daily:核验"]["median_ms"], 3000)
-        self.assertEqual(phases["task:daily"]["median_ms"], 5000)
+        self.assertEqual(phases["ww_daily:战斗"]["samples"], 2)
+        self.assertEqual(phases["ww_daily:核验"]["median_ms"], 3000)
+        self.assertEqual(phases["task:ww_daily"]["median_ms"], 5000)

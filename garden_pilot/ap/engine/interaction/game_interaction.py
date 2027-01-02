@@ -1,6 +1,7 @@
 """本机游戏输入。发送前核对前台窗口，失焦后仍允许释放已按下的键和鼠标按钮。"""
 
 import ctypes
+import ctypes
 import logging
 import time
 from contextlib import ExitStack
@@ -189,6 +190,31 @@ class GameInteraction(PostMessageInteraction):
             self.mouse_up(key=key)
         return True
 
+    _REAL_MOUSE_EVENTS = {
+        "left": (0x0002, 0x0004),
+        "right": (0x0008, 0x0010),
+        "middle": (0x0020, 0x0040),
+    }
+
+    def tap_gameplay_button(self, key="right", down_time=0.08, wait=None):
+        """战斗内按时按键（闪光防御弹反等）：用真实鼠标事件按下再抬起。
+
+        不移动系统光标、不走后台窗口消息；调用方已确认游戏窗口在前台。
+        闪光防御需要在红黄提示出现的瞬间尽快发出按键，真实事件比窗口消息更可靠。
+        """
+        button = str(key).lower()
+        events = self._REAL_MOUSE_EVENTS.get(button)
+        if events is None:
+            raise ValueError(f"不支持的鼠标按键 {key}")
+        require_foreground(self.hwnd_window.hwnd)
+        down, up = events
+        ctypes.windll.user32.mouse_event(down, 0, 0, 0, 0)
+        try:
+            (wait or time.sleep)(down_time)
+        finally:
+            ctypes.windll.user32.mouse_event(up, 0, 0, 0, 0)
+        return True
+
     @_serialized_input
     def mouse_down(self, x=-1, y=-1, name=None, key="left", *, activate=True, keep_cursor=False):
         require_input(f"mouse:{key}")
@@ -203,11 +229,13 @@ class GameInteraction(PostMessageInteraction):
             x, y = width // 2, height // 2
         if self.background_mouse and key != "middle":
             # 后台点击：投递 WM_ACTIVATE → 在落点补一条 WM_MOUSEMOVE → 投递按键按下消息。
-            # use_cursor_placement=True 时先按异环 NTEInteraction.click 的流程把系统光标
-            # 移到落点稍等、结束后恢复（防拖拽：按下与抬起之间不动光标、坐标不变）。
+            # use_cursor_placement=True 时先把系统光标移到落点稍等、结束后恢复（防拖拽：按下与
+            # 抬起之间不动光标、坐标不变）。这只针对带坐标的界面点击（position=True）；
+            # 没有坐标的屏幕中央按键（战斗普攻 / 格挡弹反 / 闪避等，position=False）不移动
+            # 系统光标也不等待停靠，直接按游戏窗口消息发送，缩短输入锁占用和闪光防御响应延迟。
             self.try_activate()
             try:
-                if self.use_cursor_placement:
+                if position and self.use_cursor_placement:
                     self._move_cursor_to(x, y, keep_cursor=keep_cursor)
                     time.sleep(self.CLICK_SETTLE)
                 pos = self.update_mouse_pos(x, y, activate=False)

@@ -17,7 +17,7 @@ import time
 
 from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, QTimer, Signal, Slot
 
-from . import config, credentials, host, launcher, protocol, win_api
+from . import audio, config, credentials, host, launcher, protocol, win_api
 from .client import RunnerClient
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,8 @@ class ChildSessionManager(QObject):
         self._shutdown_done = False
         self._cancel_gui_calls = False
         self._cancel_epoch = object()
+        self._audio_timer: QTimer | None = None
+        self._audio_mute_applied = False
 
     # ------------------------------------------------------------ GUI 线程调度
     def _is_gui_thread(self) -> bool:
@@ -141,6 +143,41 @@ class ChildSessionManager(QObject):
         preview.view.disconnected.connect(self._on_view_disconnected)
         preview.view.logon_error.connect(self._on_view_logon_error)
         self._preview = preview
+        self._start_audio_timer()
+
+    # ------------------------------------------------------------ 子会话静音
+    def _rdp_audio_active(self) -> bool:
+        preview = self._preview
+        view = getattr(preview, "view", None) if preview is not None else None
+        return bool(getattr(view, "session_active", False))
+
+    def _desired_audio_mute(self) -> bool:
+        if not self._rdp_audio_active():
+            return False
+        try:
+            return bool(config.load_settings().get("mute_audio", True))
+        except Exception:  # noqa: BLE001 - 读取失败时保持默认静音
+            return True
+
+    def _sync_audio_mute(self) -> None:
+        """静音或恢复本进程的音频会话（子会话声音由本进程里的 RDP 控件播放）。"""
+        wanted = self._desired_audio_mute()
+        if not wanted and not self._audio_mute_applied:
+            return
+        try:
+            audio.set_process_muted(wanted)
+        except Exception:  # noqa: BLE001 - 静音失败不影响子会话运行
+            logger.debug("子会话静音设置失败", exc_info=True)
+        self._audio_mute_applied = wanted
+
+    def _start_audio_timer(self) -> None:
+        # Windows 可能重建音频会话并恢复上一次的静音状态，连接期间需反复核对。
+        if self._audio_timer is None:
+            self._audio_timer = QTimer(self)
+            self._audio_timer.setInterval(700)
+            self._audio_timer.timeout.connect(self._sync_audio_mute)
+        if not self._audio_timer.isActive():
+            self._audio_timer.start()
 
     def _on_preview_visibility_changed(self, visible: bool) -> None:
         # 监控窗口显示/隐藏（含点窗口关闭按钮）时同步给页头与悬浮窗开关。
@@ -203,9 +240,11 @@ class ChildSessionManager(QObject):
         self._preview.set_status(self._status_text() if text is None else text)
 
     def _on_view_connected(self) -> None:
+        self._sync_audio_mute()
         self._emit_status()
 
     def _on_view_login_complete(self) -> None:
+        self._sync_audio_mute()
         self._emit_status()
 
     def _on_view_disconnected(self, reason: int) -> None:
@@ -222,6 +261,7 @@ class ChildSessionManager(QObject):
                 self._last_error = f"子会话连接已断开（原因 {reason}）。"
         self._release_startup_guard()
         self._intentional_disconnect = False
+        self._sync_audio_mute()
         self._update_preview_status()
         self._emit_status()
 
@@ -256,6 +296,7 @@ class ChildSessionManager(QObject):
         except Exception as exc:  # noqa: BLE001
             self._release_startup_guard()
             return False, f"无法连接子会话远程桌面：{exc}"
+        self._sync_audio_mute()
         loop = QEventLoop(self)
         state = {"error": ""}
         timer = QTimer(self)
@@ -598,6 +639,7 @@ class ChildSessionManager(QObject):
             self._update_preview_status()
             self._emit_status()
             return
+        self._sync_audio_mute()
         self._connecting = True
         self._poll_deadline = time.monotonic() + 60.0
         if self._poll_timer is None:
@@ -742,6 +784,7 @@ class ChildSessionManager(QObject):
             except Exception:
                 pass
             self._preview.hide_preview()
+        self._sync_audio_mute()
         if logoff:
             session_id = win_api.child_session_id()
             if session_id is not None:
@@ -795,6 +838,14 @@ class ChildSessionManager(QObject):
     def _shutdown_gui(self) -> None:
         close_on_exit = bool(config.load_settings().get("close_on_exit", True))
         self._disconnect_gui(logoff=close_on_exit)
+        if self._audio_timer is not None:
+            self._audio_timer.stop()
+        # 退出前恢复本进程音频，避免 Windows 记住 GardenPilot 被静音。
+        try:
+            audio.set_process_muted(False)
+        except Exception:  # noqa: BLE001
+            pass
+        self._audio_mute_applied = False
         if self._preview is not None:
             try:
                 self._preview.dispose()

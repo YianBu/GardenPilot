@@ -47,12 +47,12 @@ class InternalEngines(unittest.TestCase):
         spec = ("1" * 40, len(data), hashlib.sha256(data).hexdigest())
         translations._remote_catalog.cache_clear()
         self.addCleanup(translations._remote_catalog.cache_clear)
+        fetch = unittest.mock.Mock(side_effect=[
+            TimeoutError(), io.BytesIO(data + b"x"), io.BytesIO(bytes(len(data))), io.BytesIO(data),
+        ])
         with (patch.dict(translations.CATALOGS, en_US=spec),
               patch.dict(os.environ, GARDENPILOT_AP_LANGUAGE="en-US"),
-              patch.object(translations, "load_proxy", return_value=""),
-              patch("urllib.request.urlopen", side_effect=[
-                  TimeoutError(), io.BytesIO(data + b"x"), io.BytesIO(bytes(len(data))), io.BytesIO(data),
-              ]) as fetch):
+              patch.object(translations, "download_opener", return_value=fetch)):
             for _ in range(3):
                 self.assertEqual(translations.load_catalog().gettext("ReadOnly"), "ReadOnly")
             for _ in range(2):

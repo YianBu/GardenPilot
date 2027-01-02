@@ -21,6 +21,7 @@ from garden_pilot.sp.engine.daily_flow.modules import (
     hotel_free,
     hotel_perks,
     hotel_reward,
+    hotel_reward_pick,
     hotel_roster,
     hotel_team,
     hotel_shop,
@@ -92,6 +93,8 @@ def _entry_stage_for(label):
     if label in _ENTRY_STAGE:
         return _ENTRY_STAGE[label]
     if label.startswith(('选择难度', '登记入住难度', hotel_entry.NO_TEAM)):
+        return 7
+    if hotel_reward_pick.is_action(label):
         return 7
     return None
 
@@ -254,6 +257,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
     task._hotel_preferred_tags = hotel_roster.parse_style_pref(task.config.get(hotel_roster.CFG_STYLE, '自动'))
     task._hotel_picked_tags = picked_tags
     task._hotel_last_choice = None
+    task._hotel_reward_state = ''
+    task._hotel_reward_level = None
 
     def get_char_recog():
         nonlocal char_recog
@@ -1305,7 +1310,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                      or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
                      or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                      or (card_action and (label.startswith('选择') or label == confirming))
-                     or label.startswith(('选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
+                     or label.startswith(('选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM))
+                     or hotel_reward_pick.is_action(label))
         retry_limit = REGISTER_MAX_RETRIES if register_retry else 3
         retry_cooldown = (
             REGISTER_RETRY_WAIT if register_retry else
@@ -1628,6 +1634,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if not fresh_dec or fresh_dec.action != action:
                         raise _ChangedBeforeClick
                     guard()
+                if hotel_reward_pick.is_action(label) and getattr(native, 'point', None) is not None:
+                    fresh, matches = sample()
+                    latest_order = hotel_entry.entry_action(fresh, task, matches)
+                    if not latest_order or latest_order[0] != label:
+                        raise _ChangedBeforeClick
+                    guard()
             try:
                 if card_action and label.startswith('选择'):
                     # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
@@ -1646,6 +1658,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 task.info_set('旅馆复核', '页面或目标发生变化，未点击，重新识别')
                 task.sleep(.12)
                 continue
+            if label == hotel_reward_pick.CONFIRM_LABEL:
+                task._hotel_reward_state = 'confirming'
             if action == hotel_special.SUMMARY_EXIT:
                 task.info_set('旅馆操作',label)
                 if run.room not in receipt.won and '旅馆战斗' not in run.sent:

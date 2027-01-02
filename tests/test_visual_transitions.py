@@ -21,7 +21,7 @@ from garden_pilot.dna.engine import daily, defence, hedge
 
 class VisualTransitions(unittest.TestCase):
     def test_slow_first_frame_reopens_sdr_without_changing_exposure(self):
-        config = {"capture_method": ["WGC", "WGC_HDR", "BitBlt_RenderFull"]}
+        config = {"capture_method": ["WGC", "BitBlt_RenderFull"]}
         old, fresh, hwnd = object(), object(), object()
         with patch.object(capture_update, "get_win_graphics_capture", side_effect=[None, fresh]) as probe:
             result = capture_update.update_capture_method(config, old, hwnd, selected_method="WGC")
@@ -29,23 +29,16 @@ class VisualTransitions(unittest.TestCase):
             self.assertEqual([c.args[0] for c in probe.call_args_list], [old, None])
             self.assertFalse(any(c.kwargs.get("hdr") for c in probe.call_args_list))
 
-    def test_explicit_hdr_still_uses_hdr(self):
-        config = {"capture_method": ["WGC", "WGC_HDR"]}
-        hwnd = object()
-        with patch.object(capture_update, "get_win_graphics_capture") as probe:
-            result = capture_update.update_capture_method(config, None, hwnd, selected_method="WGC_HDR")
-            self.assertIs(result, probe.return_value)
-            probe.assert_called_once_with(None, hwnd, None, hdr=True)
-
     def test_slow_sdr_retry_still_falls_back_to_bitblt(self):
-        config = {"capture_method": ["WGC", "WGC_HDR", "BitBlt_RenderFull"]}
+        config = {"capture_method": ["WGC", "BitBlt_RenderFull"]}
+        hwnd = object()
         with patch.object(capture_update, "get_win_graphics_capture", return_value=None) as probe, \
-                patch.object(capture_update, "get_capture") as fallback, \
-                patch.object(capture_update.bitblt, "render_full", False):
-            result = capture_update.update_capture_method(config, None, object())
-            self.assertIs(result, fallback.return_value)
-            self.assertEqual(probe.call_count, 2)
-            self.assertIs(fallback.call_args.args[1], capture_update.BitBltCaptureMethod)
+                patch.object(capture_update, "get_capture") as fallback:
+            result = capture_update.update_capture_method(config, None, hwnd)
+        self.assertIs(result, fallback.return_value)
+        self.assertEqual(probe.call_count, 2)
+        fallback.assert_called_once_with(None, capture_update.BitBltCaptureMethod, hwnd, None)
+        self.assertIs(result.print_window, True)
 
     def setUp(self):
         self.elapsed = 0

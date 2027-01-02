@@ -1,4 +1,4 @@
-"""全局设置页：快捷键 / 后台与启动 / 子会话 / 通知 / 运行维护 / 主题。"""
+"""全局设置页：快捷键 / 后台与启动 / 子会话 / 通知 / 下载 / 运行维护 / 主题。"""
 
 from __future__ import annotations
 
@@ -19,12 +19,13 @@ from ..hotkeys import HotkeySettings
 from ..notifications import ServerChanSettings
 from .background_panel import BackgroundPanel
 from .child_session_panel import ChildSessionPanel
+from .download_panel import DownloadPanel
 from .hotkey_panel import HotkeyPanel
 from .maintenance_panel import MaintenancePanel
 from .notification_panel import NotificationPanel
 from .theme_panel import ThemePanel
 
-TAB_LABELS = ("快捷键", "后台与启动", "子会话", "通知", "运行维护", "主题")
+TAB_LABELS = ("快捷键", "后台与启动", "子会话", "通知", "下载", "运行维护", "主题")
 
 
 class SettingsPage(QWidget):
@@ -88,12 +89,14 @@ class SettingsPage(QWidget):
         self.background_panel = background
         self.child_session_panel = child_session
         self.notification_panel = notification
+        self.download_panel = DownloadPanel()
         self.maintenance_panel = maintenance
         self.theme_panel = ThemePanel(
             app_settings.theme, app_settings.interface_motion, app_settings.ambient_motion
         )
         self.theme_panel.requested.connect(self.theme_requested.emit)
-        self.panels = [hotkeys, background, child_session, notification, maintenance, self.theme_panel]
+        self.panels = [hotkeys, background, child_session, notification, self.download_panel,
+                       maintenance, self.theme_panel]
 
         self.stack = QStackedWidget()
         for panel in self.panels:

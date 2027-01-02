@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from functools import cached_property
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
-
 from .modules import REGISTRY
 from .orchestration.runtime import PlanRuntime
 from .results import resolve_completion
@@ -63,9 +60,6 @@ class ExecutionWindowMixin:
         outcome = final.outcome
         stopped, ok = outcome == "stopped", outcome == "success"
         error = final.error or ("" if ok or stopped else "每日任务引擎返回失败")
-        for row in executor.results:
-            if isinstance(row, dict) and row.get("cleanup_error") and self.report_recorder is not None:
-                self.report_recorder.note_cleanup_error(row["cleanup_error"])
         label = executor.report_label or "每日任务"
         board = self.boards.get(executor.game_key)
         _append_runtime_log(
@@ -89,6 +83,12 @@ class ExecutionWindowMixin:
 
     def _finish_step_report(self, outcome, error):
         """同一执行步骤只在报告与关闭都已结束后推进一次。"""
+        recorder = self.report_recorder
+        if recorder is not None:
+            for row in getattr(self._step, "results", ()):
+                if isinstance(row, dict) and row.get("cleanup_error"):
+                    recorder.note_cleanup_error(row["cleanup_error"])
+
         def resume():
             self.sequence.continue_after_worker(outcome == "stopped", outcome)
 
@@ -113,22 +113,9 @@ class ExecutionWindowMixin:
             self._auto_error = str(message)
             self._auto_run_failed = True
         self.set_status("运行失败", board)
+        # 失败原因只写入页面日志、计划日志和运行报告，不再弹出置顶对话框打断用户。
         self.append_log("失败：" + str(message), board)
         self._append_schedule_log("失败：" + str(message), central=False)
-        if not self.auto_mode:
-            box = QMessageBox(
-                QMessageBox.Critical,
-                "GardenPilot",
-                "运行失败：" + message,
-                QMessageBox.Ok,
-                self,
-            )
-            box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-            box.setWindowModality(Qt.NonModal)
-            box.setAttribute(Qt.WA_DeleteOnClose)
-            box.show()
-            box.raise_()
-            box.activateWindow()
 
     def on_finished(self, board: TaskBoard | None = None, stopped: bool = False) -> None:
         target = board or self.run_board

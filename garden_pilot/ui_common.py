@@ -807,6 +807,7 @@ class WeeklyTasksPage(QWidget):
         settings_bar = QHBoxLayout()
         settings_title = QLabel("设置")
         settings_title.setObjectName("sectionTitle")
+        self.settings_title = settings_title
         settings_bar.addWidget(settings_title)
         settings_bar.addStretch(1)
         self.reset_button = QPushButton("重置配置")

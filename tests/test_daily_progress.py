@@ -132,13 +132,14 @@ class DailyProgressFlowTests(TestCase):
         self.assertEqual(page.skip_steps_for_engine(), ["farm"])
         self.assertIn("已完成 3 /", page.step_caption.text())
 
-        # 重跑：已完成的步骤保持完成，从第一个未完成步骤继续。
+        # 重跑：已完成的步骤保持完成，从第一个未完成步骤继续；没出现的小月卡记为无需完成。
         page.set_running(True)
         page.set_running(False)
         self.assertEqual(page._step_states.get("launch"), "done")
         self.assertEqual(page._step_states.get("login"), "done")
         self.assertEqual(page._step_states.get("farm"), "done")
-        self.assertEqual(page._step_states.get("monthly"), "running")
+        self.assertEqual(page._step_states.get("monthly"), "skipped")
+        self.assertEqual(page._step_states.get("reward"), "running")
         self.assertNotIn("monthly", self._done("wuthering"))
 
         # 日志推进到后续步骤；已完成的步骤再次经过也不会回到运行中。
@@ -148,7 +149,8 @@ class DailyProgressFlowTests(TestCase):
         page.log_view.appendPlainText("10:00:10 步骤：领取邮件")
         self.assertEqual(page._step_states.get("mail"), "running")
         self.assertEqual(page._step_states.get("farm"), "done")
-        self.assertIn("monthly", self._done("wuthering"))
+        self.assertEqual(page._step_states.get("monthly"), "skipped")
+        self.assertNotIn("monthly", self._done("wuthering"))
         page.log_view.appendPlainText("10:01:00 每日任务已完成")
         self.assertEqual(page._step_states.get("mail"), "done")
         self.assertIn("mail", self._done("wuthering"))
@@ -255,8 +257,8 @@ class DailyProgressFlowTests(TestCase):
         page._reset_flow_to_config()
         self.assertEqual(page._step_states.get("coffee"), "done")
         self.assertEqual(page._step_states.get("gift"), "done")
-        keys = ["nte_routine", "nte_gift", "nte_cinema"]
-        self.assertEqual(page.remaining_daily_keys(keys), ["nte_routine", "nte_cinema"])
+        keys = ["nte_daily", "nte_gift", "nte_cinema"]
+        self.assertEqual(page.remaining_daily_keys(keys), ["nte_daily", "nte_cinema"])
         daily_progress.mark_done(
             "nte", ["domain", "claim"],
             reset_hour_value=self.reset_hour, now=datetime.now(),
@@ -276,7 +278,7 @@ class DailyProgressFlowTests(TestCase):
             page = nte_daily_ui.NteDailyPage()
         self.addCleanup(page.deleteLater)
         page._reset_flow_to_config()
-        self.assertEqual(page.daily_flow_progress(), (0, 3, ""))
+        self.assertEqual(page.daily_flow_progress(), (0, 5, ""))
 
         # 使用当前逻辑日，避免固定日期导致次日恢复测试失效。
         today = datetime.fromisoformat(daily_progress.logical_day(self.reset_hour))
@@ -285,12 +287,12 @@ class DailyProgressFlowTests(TestCase):
             "nte", ["domain", "coffee"],
             reset_hour_value=self.reset_hour, now=now,
         )
-        self.assertEqual(page.daily_flow_progress(), (2, 3, "07:11"))
+        self.assertEqual(page.daily_flow_progress(), (2, 5, "07:11"))
         daily_progress.mark_done(
             "nte", ["claim"],
             reset_hour_value=self.reset_hour, now=today.replace(hour=9, minute=46),
         )
-        self.assertEqual(page.daily_flow_progress(), (3, 3, "09:46"))
+        self.assertEqual(page.daily_flow_progress(), (3, 5, "09:46"))
 
     def test_sp_actual_order_and_receipts_match_on_manual_schedule_and_retry(self):
         from garden_pilot.sp.settings import SpSettings
@@ -312,18 +314,23 @@ class DailyProgressFlowTests(TestCase):
             board = page.daily
             self.assertIn("本周重案回顾已完成", board.flow_hint.text())
             self.assertEqual(board._run_step_keys,
-                             ["sp_training", "sp_mail", "sp_reputation", "sp_coffee", "sp_roam"])
+                             ["launch", "login", "monthly", "sp_training", "sp_mail",
+                              "sp_reputation", "sp_coffee", "sp_roam"])
             page.weekly.hotel_settings.mode.setCurrentText("周常")
             self.assertIn("旅馆替代", board.flow_hint.text())
-            self.assertEqual(board._run_step_keys[0], "sp_hotel")
+            self.assertEqual(board._run_step_keys[3], "sp_hotel")
             order = [board._flow_layout.indexOf(board._step_widgets[k]) for k in board._run_step_keys]
             self.assertEqual(order, sorted(order))
             page.weekly.hotel_settings.mode.setCurrentText("关闭")
             board.set_running(True)
+            self.assertEqual(board._current_step, "launch")
+            board.set_status("启动引擎")
+            self.assertEqual(board._current_step, "login")
             board.set_status("已完成 0 项")
+            board.set_status("当前模块：历练 · 按培养目标")
             self.assertEqual(board._current_step, "sp_training")
             board.set_status("已完成")
-            self.assertFalse(self._done("sp"))
+            self.assertFalse(self._done("sp").get("sp_training"))
             board.set_running(False)
             board.set_status("运行失败")
             board.apply_results([
@@ -332,7 +339,7 @@ class DailyProgressFlowTests(TestCase):
                 {"key": "sp_reputation", "outcome": "failed", "evidence": "未读到声望等级"},
                 {"key": "sp_coffee", "outcome": "blocked", "evidence": "未确认返回"},
             ])
-            self.assertEqual(set(self._done("sp")), {"sp_training", "sp_mail"})
+            self.assertEqual(set(self._done("sp")), {"launch", "login", "sp_training", "sp_mail"})
             self.assertIn("未读到声望等级", board._step_widgets["sp_reputation"].detail.text())
             self.assertIn("未执行", board._step_widgets["sp_coffee"].detail.text())
             keys = board.selected_keys()
@@ -380,7 +387,7 @@ class DailyProgressFlowTests(TestCase):
         logs = []
 
         class StubWindow(StartWindowMixin):
-            _parallel_run = None
+
             _step = None
             _auto_sequence_active = False
             _background_run_active = False

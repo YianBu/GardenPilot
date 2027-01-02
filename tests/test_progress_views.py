@@ -74,7 +74,7 @@ class ProgressViews(TestCase):
             (["sp_coffee"], ["sp_coffee"], set()),
         ]:
             step = SimpleNamespace(task_keys=actions, report_keys=report_keys(actions, original))
-            host = SimpleNamespace(_step=step, _parallel_run=None)
+            host = SimpleNamespace(_step=step)
             self.assertEqual(app.GardenWindow._running_daily_keys(host), expected)
 
     def test_countdown_and_switching_log(self):
@@ -156,7 +156,7 @@ class ProgressViews(TestCase):
         self.addCleanup(window.deleteLater)
         now = datetime.now()
         failed = {
-            "task_keys": ["nte_routine", "nte_volleyball"], "outcome": "failed",
+            "task_keys": ["nte_daily", "nte_volleyball"], "outcome": "failed",
             "label": "异环每日", "started_at": now.isoformat(),
             "ended_at": (now + timedelta(seconds=65)).isoformat(),
             "report_path": __file__, "issues": [],
@@ -165,7 +165,7 @@ class ProgressViews(TestCase):
         window.game_pages = {"nte": SimpleNamespace(daily=daily)}
         with patch.object(window_schedule, "load_history", return_value=[failed]):
             window._refresh_harvest()
-        stamp = window.harvest_card.stamps["nte_routine"]
+        stamp = window.harvest_card.stamps["nte_daily"]
         self.assertEqual(stamp._state, "failed")
 
         # 当日执行流程全部步骤完成后，即使整轮运行历史为失败也盖「已领」章。
@@ -179,7 +179,7 @@ class ProgressViews(TestCase):
     def test_manual_plan_click_skips_stamped_games_and_preserves_order(self):
         window = Preview()
         self.addCleanup(window.deleteLater)
-        keys = ["sp_daily", "dna_daily", "daily", "nte_routine", "ap_daily"]
+        keys = ["sp_daily", "dna_daily", "ww_daily", "nte_daily", "ap_daily"]
         plan = Plan("p", "清晨", "06:00", keys, timeout_hours=2)
         window.samples = [plan]
         records = []
@@ -196,12 +196,12 @@ class ProgressViews(TestCase):
             self.assertEqual(button.text(), "重新运行")
             # 页面打开后补齐的印章，点击时也必须生效。
             records.extend(self.entry(self.keys.index(key), outcome) for key, outcome in (
-                ("sp_daily", "success"), ("dna_daily", "failed"), ("daily", "stopped"),
-                ("nte_routine", "failed"),
+                ("sp_daily", "success"), ("dna_daily", "failed"), ("ww_daily", "stopped"),
+                ("nte_daily", "failed"),
             ))
             window.game_pages = {"nte": SimpleNamespace(daily_flow_progress=lambda: (3, 3, "07:02"))}
             button.click()
-            start.assert_called_once_with(["dna_daily", "daily", "ap_daily"], plan.name,
+            start.assert_called_once_with(["dna_daily", "ww_daily", "ap_daily"], plan.name,
                                           marker=plan.id, plan=plan)
             self.assertEqual(plan.active_task_keys, keys)
             self.assertIn("白银之城", log.call_args.args[0])
@@ -210,10 +210,10 @@ class ProgressViews(TestCase):
     def test_manual_plan_all_stamped_then_reset_with_disabled_and_one_off(self):
         window = Preview()
         self.addCleanup(window.deleteLater)
-        plan = Plan("p", "晨间", "06:00", ["daily", "dna_daily", "nte_routine"],
+        plan = Plan("p", "晨间", "06:00", ["ww_daily", "dna_daily", "nte_daily"],
                     disabled_task_keys=["dna_daily"], enabled=False)
         once = OneOffPlan("o", "nte", datetime.now().date().isoformat(), "12:30")
-        record = self.entry(self.keys.index("daily"), "success")
+        record = self.entry(self.keys.index("ww_daily"), "success")
         with (patch.object(window_schedule, "load_history", return_value=[record]),
               patch.object(app, "load_one_off_plans", return_value=[once]),
               patch.object(window, "_start_background_plan", return_value=True) as start,
@@ -227,7 +227,7 @@ class ProgressViews(TestCase):
             self.assertIn("均已盖章", info.call_args.args[-1])
             record["started_at"] = (datetime.now() - timedelta(days=1)).isoformat()
             window.run_schedule(plan)
-            start.assert_called_once_with(["daily"], plan.name, marker=plan.id, plan=plan)
+            start.assert_called_once_with(["ww_daily"], plan.name, marker=plan.id, plan=plan)
 
     def test_week_counts_distinct_games_across_reset_and_month_boundary(self):
         window = Preview()
@@ -235,14 +235,14 @@ class ProgressViews(TestCase):
         history = [
             {"started_at": stamp, "task_keys": [key], "outcome": result}
             for stamp, key, result in (
-                ("2026-12-26T04:59", "daily", "success"),
-                ("2026-12-26T05:00", "daily", "success"),
-                ("2026-12-31T08:00", "daily", "success"),
-                ("2027-01-01T04:59", "daily", "success"),
-                ("2027-01-01T04:59", "nte_routine", "success"),
-                ("2027-01-01T05:00", "nte_routine", "failed"),
+                ("2026-12-26T04:59", "ww_daily", "success"),
+                ("2026-12-26T05:00", "ww_daily", "success"),
+                ("2026-12-31T08:00", "ww_daily", "success"),
+                ("2027-01-01T04:59", "ww_daily", "success"),
+                ("2027-01-01T04:59", "nte_daily", "success"),
+                ("2027-01-01T05:00", "nte_daily", "failed"),
                 ("2027-01-01T05:01", "nte_volleyball", "success"),
-                ("2027-01-01T05:02", "daily", "success"),
+                ("2027-01-01T05:02", "ww_daily", "success"),
             )
         ]
         day = window_schedule.logical_day

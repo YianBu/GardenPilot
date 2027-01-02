@@ -6,19 +6,16 @@
 
 from __future__ import annotations
 
+import json
 import re
-import threading
 import time
 from datetime import datetime
 from typing import Callable
 
-from PySide6.QtCore import QObject, Signal, Slot
-
-from .. import headless_engine
-from ..engine_scope import engine_entry
+from garden_pilot.runtime.engine import headless as headless_engine
+from garden_pilot.runtime.engine.scope import engine_entry
 from ..games import get_game
-from ..orchestration.steps import LauncherStepExecutor
-from ..paths import LOG_DIR
+from ..orchestration.steps import LaunchWorker, LauncherStepExecutor
 from ..window import ensure_game_window_size, find_game_window
 from . import engine_config
 from .settings import (
@@ -30,6 +27,7 @@ from .settings import (
     WEEKLY_REVIEW_MAX_COUNT,
     WEEKLY_REVIEW_STAGE,
     SpSettings,
+    hotel_reward_picks,
     load_settings,
     training_dungeon_valid,
 )
@@ -221,15 +219,20 @@ HOTEL_FALLBACK_STATES = ("已保留进度并退回大世界", "已退回大世�
 def hotel_config(settings: SpSettings) -> dict:
     """希尔伯特旅馆：三档模式（off 关闭 / weekly 周常 / daily 周常+日常）。
 
-    - 关闭：保持手动/循环刷取行为，可设刷取次数、宝箱自动领奖（按实时精力自动选倍率）、四层速刷；
-    - 周常 / 周常+日常：每天一轮完整旅馆，自动领取 5/12、12/12 住宿激励（按实时精力）与每周报酬，
-      关闭四层速刷，结束后退回大世界；达标（功绩 3000 且领完每周报酬）与重案回顾日由引擎按策略处理。
+    - 关闭：保持手动/循环刷取行为，可设刷取次数、退房后领取免费奖励、宝箱自动领奖（按实时精力自动选倍率）、四层速刷；
+    - 周常 / 周常+日常：每天一轮完整旅馆，关闭四层速刷，结束后退回大世界；退房后领取免费奖励与住宿激励
+      宝箱自动领奖仍按设置项执行，不随模式锁定；达标（功绩 3000 且领完每周报酬）与重案回顾日由引擎按策略处理。
     """
     from . import hotel_state
 
     mode = hotel_state.normalize_mode(getattr(settings, "hotel_mode", "off"))
     guide = mode in ("weekly", "daily")
     reached = bool(guide and hotel_state.load_hotel_week_state().get("reached_on"))
+    picks = hotel_reward_picks(settings)
+    reward_picks = (
+        json.dumps({level: list(names) for level, names in picks.items()}, ensure_ascii=False)
+        if picks else ""
+    )
     return {
         "旅馆层级": settings.hotel_level,
         "旅馆难度": settings.hotel_difficulty,
@@ -238,10 +241,11 @@ def hotel_config(settings: SpSettings) -> dict:
         "旅馆自动选人": bool(settings.hotel_auto_roster),
         "旅馆目标阵容": str(settings.hotel_lineup or ""),
         "选人后自动登记": bool(settings.hotel_auto_register),
+        "选择通关奖励": reward_picks,
         "刷取次数": 1 if guide else int(settings.hotel_run_count),
         "自动点会员特权": bool(settings.hotel_perks),
-        "领取旅馆免费奖励": True if guide else bool(settings.hotel_free),
-        "自动领取宝箱奖励": True if guide else bool(settings.hotel_claim_reward),
+        "领取旅馆免费奖励": bool(settings.hotel_free),
+        "自动领取宝箱奖励": bool(settings.hotel_claim_reward),
         "四层速刷": False if guide else bool(settings.hotel_four_floor),
         "总超时（秒）": int(settings.hotel_timeout),
         "Exit After Task": False,
@@ -568,6 +572,58 @@ class _StopAdapter:
         return self.is_set()
 
 
+def _wait_after_update_restart(
+    on_log: Callable[[str], None],
+    stop_requested: Callable[[], bool],
+    old_hwnd: int,
+    timeout: float = 20.0,
+    *,
+    settle: float = 16.0,
+    settle_timeout: float = 30.0,
+) -> bool:
+    """客户端提示更新完成并点过「确认」后等它退出；没有自动拉起时再走官方启动器。"""
+    deadline = time.monotonic() + timeout
+    window = None
+    while time.monotonic() < deadline and not stop_requested():
+        window = find_game_window(get_game("sp"))
+        if window is None or (old_hwnd and window.hwnd != old_hwnd):
+            break
+        time.sleep(0.5)
+    if stop_requested():
+        return False
+    if window is not None and old_hwnd and window.hwnd == old_hwnd:
+        # 原窗口没有退出（确认可能只关掉了提示），重绑后按原流程再试一次。
+        return True
+    fresh = window if window is not None and (not old_hwnd or window.hwnd != old_hwnd) else None
+    if fresh is None:
+        time.sleep(1.0)
+        fresh = find_game_window(get_game("sp"))
+        if fresh is None:
+            from .launcher import launch_sp
+
+            return bool(launch_sp(on_log, _StopAdapter(stop_requested)))
+    # 自动重启出来的新窗口还需等尺寸稳定（冷启动后游戏会自己改一次窗口大小）。
+    stable_key = None
+    stable_since = time.monotonic()
+    settle_deadline = time.monotonic() + max(0.0, settle_timeout)
+    while time.monotonic() < settle_deadline and not stop_requested():
+        current = find_game_window(get_game("sp"))
+        if current is None:
+            time.sleep(0.5)
+            continue
+        try:
+            key = (current.hwnd, current.client_rect())
+        except Exception:
+            key = None
+        now = time.monotonic()
+        if key != stable_key:
+            stable_key, stable_since = key, now
+        elif key is not None and now - stable_since >= settle:
+            break
+        time.sleep(0.5)
+    return not stop_requested()
+
+
 @engine_entry(rejected=headless_engine.rejected_task)
 def run_sp_task(
     task_key: str,
@@ -673,32 +729,50 @@ def run_sp_task(
                 raise RuntimeError(message) from exc
 
     from garden_pilot.sp.engine.daily_flow.journal import task_receipts
+    from garden_pilot.sp.engine.launcher import UPDATE_RESTART_ERROR
 
-    try:
-        with task_receipts():
-            result = headless_engine.run_headless_task(
-                label=f"白银之城-{_label}",
-                task_class=task_class,
-                config=config,
-                prepare=prepare,
-                on_log=on_log,
-                on_status=on_status,
-                stop_requested=stop_requested,
-                log_path=engine_config.ENGINE_LOG,
-                max_seconds=max_seconds,
-                idle_timeout=idle_timeout,
-            )
-    finally:
-        # 上游只在首个任务真正执行时还原 _prepare_task_for_run；任务未跑起来时
-        # 在这里还原，避免同一进程的下一次运行叠加标题页钩子。
-        if previous_prepare is not None:
-            try:
-                from gpcore.task.TaskExecutor import TaskExecutor
+    first_window = find_game_window(get_game("sp"))
+    before_hwnd = int(getattr(first_window, "hwnd", 0) or 0)
+    result: dict = {}
+    for attempt in range(2):
+        try:
+            with task_receipts():
+                result = headless_engine.run_headless_task(
+                    label=f"白银之城-{_label}",
+                    task_class=task_class,
+                    config=config,
+                    prepare=prepare,
+                    on_log=on_log,
+                    on_status=on_status,
+                    stop_requested=stop_requested,
+                    log_path=engine_config.ENGINE_LOG,
+                    max_seconds=max_seconds,
+                    idle_timeout=idle_timeout,
+                )
+        finally:
+            # 上游只在首个任务真正执行时还原 _prepare_task_for_run；任务未跑起来时
+            # 在这里还原，避免同一进程的下一次运行叠加标题页钩子。
+            if previous_prepare is not None:
+                try:
+                    from gpcore.task.TaskExecutor import TaskExecutor
 
-                TaskExecutor._prepare_task_for_run = previous_prepare
-            except Exception as exc:  # noqa: BLE001
-                on_log(f"白银之城：还原标题页进入钩子失败：{exc}")
-        clear_recently_launched()
+                    TaskExecutor._prepare_task_for_run = previous_prepare
+                except Exception as exc:  # noqa: BLE001
+                    on_log(f"白银之城：还原标题页进入钩子失败：{exc}")
+                previous_prepare = None
+            clear_recently_launched()
+        if (attempt == 0 and not stop_requested()
+                and UPDATE_RESTART_ERROR in str(result.get("error") or "")):
+            on_log("白银之城更新完成并已点击「确认」，等待游戏重新启动后继续…")
+            if not _wait_after_update_restart(on_log, stop_requested, before_hwnd):
+                break
+            already_running = False
+            launched_cold = True
+            _bind_game_window(on_log)
+            first_window = find_game_window(get_game("sp"))
+            before_hwnd = int(getattr(first_window, "hwnd", 0) or 0)
+            continue
+        break
     if mode == "hotel":
         # 旅馆自行判定完成/兜底/失败，维护本周状态，并在需要时关闭白银之城客户端。
         return _hotel_outcome(result, settings, on_log)
@@ -740,38 +814,14 @@ def run_sp_task(
     return _daily_outcome(result, _daily_target(mode))
 
 
-class SpLaunchWorker(QObject):
-    """白银之城（SP）· 不阻塞界面的启动后台线程。"""
+class SpLaunchWorker(LaunchWorker):
+    game_name = "白银之城"
+    log_filename = "sp_launcher.log"
 
-    log = Signal(str)
-    finished = Signal(bool)
+    def launch(self):
+        from .launcher import launch_sp
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.stop_event = threading.Event()
-
-    def stop(self) -> None:
-        self.stop_event.set()
-
-    def _emit(self, message: str) -> None:
-        self.log.emit(message)
-        try:
-            LOG_DIR.mkdir(parents=True, exist_ok=True)
-            with (LOG_DIR / "sp_launcher.log").open("a", encoding="utf-8") as handle:
-                handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
-        except Exception:
-            pass
-
-    @Slot()
-    def run(self) -> None:
-        ok = False
-        try:
-            from .launcher import launch_sp
-
-            ok = launch_sp(self._emit, self.stop_event)
-        except Exception as exc:  # noqa: BLE001 - surfaced to the task log
-            self._emit(f"启动白银之城失败：{exc}")
-        self.finished.emit(bool(ok))
+        return launch_sp(self._emit, self.stop_event)
 
 
 class SpLaunchExecutor(LauncherStepExecutor):

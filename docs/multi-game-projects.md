@@ -149,8 +149,7 @@ class TaskSpec:
 
 旧 key 必须保留别名：
 
-- 鸣潮的 `daily` 仍然可用；
-- 异环的 `nte_routine` 等仍然可用；
+- 鸣潮每日用 `ww_daily`，异环每日用 `nte_daily`。旧快捷方式中的 `daily` 与 `nte_routine` 仍可用。
 - 新的 key 统一写成 `<game>_<task>`，计划文件不需要迁移。
 
 ### 4. 运行器

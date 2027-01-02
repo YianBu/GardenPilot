@@ -28,13 +28,15 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+from ..game_packs import runner_revision
+
 try:  # Windows 专属；其它平台只保留协议编解码（离线自检用 socketpair）。
     import _winapi
 except ImportError:  # pragma: no cover - non-Windows
     _winapi = None  # type: ignore[assignment]
 
 PROTOCOL_VERSION = 1
-BUILD_ID = "20261230.5"
+BUILD_ID = f"20270102.1-{runner_revision()}".rstrip("-")
 AGENT_VERSION = 3  # 单项测试与运行位置绑定，旧运行器需重启。
 HOST = "127.0.0.1"
 PIPE_PREFIX = "GardenPilot-child-runner-"

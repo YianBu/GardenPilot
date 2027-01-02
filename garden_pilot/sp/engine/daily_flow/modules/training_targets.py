@@ -55,19 +55,35 @@ def _gate_label(frame, task, target, *, follow_gate=False):
     if not callable(getattr(task, 'ocr', None)):
         return False
     # 向前走一步后，门牌会从 y=165 上移到屏幕顶端，门框也随之放大。
+    # 01-02 实机：只走了一小步时门牌停在 y≈75~137（标题在上、分类行在下），只读到 110 会截掉第二行；
+    # 窄区域没读全两行时再读高一些的同一区域（命中即返回，不改变原有判定）。
     right = _close_wolf_gate(frame) if target == '狼王的狩猎' else None
     if right is not None:
-        labels = _read(task, frame, (641, 0, 1056, 110))
-        texts = tuple(w.text.strip().replace(' ', '') for w in labels)
-        if (len(texts) == 2 and texts[0] in (target, '狼正的狩猎', '狼工的狩猎')
-                and texts[1] in ('行装整顿', '装整顿', '行装整')):
+        saw_labels = False
+        # 按门柱位置聚焦识别。已确认并开始接近时优先读这个区域。
+        focused = (right-172, 53, right+59, 150)
+        wide = ((641, 0, 1056, 110), (641, 0, 1056, 150))
+        for area in ((focused, *wide) if follow_gate else (*wide, focused)):
+            labels = _read(task, frame, area)
+            texts = tuple(w.text.strip().replace(' ', '') for w in labels)
+            if area == focused:
+                # 聚焦框可能只读到门上的数字刻度。
+                saw_labels |= any('\u4e00' <= ch <= '\u9fff' for word in texts for ch in word)
+            else:
+                saw_labels |= bool(texts)
+            if len(texts) != 2:
+                continue
+            name, category_name = texts
+            known = name in (target, '狼正的狩猎', '狼工的狩猎') and category_name in ('行装整顿', '装整顿', '行装整')
+            partial = (area == focused and name.startswith('狼王的') and 4 <= len(name) <= 5
+                       and category_name.startswith('行装整') and len(category_name) <= 4)
             title, group = labels
-            if (35 <= right - title.x * 1920 <= 130
+            if ((known or partial) and 35 <= right - title.x * 1920 <= 130
                     and abs(group.x - title.x) * 1920 <= 40
                     and 18 <= (group.y - title.y) * 1080 <= 46):
                 return True
         # 门牌出屏后，门上刻度可能读成数字或拉丁字母。仍有中文时必须核对目标。
-        if follow_gate and not texts:
+        if follow_gate and not saw_labels:
             lower = _read(task, frame, (641, 110, 1056, 464))
             if not any('\u4e00' <= ch <= '\u9fff' for word in lower for ch in word.text):
                 return True

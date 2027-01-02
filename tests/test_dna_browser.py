@@ -50,6 +50,143 @@ class DailyReceiptTests(unittest.TestCase):
             self.task.click_ui_coord.assert_called_once()
 
 
+class BardPoemFlowTests(unittest.TestCase):
+    """吟游诗集：转述见闻全部领取并关弹窗后，切回见闻报酬再全部领取并关弹窗。"""
+
+    @staticmethod
+    def item(name, cx, cy, w=80, h=22):
+        return SimpleNamespace(name=name, x=cx - w / 2, y=cy - h / 2, width=w, height=h)
+
+    def simulate(self, *, claimable=True, stuck_transcript=False):
+        from garden_pilot.dna.engine import daily
+
+        state = {"page": "menu"}
+        actions = []
+        logs = []
+        clock = [0.0]
+
+        def page_texts():
+            page = state["page"]
+            if page == "menu":
+                return []
+            if page == "transcript_popup":
+                return [self.item("点击空白处", 800, 500, 160, 30)]
+            if page == "reward_popup":
+                return [self.item("获得物品", 800, 400, 120, 30)]
+            items = []
+            if page == "reward":
+                # 模拟转述见闻页签文字没被 OCR 读到，走固定坐标兜底
+                items.append(self.item("见闻报酬", 330, 26, 100, 22))
+            else:
+                items += [self.item("见闻报酬", 330, 26, 100, 22),
+                          self.item("转述见闻", 538, 26, 100, 22)]
+            if page in ("transcript", "transcript_claimed", "transcript_stuck"):
+                items += [self.item("每日见闻", 96, 279, 100, 24),
+                          self.item("每周见闻", 96, 351, 100, 24),
+                          self.item("当季见闻", 96, 423, 100, 24)]
+                if claimable and page in ("transcript", "transcript_stuck"):
+                    items.append(self.item("全部领取", 835, 783, 110, 36))
+            if page in ("reward", "reward_claimed"):
+                items += [self.item("解锁精装诗集", 400, 800, 160, 34),
+                          self.item("待扩展", 880, 460, 70, 22)]
+                if claimable and page == "reward":
+                    items.append(self.item("全部领取", 835, 783, 110, 36))
+            return items
+
+        def menu_items():
+            if state["page"] != "menu":
+                return False, []
+            return True, [self.item("吟游诗集", 462, 616, 90, 24)]
+
+        def click_box_random(box, after_sleep=0, **kwargs):
+            name = getattr(box, "name", "")
+            page = state["page"]
+            actions.append(("click", name, page))
+            if page == "menu" and name == "吟游诗集":
+                state["page"] = "reward"
+            elif name == "见闻报酬" and page in ("transcript", "transcript_claimed"):
+                state["page"] = "reward"
+            elif name == "全部领取":
+                if page == "transcript":
+                    state["page"] = "transcript_stuck" if stuck_transcript else "transcript_popup"
+                elif page == "reward":
+                    state["page"] = "reward_popup"
+            elif name == "点击空白处" and page == "transcript_popup":
+                state["page"] = "transcript_claimed"
+            clock[0] += after_sleep
+
+        def click_ui_coord(coord, name=None, after_sleep=0, **kwargs):
+            page = state["page"]
+            actions.append(("coord", name, tuple(coord), page))
+            if name == "bard_tab_transcript" and page == "reward":
+                state["page"] = "transcript"
+            elif name == "bard_transcript_claim_all" and page == "transcript" and claimable:
+                state["page"] = "transcript_stuck" if stuck_transcript else "transcript_popup"
+            elif name == "bard_reward_claim_all" and page == "reward" and claimable:
+                state["page"] = "reward_popup"
+            clock[0] += after_sleep
+
+        def click_relative(x, y, after_sleep=0, **kwargs):
+            page = state["page"]
+            actions.append(("relative", round(x, 2), round(y, 2), page))
+            if page == "reward_popup":
+                state["page"] = "reward_claimed"
+            elif page == "transcript_popup":
+                state["page"] = "transcript_claimed"
+            clock[0] += after_sleep
+
+        task = SimpleNamespace(
+            width=1600, height=900, info={},
+            click_box_random=click_box_random,
+            click_ui_coord=click_ui_coord,
+            click_relative=click_relative,
+            log_info=logs.append,
+            _refresh_texts=page_texts,
+            scan_main_menu_items=menu_items,
+            sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
+            _open_menu=lambda: None,
+            _ensure_main_menu=lambda deadline: True,
+        )
+        task.info_set = lambda key, value: task.info.__setitem__(key, value)
+        for method in ("_find_text_box", "_handle_blank", "_handle_reward_popup",
+                       "_is_bard_page", "_is_bard_transcript_page", "_is_bard_reward_page",
+                       "_find_bard_tab", "_find_bard_claim_button", "_click_bard_tab"):
+            setattr(task, method, getattr(daily.DnaBardPoemClaimTask, method).__get__(task))
+        clock_module = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+        with patch.object(daily, "time", clock_module):
+            daily.DnaBardPoemClaimTask.run(task)
+        return task, actions, logs
+
+    def test_claims_transcript_then_reward_and_closes_popups(self):
+        task, actions, logs = self.simulate()
+        self.assertIs(task.info.get("bard_claimed"), True)
+        self.assertFalse(getattr(task, "claim_pending", False))
+        self.assertEqual(actions, [
+            ("click", "吟游诗集", "menu"),
+            ("coord", "bard_tab_transcript", (538, 26), "reward"),
+            ("click", "全部领取", "transcript"),
+            ("click", "点击空白处", "transcript_popup"),
+            ("click", "见闻报酬", "transcript_claimed"),
+            ("click", "全部领取", "reward"),
+            ("relative", 0.5, 0.88, "reward_popup"),
+        ])
+        self.assertTrue(any("转述见闻领奖完成" in line for line in logs))
+        self.assertTrue(any("已关闭领取弹窗，领奖完成" in line for line in logs))
+
+    def test_claim_click_without_popup_marks_pending_and_blocks_retry(self):
+        with self.assertRaisesRegex(RuntimeError, "吟游诗集领取后页面未确认"):
+            self.simulate(stuck_transcript=True)
+
+    def test_already_claimed_pages_finish_without_claim_button(self):
+        task, actions, logs = self.simulate(claimable=False)
+        self.assertIs(task.info.get("bard_claimed"), True)
+        self.assertFalse(getattr(task, "claim_pending", False))
+        self.assertIn(("coord", "bard_transcript_claim_all", (835, 783), "transcript"), actions)
+        self.assertIn(("coord", "bard_reward_claim_all", (835, 783), "reward"), actions)
+        self.assertTrue(any("转述见闻已无领取按钮" in line for line in logs))
+        self.assertTrue(any("确认当前无领取按钮" in line for line in logs))
+
+
 class DnaBrowserExitTests(unittest.TestCase):
     def run_daily(self, *, scheduled=False, exit_after=False, stop=False, fail=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

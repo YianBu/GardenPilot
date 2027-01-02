@@ -1,5 +1,1 @@
-"""UI-independent application services and automation logic."""
-
-from gpcore.core.events import EventBus, EventSignal, communicate
-
-__all__ = ["EventBus", "EventSignal", "communicate"]
+"""Shared runtime services for GardenPilot."""

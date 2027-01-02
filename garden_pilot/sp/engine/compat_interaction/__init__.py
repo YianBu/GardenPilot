@@ -1,1 +1,1 @@
-"""Newer ok-script interaction base kept for the built-in 白银之城 runtime."""
+"""白银之城的前台输入适配，使用共享运行时的输入基类。"""

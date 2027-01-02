@@ -78,14 +78,6 @@ class ModuleRegistry:
             modules.extend(module.schedule_modules())
         return tuple(modules)
 
-    def plan_lane(self, game_key: str) -> str:
-        """计划固定行：客户端行 ``client`` 或云游戏行 ``cloud``；未知游戏回落客户端行。"""
-        try:
-            module = self._by_game[game_key]
-        except KeyError:
-            return "client"
-        return str(getattr(module, "plan_lane", "client") or "client")
-
     def daily_entries(self) -> tuple[tuple[str, str], ...]:
         """``(game key, 每日入口 task key)``，按模块注册顺序。"""
         entries: list[tuple[str, str]] = []

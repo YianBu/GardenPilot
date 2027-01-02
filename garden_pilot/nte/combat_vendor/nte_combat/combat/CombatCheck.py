@@ -83,6 +83,15 @@ class CombatCheck(BaseNTETask):
     _LV_NORM_SIZE = 32
     _TARGET_MODEL = "target"
     _TARGET_MASK_REGIONS = [(0.020, 0.017, 0.145, 0.240)]
+    # Victory banner 「挑战成功」: a pink glow strip with white text shown at
+    # the upper center the moment the last enemy falls.  It stays on screen
+    # while the chest is found and opened, so it can end combat before the
+    # miss/uncertain/retarget grace periods run out.
+    _VICTORY_BANNER_BAND = (0.33, 0.185, 0.66, 0.252)
+    _VICTORY_BANNER_BOX = (0.26, 0.12, 0.74, 0.28)
+    _VICTORY_BANNER_PINK_RATIO = 0.25
+    _VICTORY_BANNER_TEXT = "挑战成功"
+    _VICTORY_BANNER_OCR_INTERVAL = 0.3
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -110,6 +119,7 @@ class CombatCheck(BaseNTETask):
         self._find_lv_async_started_at = self.clock.UNSET
         self._turn_on_retarget = False
         self._boss_fight = False
+        self._victory_banner_ocr_at = self.clock.UNSET
 
     @contextmanager
     def retarget_turn_policy(self, enable=True):
@@ -219,6 +229,43 @@ class CombatCheck(BaseNTETask):
             return True
         return False
 
+    @classmethod
+    def _victory_banner_pink_ratio(cls, frame) -> float:
+        """Return the pink glow ratio inside the victory banner strip."""
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return 0.0
+        if getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
+            return 0.0
+        height, width = frame.shape[:2]
+        x0, y0, x1, y1 = cls._VICTORY_BANNER_BAND
+        band = frame[int(height * y0) : int(height * y1), int(width * x0) : int(width * x1), :3]
+        if band.size == 0:
+            return 0.0
+        blue = band[..., 0].astype(np.int16)
+        green = band[..., 1].astype(np.int16)
+        red = band[..., 2].astype(np.int16)
+        pink = (red > 140) & (red - green > 55) & (blue > 75) & (blue - green > 15)
+        return float(pink.mean())
+
+    def victory_banner_visible(self, frame=None) -> bool:
+        """Detect the pink 「挑战成功」 banner shown once the last enemy falls."""
+        if frame is None:
+            frame = self.frame
+        if self._victory_banner_pink_ratio(frame) < self._VICTORY_BANNER_PINK_RATIO:
+            return False
+        now = self.clock.now()
+        if now - self._victory_banner_ocr_at < self._VICTORY_BANNER_OCR_INTERVAL:
+            return False
+        self._victory_banner_ocr_at = now
+        box = self.box_of_screen(*self._VICTORY_BANNER_BOX, name="victory_banner")
+        try:
+            texts = self.ocr(box=box, frame=frame) or []
+        except Exception as e:
+            logger.warning(f"victory banner ocr failed: {e}")
+            return False
+        text = "".join("".join(str(getattr(item, "name", "")).split()) for item in texts)
+        return self._VICTORY_BANNER_TEXT in text
+
     def _find_red_health_bar(self, width=100):
         min_height = self.height_of_screen(4 / 1440)
         min_width = self.width_of_screen(width / 2560)
@@ -318,6 +365,16 @@ class CombatCheck(BaseNTETask):
         if self.combat_end_condition is not None and self.combat_end_condition():
             return self.reset_to_false()
 
+        if self.victory_banner_visible():
+            # The banner appears the moment the last enemy falls, well before
+            # the target/LV detectors finish their miss + grace periods.
+            self.combat_detect_state.reset()
+            self.find_lv_future = None
+            self._lv_async = None
+            self.openvino_clear_cache(self._TARGET_MODEL)
+            self.log_info("检测到挑战成功横幅，判定战斗结束")
+            return self.reset_to_false()
+
         combat_detect = (
             CombatDetectResult(self.combat_detect(), "sync")
             if self.combat_detect_policy.sync
@@ -339,6 +396,13 @@ class CombatCheck(BaseNTETask):
             self.openvino_clear_cache(self._TARGET_MODEL)
             logger.debug("enemy health bar still visible; keep combat")
             return self._set_in_combat("enemy_health_bar")
+        if self.victory_banner_visible():
+            self.combat_detect_state.reset()
+            self.find_lv_future = None
+            self._lv_async = None
+            self.openvino_clear_cache(self._TARGET_MODEL)
+            self.log_info("检测到挑战成功横幅，判定战斗结束")
+            return self.reset_to_false()
         if self.target_enemy(wait=True, turn=self._turn_on_retarget):
             self.combat_detect_state.reset()
             self.find_lv_future = None

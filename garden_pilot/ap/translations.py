@@ -10,7 +10,7 @@ import urllib.request
 from functools import lru_cache
 from http.client import HTTPException
 
-from ..updates import REPO, USER_AGENT, proxy_opener, load_proxy
+from ..updates import REPO, USER_AGENT, download_opener
 from .assets import I18N_DIR
 
 # 仓库的不可变 Git blob、字节数和 SHA-256。发布新译文时一起更新。
@@ -33,7 +33,7 @@ def _remote_catalog(locale: str) -> gettext.GNUTranslations:
         f"https://api.github.com/repos/{REPO}/git/blobs/{blob}",
         headers={"Accept": "application/vnd.github.raw+json", "User-Agent": USER_AGENT},
     )
-    open_url = proxy_opener(load_proxy()) or urllib.request.urlopen
+    open_url = download_opener()
     with open_url(request, timeout=5) as response:
         data = response.read(size + 1)
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:

@@ -134,7 +134,11 @@ def check_dna_ui() -> None:
     assert daily._step_states.get("guild") == "running"
     daily.set_running(False)
     daily.set_status("已完成")
-    assert all(daily._step_states[key] == "done" for key in daily._run_step_keys if key != "mijin")
+    assert daily._step_states.get("monthly") == "skipped"
+    assert all(
+        daily._step_states[key] == "done"
+        for key in daily._run_step_keys if key not in ("mijin", "monthly")
+    )
     assert daily._step_states.get("mijin", "pending") == "pending"
     daily.set_status("空闲")
 

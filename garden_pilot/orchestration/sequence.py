@@ -70,7 +70,7 @@ class AutoSequence(RunCoordinator):
                 if REGISTRY.get(game).daily_complete(self.win, actions):
                     continue
             else:
-                board = self.win._lane_board_for_keys([REGISTRY.get(game).daily_entry()])
+                board = self.win._board_for_keys([REGISTRY.get(game).daily_entry()])
                 actions = board.remaining_daily_keys(actions)
             if actions:
                 pending.append((kind, actions))

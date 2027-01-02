@@ -9,6 +9,7 @@ from .base import BaseGameModule, RunContext
 
 
 # 蓝色星原每日入口展开后的子任务 keys：显示时归并到「蓝色星原每日」名下。
+# 往厄残影是每日目标（参照异环异象巡礼，每周开始日起优先执行），危机讨伐是排在最后的附加任务。
 AP_DAILY_KEYS: frozenset[str] = frozenset(
     {
         "ap_daily",
@@ -16,6 +17,8 @@ AP_DAILY_KEYS: frozenset[str] = frozenset(
         "ap_commission_daily",
         "ap_claim_daily",
         "ap_home_production",
+        "ap_weekly_wange",
+        "ap_weekly_crisis",
     }
 )
 
@@ -28,7 +31,7 @@ AP_HOME_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# 周常独立任务：暂不接入每日/计划流程，只在「周常任务」页手动运行。
+# 周常任务页的两个任务：详细配置在「周常任务」页，每日页只提供同名勾选项随每日流程执行。
 AP_WEEKLY_KEYS: frozenset[str] = frozenset(
     {
         "ap_weekly_wange",
@@ -42,7 +45,8 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         key="ap_daily",
         name="蓝色星原每日",
         description=(
-            "一键日常：先执行委托每日，完成后按勾选依次执行家园每日、每日收菜与制作出售附加任务。"
+            "一键日常：从每周开始日起优先执行往厄残影，再执行委托每日；完成后按勾选依次执行"
+            "家园每日、每日收菜、制作出售与排在最后的危机讨伐附加任务。"
         ),
         badge="日常",
         group="每日任务",
@@ -67,7 +71,7 @@ AP_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
         key="ap_commission_daily",
         name="委托每日",
-        description="按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止；内置自动战斗完成挑战。",
+        description="按体力可支付的最高倍率领取，最多 3 倍，体力不够再领一次时停止；默认脚本战斗、通关后交给游戏内自动战斗领奖（设置里可勾选游戏内自动战斗全程托管）。",
         badge="体力",
         group="每日任务",
         requires_ocr=False,
@@ -90,8 +94,8 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         key="ap_home_production",
         name="制作出售",
         description=(
-            "只做不领：按家园每日的制作清单安排开工，不等新批次完工；成品留到下次家园每日收菜时顺带领取，"
-            "已完工的出售清单与到点的定时出售也在这里处理。"
+            "只做不领：按家园每日的制作清单安排开工，不等新批次完工；成品留到下次家园每日收菜时顺带领取。"
+            "结束时按出售清单出售可卖库存（仅涨价时出售按当期行情），并处理已完工的待售。"
         ),
         badge="家园",
         group="每日任务",
@@ -115,12 +119,12 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         key="ap_weekly_wange",
         name="蓝色星原-往厄残影",
         description=(
-            "周常独立任务：委托 → 地区委托 → 往厄残影，选择暗焰兽 / 双翼之舞 / 灾陨者之一，"
-            "按配置的 I～VI 难度与本周剩余次数消耗体力挑战，领取倍率同委托每日（最多 3 倍）。"
-            "暂不接入每日流程。"
+            "周常任务页配置（副本、I～VI 难度、每周开始日、自动战斗等），每日页可勾选「往厄残影」随每日流程优先执行"
+            "（参照异环异象巡礼）：委托 → 地区委托 → 往厄残影，按本周剩余次数消耗体力挑战（每次领取固定 40 体力，无多倍）；"
+            "先在委托页卡片读本周剩余次数，剩余 0 次直接跳过。与委托每日互不影响；只在每周开始日到周日运行，本周更早的日期自动跳过。"
         ),
         badge="周常",
-        group="周常任务",
+        group="每日任务",
         requires_ocr=False,
         requires_foreground=False,
         game="ap",
@@ -132,12 +136,12 @@ AP_TASKS: tuple[TaskSpec, ...] = (
         key="ap_weekly_crisis",
         name="蓝色星原-危机讨伐",
         description=(
-            "周常独立任务：先领取周常活跃宝箱，再进入委托 → 星协集会 → 危机讨伐；"
-            "晶钥石 ≥3 时对常驻目标以 3 倍领取并重复，蓝石限时本按配置各打一次（3 倍与 2 倍）。"
-            "暂不接入每日流程。"
+            "周常任务页配置（常驻目标、两个异辉晶钥石限时本、自动战斗等），每日页可勾选「危机讨伐」作为附加任务排在最后执行："
+            "进入委托 → 星协集会 → 危机讨伐，直接读取右上角的异辉晶钥石与晶钥石数量；"
+            "晶钥石 ≥3 时对常驻目标以 3 倍领取并重复，异辉晶钥石限时本按配置各打一次（3 倍与 2 倍）。"
         ),
         badge="周常",
-        group="周常任务",
+        group="每日任务",
         requires_ocr=False,
         requires_foreground=False,
         game="ap",
@@ -171,7 +175,6 @@ AP_TEST_SPECS: tuple[TestSpec, ...] = (
 class ApModule(BaseGameModule):
     key = "ap"
     profile = AP
-    plan_lane = "client"
     keeps_window_size = True
     launchable_without_window = True
     launch_checks_existing_window = True
@@ -188,7 +191,7 @@ class ApModule(BaseGameModule):
             (
                 "ap_daily",
                 "蓝色星原每日",
-                "蓝色星原每日：一键日常委托每日，之后按勾选执行家园每日、每日收菜、制作出售附加任务。",
+                "蓝色星原每日：从每周开始日起优先执行往厄残影，再执行委托每日，之后按勾选执行家园每日、每日收菜、制作出售与排在最后的危机讨伐附加任务。",
             ),
         )
 
@@ -214,6 +217,10 @@ class ApModule(BaseGameModule):
         settings = load_settings(create_missing=False, strict=True)
         selected = list(settings.extra_tasks)
         selected.extend(settings.daily_tasks)
+        if settings.weekly_wange_in_daily:
+            selected.append("ap_weekly_wange")
+        if settings.weekly_crisis_in_daily:
+            selected.append("ap_weekly_crisis")
         return daily_actions(selected)
 
     def daily_expansion(self, key: str) -> list[str]:
@@ -263,15 +270,27 @@ class ApModule(BaseGameModule):
         panels = getattr(page, "panels", None)
         if not panels:
             return self.primary_board(page)
-        if any(key in keys for key in AP_WEEKLY_KEYS):
-            return panels[1] if len(panels) > 1 else panels[0]
-        if "ap_daily" in keys:
+        # 每日流程展开（委托 / 收菜，或往厄残影与家园等附加任务一起）时显示每日页；
+        # 单独运行周常任务时显示周常任务页，单独运行家园模块时显示家园页。
+        if any(key in keys for key in ("ap_daily", "ap_claim_daily")):
             return panels[0]
-        if "ap_home_daily" in keys or "ap_home_production" in keys or "ap_shiny_treasure" in keys:
+        weekly = any(key in keys for key in AP_WEEKLY_KEYS)
+        home = any(key in keys for key in AP_HOME_KEYS)
+        if weekly and home:
+            return panels[0]
+        if weekly:
+            return panels[1] if len(panels) > 1 else panels[0]
+        if home:
             return panels[2] if len(panels) > 2 else panels[0]
         return panels[0]
 
     def start_hotkey(self, window, page) -> None:
+        index = page.current_index() if hasattr(page, "current_index") else -1
+        panels = getattr(page, "panels", ())
+        if index >= 0 and index >= len(panels):
+            # 杂项页只放战斗模块配置，不是任务板；停在该页时快捷键不启动任何任务。
+            window.append_log("快捷键：杂项页仅用于自动战斗配置，不启动任务。")
+            return
         window._hotkey_start_board(window._current_board())
 
     @staticmethod

@@ -116,6 +116,13 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), updates.USER_AGENT)
         self.assertGreater(timeout, 0)
 
+    def test_update_check_uses_download_connection(self):
+        opener = object()
+        with (patch.object(updates, "download_opener", return_value=opener),
+              patch.object(updates, "fetch_latest_release", return_value={"version": "1.0.1"}) as fetch):
+            self.assertEqual(updates.check_for_update("1.0.0")["status"], "available")
+        fetch.assert_called_once_with(opener=opener)
+
 
 class AboutPageTests(unittest.TestCase):
     def test_timeout_then_retry_with_actual_button(self):
@@ -281,7 +288,7 @@ class AboutPageTests(unittest.TestCase):
         page.update_ready.connect(received.append)
         with patch.object(
             updates, "download_and_prepare", return_value=plan
-        ) as prepare, patch.object(updates, "save_proxy"):
+        ) as prepare:
             page.update_button.click()
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not received:
@@ -312,7 +319,7 @@ class AboutPageTests(unittest.TestCase):
         page.update_ready.connect(received.append)
         with patch.object(
             updates, "download_and_prepare", side_effect=updates.UpdateError("网络断开")
-        ), patch.object(updates, "save_proxy"):
+        ):
             page.update_button.click()
             deadline = time.monotonic() + 5
             while (
@@ -326,40 +333,34 @@ class AboutPageTests(unittest.TestCase):
         self.assertTrue(page.update_button.isEnabled())
         self.assertEqual(received, [])
 
-    def test_update_proxy_is_saved_and_passed_to_download(self):
+    def test_download_settings_button_requests_navigation(self):
         page = self.make_page()
-        page.apply_update_result(self._available_result())
         received = []
-        page.update_ready.connect(received.append)
-        plan_dir = Path(tempfile.mkdtemp(prefix="GardenPilot-update-test-"))
-        self.addCleanup(shutil.rmtree, plan_dir, True)
-        plan = {"version": "9.9.9", "mode": "source", "work_dir": str(plan_dir)}
-        page.update_proxy_edit.setText("127.0.0.1:8888")
-        with patch.object(
-            updates, "download_and_prepare", return_value=plan
-        ) as prepare, patch.object(updates, "save_proxy") as save:
-            page.update_button.click()
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not received:
-                QApplication.processEvents()
-                time.sleep(0.01)
-        self.assertEqual(received, [plan])
-        save.assert_called_once_with("http://127.0.0.1:8888")
-        self.assertEqual(prepare.call_args.kwargs["proxy"], "http://127.0.0.1:8888")
-        self.assertEqual(page.update_proxy_edit.text(), "http://127.0.0.1:8888")
+        page.download_settings_requested.connect(lambda: received.append(True))
+        page.download_settings_button.click()
+        self.assertEqual(received, [True])
 
-    def test_invalid_update_proxy_blocks_download(self):
-        page = self.make_page()
-        page.apply_update_result(self._available_result())
-        page.update_proxy_edit.setText("ftp://bad")
-        with patch.object(updates, "download_and_prepare") as prepare, patch.object(
-            updates, "save_proxy"
+    def test_download_panel_saves_direct_and_validates_custom_address(self):
+        from garden_pilot.ui_settings.download_panel import DownloadPanel
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            updates, "UPDATE_SETTINGS_PATH", Path(folder) / "updates.json"
         ):
-            page.update_button.click()
-        prepare.assert_not_called()
-        self.assertIn("更新失败", page.update_status.text())
-        self.assertIn("代理", page.update_status.text())
-        self.assertTrue(page.update_button.isEnabled())
+            panel = DownloadPanel()
+            self.addCleanup(panel.deleteLater)
+            self.assertFalse(panel.address_edit.isEnabled())
+            panel.mode_combo.setCurrentIndex(panel.mode_combo.findData(updates.PROXY_CUSTOM))
+            self.assertTrue(panel.address_edit.isEnabled())
+            panel.address_edit.setText("ftp://bad")
+            panel.save_button.click()
+            self.assertIn("保存下载设置失败", panel.status_label.text())
+            self.assertEqual(updates.load_download_proxy(), (updates.PROXY_SYSTEM, ""))
+            panel.address_edit.setText("proxy.example.invalid:8888")
+            panel.save_button.click()
+            panel.mode_combo.setCurrentIndex(panel.mode_combo.findData(updates.PROXY_DIRECT))
+            panel.save_button.click()
+            self.assertFalse(panel.address_edit.isEnabled())
+            self.assertEqual(updates.load_download_proxy(), (updates.PROXY_DIRECT, "http://proxy.example.invalid:8888"))
 
     def test_update_progress_text_and_bar(self):
         page = self.make_page()
@@ -448,7 +449,7 @@ class SidebarAboutEntryTests(unittest.TestCase):
         class Preview(garden_app.GardenWindow):
             def __init__(self):
                 QMainWindow.__init__(self)
-                self._step = self._parallel_run = None
+                self._step = None
                 self._background_run_active = False
                 self._background_marker = ""
                 self.app_settings = SimpleNamespace(background_schedule=True, daily_reset_hour=5)

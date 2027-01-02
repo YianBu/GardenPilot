@@ -130,10 +130,12 @@ QWidget#__ROOT__ QLabel#daStepTitle[state="done"] { color: #57534E; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="running"] { color: #1F2A24; font-weight: 700; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="failed"] { color: #9F1C1C; font-weight: 700; }
 QWidget#__ROOT__ QLabel#daStepTitle[state="stopped"] { color: #78716C; }
+QWidget#__ROOT__ QLabel#daStepTitle[state="skipped"] { color: #9B9585; }
 QWidget#__ROOT__ QLabel#daStepDetail { color: #57534E; font-size: 12px; }
 QWidget#__ROOT__ QLabel#daStepDetail[state="pending"] { color: #A8A293; }
 QWidget#__ROOT__ QLabel#daStepDetail[state="running"] { color: #B45309; }
 QWidget#__ROOT__ QLabel#daStepDetail[state="failed"] { color: #9F1C1C; }
+QWidget#__ROOT__ QLabel#daStepDetail[state="skipped"] { color: #A8A293; }
 QWidget#__ROOT__ QLabel#status { font-size: 13px; font-weight: 700; color: #1F2A24; }
 QWidget#__ROOT__ QLabel#status[tone="done"] { color: #1F5C40; }
 QWidget#__ROOT__ QLabel#status[tone="failed"] { color: #9F1C1C; }

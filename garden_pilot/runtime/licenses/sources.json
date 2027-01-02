@@ -1,0 +1,406 @@
+{
+  "files": {
+    "garden_pilot/nte/combat_vendor/nte_combat/patches/theme_patch.py": {
+      "origin": "GardenPilot",
+      "sha256": "26cc024fca32b4ca7d530a57cf8a3144512056473093ac316f73044892dfc357"
+    },
+    "garden_pilot/ocr.py": {
+      "origin": "GardenPilot",
+      "sha256": "4e119bbb27d832cc43260466bf0d63b3fb4549dd1f0a7c02abf00645c9e7e4ed"
+    },
+    "garden_pilot/runtime/engine/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "ce6c85a555db1591c50c31f7107938df1257658852ae991555af93b6aae619f2"
+    },
+    "garden_pilot/runtime/engine/capture_api.py": {
+      "origin": "GardenPilot",
+      "sha256": "e3aa0a6191ad99ba1b564009609a5e653e540efce48e54c3bac5e83be7fded84"
+    },
+    "garden_pilot/runtime/engine/control.py": {
+      "origin": "GardenPilot",
+      "sha256": "bdd68f30dec012ffbc035ab5a6698bc0f839b957b6ed21f57f5d8861435c14ff"
+    },
+    "garden_pilot/runtime/engine/diagnostics.py": {
+      "origin": "GardenPilot",
+      "sha256": "4e0ecdd51b32cb9a7d1aee30e5c0385e4ad25fe4592996890ea4561d620f88a5"
+    },
+    "garden_pilot/runtime/engine/dispatch.py": {
+      "origin": "GardenPilot",
+      "sha256": "ddd3a39f4f854f80fad1dd504d1e84023efd52b3c708960bf5e92568d6cd4419"
+    },
+    "garden_pilot/runtime/engine/errors.py": {
+      "origin": "GardenPilot",
+      "sha256": "d74ea9c55ecbe8582273796a173f123c3677d02048de0f6d1839edacdd40b751"
+    },
+    "garden_pilot/runtime/engine/gdi.py": {
+      "origin": "GardenPilot",
+      "sha256": "5c33d97df587c3d266c5631ebc01353e77aa0966cadfa1fd2d3448b3d0d66740"
+    },
+    "garden_pilot/runtime/engine/geometry.py": {
+      "origin": "GardenPilot",
+      "sha256": "d05226b1276b4d26438eb8608084a440233a5f08ff9fe780d994013d04631ac4"
+    },
+    "garden_pilot/runtime/engine/headless.py": {
+      "origin": "GardenPilot",
+      "sha256": "2451644a313e9d3a3018f0fe16a7e01165f95eb6f66752af3867ca1fb8dcb9f0"
+    },
+    "garden_pilot/runtime/engine/interaction_base.py": {
+      "origin": "GardenPilot",
+      "sha256": "f9f43ae0356da2abe5f16afc15fd6e2d1dca4028947172eba87ff67576b83c97"
+    },
+    "garden_pilot/runtime/engine/matching.py": {
+      "origin": "GardenPilot",
+      "sha256": "640d2b118907dba7b12af45c3419eb756dbe1c1722af0869d76f9c8f156d4b5f"
+    },
+    "garden_pilot/runtime/engine/ocr.py": {
+      "origin": "GardenPilot",
+      "sha256": "6f6236436f824ac939ee427a30763733b0c8754a9fa834df47f100b7b03b1279"
+    },
+    "garden_pilot/runtime/engine/options.py": {
+      "origin": "GardenPilot",
+      "sha256": "af9fa91e82717a97fa8a5e73128d9e86e2d9b83212bce92e0a3f2bbe3649dd2c"
+    },
+    "garden_pilot/runtime/engine/replay.py": {
+      "origin": "GardenPilot",
+      "sha256": "c677acfe76bb80d43858045a83afc65bb68b983db361e853933e18ca971749b6"
+    },
+    "garden_pilot/runtime/engine/scope.py": {
+      "origin": "GardenPilot",
+      "sha256": "3937e60c71e6e138367849fbd00b7944c976a107ab1a81b5aefa09e38735c762"
+    },
+    "garden_pilot/runtime/engine/screenshots.py": {
+      "origin": "GardenPilot",
+      "sha256": "11bfc6b8d5f9947ac676f6c3732e89b8b95f2152933b8a5cfd3f194ef83f68a1"
+    },
+    "garden_pilot/runtime/engine/settings.py": {
+      "origin": "GardenPilot",
+      "sha256": "332a28b775f9c86dbe6450fbc93a1564e8e6abbb101238049c085921c598da86"
+    },
+    "garden_pilot/runtime/engine/start.py": {
+      "origin": "GardenPilot",
+      "sha256": "4a1f34418854f630946b03da02ea7d3d1e41dc54f7939d70b1a699d519581e37"
+    },
+    "garden_pilot/runtime/engine/task_registry.py": {
+      "origin": "GardenPilot",
+      "sha256": "c14c3a36767d586586028ac40d6decc2f047d5d18c9b4ef70996b2a73e5f43d9"
+    },
+    "garden_pilot/runtime/engine/templates.py": {
+      "origin": "GardenPilot",
+      "sha256": "bf793d803fc4056b8a4f722211283e0e961a29d30e1846b692028003dbf82277"
+    },
+    "garden_pilot/runtime/engine/win32.py": {
+      "origin": "GardenPilot",
+      "sha256": "0cf5250489b822f567f71a220bd227704a795641c294ed20f6f90fdbd4f9c339"
+    },
+    "garden_pilot/runtime/engine/window_frames.py": {
+      "origin": "GardenPilot",
+      "sha256": "e94e063fbfc0fb5b670b0978fe22f16d66d3c898f82121a683852213b28eae91"
+    },
+    "garden_pilot/runtime/engine/worker.py": {
+      "origin": "GardenPilot",
+      "sha256": "32ac6b528eefa2f4358154295dee3132c9a5a5afe77267db3ac193a3ef6bd306"
+    },
+    "garden_pilot/runtime/gpcore/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "30f658d34e23a75a627f8c1a3edc9df12d8cc06653a969c955acd6b71ff457ca"
+    },
+    "garden_pilot/runtime/gpcore/_session.py": {
+      "origin": "GardenPilot",
+      "sha256": "697d3183bf4c7de2cc5503e12effb1a5a8e2324fa2c782eaa8e9b70f1ea9510e"
+    },
+    "garden_pilot/runtime/gpcore/core/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "5c44afb6f4a2f7f4568564528ac08c97760135e898759011ecec94859ed491fb"
+    },
+    "garden_pilot/runtime/gpcore/core/config_schema.py": {
+      "origin": "GardenPilot",
+      "sha256": "a1f61b696ba43b821f53210165f041968822dcd831217bb58afdf761f3dd7b94"
+    },
+    "garden_pilot/runtime/gpcore/core/events.py": {
+      "origin": "GardenPilot",
+      "sha256": "92fef8f02ed9152196bb44e37a05b6218f9e3a6190c9721a7fed13bf41502c12"
+    },
+    "garden_pilot/runtime/gpcore/core/icons.py": {
+      "origin": "GardenPilot",
+      "sha256": "32f9f77b7d8d57948d2c1c78c4ce50d44ddaf228e038788be8b34032a198bacb"
+    },
+    "garden_pilot/runtime/gpcore/core/locale.py": {
+      "origin": "GardenPilot",
+      "sha256": "1b65b12ea6784ad5fa0579803434f6ac0cfac5845712920ecb81c94498a385bd"
+    },
+    "garden_pilot/runtime/gpcore/core/notifications.py": {
+      "origin": "GardenPilot",
+      "sha256": "c914bf4cc693cd4b548299fc745ee522c224ff927c076adc3eb0fccd931812da"
+    },
+    "garden_pilot/runtime/gpcore/core/screenshot.py": {
+      "origin": "GardenPilot",
+      "sha256": "ff0dbcb9554afc6840e5ff9f4071a52d059aec9968dbcda2f3451d1e46bb78f3"
+    },
+    "garden_pilot/runtime/gpcore/core/start_controller.py": {
+      "origin": "GardenPilot",
+      "sha256": "391dfea21246a0db593308f8dd53dee3282633139ecd4f4eb9017e73cf680a4c"
+    },
+    "garden_pilot/runtime/gpcore/core/tasks.py": {
+      "origin": "GardenPilot",
+      "sha256": "c462b0cba16ab8f8a93852d01d8eea6e487edcd406cc6073caf54e15236f278c"
+    },
+    "garden_pilot/runtime/gpcore/core/translation.py": {
+      "origin": "GardenPilot",
+      "sha256": "54eecf25c3b8b3ee0cade159d3b1c472efddfc3bbabd047e890e94a6bf7e3f91"
+    },
+    "garden_pilot/runtime/gpcore/device/DeviceManager.py": {
+      "origin": "GardenPilot",
+      "sha256": "0beab395746e52d78baf651fa00703d0d0555c425d7f97c8dbe3dfc304adf183"
+    },
+    "garden_pilot/runtime/gpcore/device/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "08875193eab2592e28e839815d2fe3168a203a0ddfd1d06a9cde9a5a177f36bc"
+    },
+    "garden_pilot/runtime/gpcore/device/capture.py": {
+      "origin": "GardenPilot",
+      "sha256": "549e7746b9dda97ec3e7d09d65340655de3ed861f83988a7dd3fe62f889d8dd3"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "de96ce43e23118ce9bccc9e4533a8e04b5ada68ab06bc4f55cc4553174b47e76"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/base.py": {
+      "origin": "GardenPilot",
+      "sha256": "e0b529074e87db2a36ccac5040be051e9ed5fe6fccdd8562c1b02beea6cad757"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/bitblt.py": {
+      "origin": "GardenPilot",
+      "sha256": "93aae4bb396a5f19c721097d9f8a73c4ce3e001e784e09f0c604232d2adbd190"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/bitblt_utils.py": {
+      "origin": "GardenPilot",
+      "sha256": "1174c5fbe69e2dc234a126d6c08557f2b0c0491a57cea45118f81db8e5c2ea58"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/browser.py": {
+      "origin": "GardenPilot",
+      "sha256": "8f7d6c9c483c635bc9516af625c6a0a9bc087fb36c59fa2d1c2dcb9e183b96c8"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/browser_session.py": {
+      "origin": "GardenPilot",
+      "sha256": "bf2ec9f545fd2c44f4e574b7fb697bb6158a9140e827317ebb8f4da48e9bb1ac"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/desktop_duplication.py": {
+      "origin": "GardenPilot",
+      "sha256": "62a3a9ba24e902ee684919afe2531a2aa0bbf84ca8b031d43738573d9f5502ff"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/hwnd_window.py": {
+      "origin": "GardenPilot",
+      "sha256": "b636206ddc57d247994171b0014b3e98689ef265f6d51d6459d28745b9c0e42b"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/image.py": {
+      "origin": "GardenPilot",
+      "sha256": "bcd85a802e05abd2a0e290265e651e69e92c97bd902ec4e0d0b6bbd2a3710ed2"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/update.py": {
+      "origin": "GardenPilot",
+      "sha256": "78e83a724f8e76d455080dc9a36098cd2ce780dab4778ef01044606c904caa5a"
+    },
+    "garden_pilot/runtime/gpcore/device/capture_methods/windows_graphics.py": {
+      "origin": "GardenPilot",
+      "sha256": "19679ad9192c6d7c6b6fa8b4eecf6a599934521ac292875f3a3beffcf15def6b"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction.py": {
+      "origin": "GardenPilot",
+      "sha256": "98dcadafa5f84c0e27c845956361880dceda7ad54ca77554a6cbbf0e33f8aee9"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "6a7f288b1696a07132e35aa4fde7331b4ccea56558a2e830caf35f11ad0d74e4"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/base.py": {
+      "origin": "GardenPilot",
+      "sha256": "9b2795251e370b444e659b77dc0024b2b8330858cec2c08f9e841c4d669c98ad"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/browser.py": {
+      "origin": "GardenPilot",
+      "sha256": "7773dca460349ffe18a5fcaef3adf11c1b5576937e9382b0e562173396770a6a"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/do_nothing.py": {
+      "origin": "GardenPilot",
+      "sha256": "cfe224bb1dd6180407030e8373c7136f82e87946e9333d739566448ea7662056"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/foreground_post_message.py": {
+      "origin": "GardenPilot",
+      "sha256": "ea047e6ae99d9937c9b5e42241a8b26b1da027339174628f414381504515ddf8"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/genshin.py": {
+      "origin": "GardenPilot",
+      "sha256": "7f53f439c63bd59fe932ee63fa088048e1c8b6b49c12ed1579948d487d0b1bbb"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/keys.py": {
+      "origin": "GardenPilot",
+      "sha256": "0b030048f0b57b7a099c3224d96f4ee78593b955b97e1d38b7736b259b59b400"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/post_message.py": {
+      "origin": "GardenPilot",
+      "sha256": "a8069c06c06764de4a1cbfd33fe3b8300823898a3ee3c3a5a69f1b46a5451e2d"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/pydirect.py": {
+      "origin": "GardenPilot",
+      "sha256": "6fa1f16355a952cf161d33ff558c0844784f0ac21ee20e99b4f4196e913226e6"
+    },
+    "garden_pilot/runtime/gpcore/device/interaction_methods/pynput.py": {
+      "origin": "GardenPilot",
+      "sha256": "fe2af77ec0b1a092222790b7ddaf92dfe363a8696a745474031bfd9fe6eae8ca"
+    },
+    "garden_pilot/runtime/gpcore/device/intercation.py": {
+      "origin": "GardenPilot",
+      "sha256": "d847a97bae620dc216fb9f6ee8ad2dc9e1ac545cc785ca54e7b007b9562f5f76"
+    },
+    "garden_pilot/runtime/gpcore/feature/Box.py": {
+      "origin": "GardenPilot",
+      "sha256": "a11b12644231cbf309cc4ffd7a65007f7b57d51ed74f8397d1754ab570a017a7"
+    },
+    "garden_pilot/runtime/gpcore/feature/Feature.py": {
+      "origin": "GardenPilot",
+      "sha256": "038c2805cbbc97d44881906ecf98d5f77b2830a784274511588d5ca7cb008466"
+    },
+    "garden_pilot/runtime/gpcore/feature/FeatureSet.py": {
+      "origin": "GardenPilot",
+      "sha256": "5b88b4b547236bf04e3fad2a030bd6f9b474ad02158c0def85775b755e371136"
+    },
+    "garden_pilot/runtime/gpcore/feature/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "95659c0201a97e8c2aa1a3bab98c4ea52713b85aa165d8f1dc48395c260c34c8"
+    },
+    "garden_pilot/runtime/gpcore/ocr/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "a4a633143788d7190bf827a65dfb2bb008c2e258a133c1232674109cfd1b8aae"
+    },
+    "garden_pilot/runtime/gpcore/task/TaskExecutor.py": {
+      "origin": "GardenPilot",
+      "sha256": "de7819e6800d9f6006f08623c53c2df7a865712c6df81de6ce1bda2d2eb4a9af"
+    },
+    "garden_pilot/runtime/gpcore/task/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "3bc69e75ed25179ca3b2519f8ca4bd55ff67b9299f6844798860ef8f64d1683e"
+    },
+    "garden_pilot/runtime/gpcore/task/exceptions.py": {
+      "origin": "GardenPilot",
+      "sha256": "209d7e75521b2beea7d5939f954eb1b8256178a6d2fb6d41bbe909ce5ec732ff"
+    },
+    "garden_pilot/runtime/gpcore/task/task.py": {
+      "origin": "GardenPilot",
+      "sha256": "f28e4227d522fa64aa2b782bcebe9f81f3262fa49b56c415782cf5e38073dfec"
+    },
+    "garden_pilot/runtime/gpcore/ui/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/Communicate.py": {
+      "origin": "GardenPilot",
+      "sha256": "44409ccd818eceea8fabc57ac5c4395c3295856b88e5074b0d3c6d16e54da26d"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/debug/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/debug/diagnosis_page.py": {
+      "origin": "GardenPilot",
+      "sha256": "28992606164bcbcf245276093db34acfcd933ca515771ab3b0d43e5d7cea898c"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/kit/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "30f98974bf1ced8b555089ae692080430ae4ac190bbfa3e02ceaf7d1b9e7bc10"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/kit/buttons.py": {
+      "origin": "GardenPilot",
+      "sha256": "315b4705fc7ccfd0827eac15bdfb6526678ace4c8025f9417496b4afd2bb3828"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/kit/cards.py": {
+      "origin": "GardenPilot",
+      "sha256": "039daa014d0b936ee2b1071d3bb95a722ee29e5c6a6ffa458c4a4068624437e8"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/kit/icons.py": {
+      "origin": "GardenPilot",
+      "sha256": "19e66bccbeb9baa4ea58599435c353820bfeb61a71c5522978b524010d21547a"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/kit/labels.py": {
+      "origin": "GardenPilot",
+      "sha256": "023c9170ab1dc286e859732ef39b11bea308f55b09ad0beecfde3aac95426627"
+    },
+    "garden_pilot/runtime/gpcore/ui/qt/kit/theme.py": {
+      "origin": "GardenPilot",
+      "sha256": "63dbfd03627588576f37536d43a18eedd22eb228682984211d81dd84cd75eac4"
+    },
+    "garden_pilot/runtime/gpcore/util/GlobalConfig.py": {
+      "origin": "GardenPilot",
+      "sha256": "ae6a6c9583bb3895d4098ba956c7bbc6b96a9d07426e87a43945e39264fcb2ad"
+    },
+    "garden_pilot/runtime/gpcore/util/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "d8b486f4e17fa9b7d8980638b8d27315db1d0766a24782e2b0c11e486239d801"
+    },
+    "garden_pilot/runtime/gpcore/util/blur.py": {
+      "origin": "GardenPilot",
+      "sha256": "347b1f51a308b9f2002a99a8435c93184f9d66f0be04945367f1c4745762fbcb"
+    },
+    "garden_pilot/runtime/gpcore/util/clazz.py": {
+      "origin": "GardenPilot",
+      "sha256": "a5febe74b7103dbab4334582369e34faf37afc4d1ebd40a22f5e63405101f849"
+    },
+    "garden_pilot/runtime/gpcore/util/collection.py": {
+      "origin": "GardenPilot",
+      "sha256": "d1a910704fe71624cd0e438d78dcaf93f8fb4b46a703719eac20bdde5d8e2ff6"
+    },
+    "garden_pilot/runtime/gpcore/util/color.py": {
+      "origin": "GardenPilot",
+      "sha256": "75dfb21d6e05c0234c167135c8f6c0b0bdc0db0128fb679f2a3281a526a095e3"
+    },
+    "garden_pilot/runtime/gpcore/util/config.py": {
+      "origin": "GardenPilot",
+      "sha256": "399c54c24ddf477de745e4f805bad62ccb056a881584ec5dffa865d4a24a632a"
+    },
+    "garden_pilot/runtime/gpcore/util/explorer.py": {
+      "origin": "GardenPilot",
+      "sha256": "b0a3aaffadcf8cad1ed7efacc9c8a58c8db9c4c21e16a525055048c3a83dc9ef"
+    },
+    "garden_pilot/runtime/gpcore/util/file.py": {
+      "origin": "GardenPilot",
+      "sha256": "5c41c1c5887bb250fc4254d4ce6cb9f48ad9d34c27a7873d484e12bcf75560c9"
+    },
+    "garden_pilot/runtime/gpcore/util/gpu_driver_settings.py": {
+      "origin": "GardenPilot",
+      "sha256": "3460c979cdfe18ba970cf5ad2c2276c797791e2f74a2cc36855f7f8ae2493c2e"
+    },
+    "garden_pilot/runtime/gpcore/util/handler.py": {
+      "origin": "GardenPilot",
+      "sha256": "03a4391f79779510af20137948e1b759751e1252a1e33a16ae756338bb1def89"
+    },
+    "garden_pilot/runtime/gpcore/util/logger.py": {
+      "origin": "GardenPilot",
+      "sha256": "d9e2161cec8c9bc4c543fa845451d9bdeb4e2e0f134200a00121729f45bdcf36"
+    },
+    "garden_pilot/runtime/gpcore/util/process.py": {
+      "origin": "GardenPilot",
+      "sha256": "08ac61eb2938602c7952815f354384cd202a92c32dc5ad8bf23fd66bc953cda3"
+    },
+    "garden_pilot/runtime/gpcore/util/window.py": {
+      "origin": "GardenPilot",
+      "sha256": "b02bb9482336c0f88dd5949aa763b5870a73d48dd6135390cae135d7e7e91a37"
+    },
+    "garden_pilot/sp/engine/compat_interaction/__init__.py": {
+      "origin": "GardenPilot",
+      "sha256": "5ae29fef3bfcce3212be567d1a06b354c08b69d7cf40d1ab484cc6f0cb25fefb"
+    },
+    "garden_pilot/sp/engine/compat_interaction/drag.py": {
+      "origin": "GardenPilot",
+      "sha256": "561bc787758ce3a71db781c064dba27240cbb00a9857f2e0236c426613815dd0"
+    },
+    "garden_pilot/sp/engine/compat_interaction/pynput.py": {
+      "origin": "GardenPilot",
+      "sha256": "cbf88c5b9b3a9b529c5231216c92491ea1a311151592e8916e4242cc2a1cab27"
+    }
+  },
+  "license": "AGPL-3.0-only",
+  "license_sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+}

@@ -75,9 +75,13 @@ def _capture_check(game_key: str) -> CheckResult:
 def collect_module_diagnostics(modules: Iterable[DiagnosticModule] | None = None) -> list[CheckResult]:
     """Collect the diagnostics each game module declares via ``diagnostics()``."""
     from .modules import REGISTRY
+    from .game_packs import availability_error
 
     checks: list[CheckResult] = []
     for module in REGISTRY.modules if modules is None else modules:
+        if reason := availability_error(module.key):
+            checks.append(CheckResult(f"{module.profile.name}模块", "warn", reason))
+            continue
         try:
             module_checks = list(module.diagnostics() or [])
         except Exception as exc:  # noqa: BLE001 - diagnostics should continue

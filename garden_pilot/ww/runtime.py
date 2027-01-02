@@ -3,37 +3,22 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable, Iterable
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Signal, Slot
 
-from ..orchestration.steps import LauncherStepExecutor, StepExecutor
+from ..orchestration.steps import LaunchWorker, LauncherStepExecutor, StepExecutor
 from ..runtime_log import append_runtime_log
 from ..ui_common import append_log_line, repolish as _repolish
 from .bridge import run_engine
 
 
-class WwLaunchWorker(QObject):
-    log = Signal(str)
-    finished = Signal(bool)
+class WwLaunchWorker(LaunchWorker):
+    game_name = "鸣潮"
 
-    def __init__(self):
-        super().__init__()
-        self.stop_event = threading.Event()
-
-    def stop(self):
-        self.stop_event.set()
-
-    @Slot()
-    def run(self):
+    def launch(self):
         from .launcher_start import launch_ww_via_launcher
 
-        try:
-            ready = launch_ww_via_launcher(self.log.emit, self.stop_event)
-        except Exception as exc:
-            self.log.emit(f"鸣潮启动失败：{exc}")
-            ready = False
-        self.finished.emit(bool(ready))
+        return launch_ww_via_launcher(self._emit, self.stop_event)
 
 
 class WwLaunchExecutor(LauncherStepExecutor):
@@ -92,89 +77,6 @@ class WwEngineWorker(QObject):
         self.error = message
 
 
-def launch_ww_engine(
-    owner,
-    mode: str,
-    settings: dict,
-    *,
-    log_targets: Iterable[Callable[[str], None]] = (),
-    finished_targets: Iterable[Callable[[bool], None]] = (),
-    thread_finished: Callable[[QThread], None] | None = None,
-    bind: Callable[[QThread, WwEngineWorker], None] | None = None,
-) -> tuple[QThread, WwEngineWorker]:
-    """Create and start one engine thread, preserving the established signal order."""
-    thread = QThread(owner)
-    worker = WwEngineWorker(mode, settings)
-    if bind is not None:
-        bind(thread, worker)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    for target in log_targets:
-        worker.log.connect(target, Qt.QueuedConnection)
-    for target in finished_targets:
-        worker.finished.connect(target, Qt.QueuedConnection)
-    worker.finished.connect(thread.quit)
-    thread.finished.connect(worker.deleteLater)
-    if thread_finished is not None:
-        thread.finished.connect(lambda: thread_finished(thread))
-    thread.finished.connect(thread.deleteLater)
-    thread.start()
-    return thread, worker
-
-
-class WwEngineController(QObject):
-    """Own the QThread/worker pair for the main daily engine run."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.thread: QThread | None = None
-        self.worker: WwEngineWorker | None = None
-
-    def start(
-        self,
-        mode: str,
-        settings: dict,
-        *,
-        on_log: Callable[[str], None],
-        on_finished: Callable[[bool], None],
-    ) -> bool:
-        if self.thread is not None and self.thread.isRunning():
-            return False
-        launch_ww_engine(
-            self.parent(),
-            mode,
-            settings,
-            log_targets=(on_log,),
-            finished_targets=(on_finished,),
-            thread_finished=self._clear,
-            bind=self._bind,
-        )
-        return True
-
-    def _bind(self, thread: QThread, worker: WwEngineWorker) -> None:
-        self.thread = thread
-        self.worker = worker
-
-    def _clear(self, thread: QThread) -> None:
-        if self.thread is thread:
-            self.thread = None
-            self.worker = None
-
-    def stop(self) -> bool:
-        if self.worker is None:
-            return False
-        self.worker.stop()
-        return True
-
-    def shutdown(self, timeout_ms: int = 15000) -> bool:
-        self.stop()
-        thread = self.thread
-        if thread is None:
-            return True
-        thread.quit()
-        return bool(thread.wait(timeout_ms))
-
-
 def append_ww_engine_log(owner, log_view, message: str) -> None:
     """Write one daily-engine log line to the page log view and central logs."""
     if log_view is not None:
@@ -186,23 +88,40 @@ def append_ww_engine_log(owner, log_view, message: str) -> None:
         owner._append_schedule_log(message)
 
 
-def set_ww_daily_ui_running(owner, daily_page, running: bool) -> None:
-    """Sync the 鸣潮每日 page controls and board buttons with the engine state."""
+def _set_ww_entry_enabled(page, enabled: bool) -> None:
+    """给未被当前引擎绑定的鸣潮页面同步入口可用状态，不改写其运行中文案。"""
+    run_button = getattr(page, "run_button", None)
+    if run_button is not None:
+        run_button.setEnabled(enabled)
+    for row in getattr(page, "rows", {}).values():
+        play = getattr(row, "play", None)
+        if play is not None:
+            play.setEnabled(enabled)
+
+
+def set_ww_daily_ui_running(owner, page, running: bool) -> None:
+    """Sync the 鸣潮引擎页面（每日 / 杂项）控件与各任务板按钮的状态。"""
     running = bool(running)
-    if daily_page is not None:
-        run_button = getattr(daily_page, "run_button", None)
-        if run_button is not None:
-            run_button.setEnabled(not running)
-            run_button.setText("运行中…" if running else "运行任务")
-            run_button.setProperty("running", running)
-            _repolish(run_button)
-        stop_button = getattr(daily_page, "stop_button", None)
-        if stop_button is not None:
-            stop_button.setEnabled(running)
+    ww_page = getattr(owner, "ww_page", None)
+    for other in (getattr(ww_page, "daily", None), getattr(ww_page, "misc", None)):
+        if other is not None and other is not page:
+            _set_ww_entry_enabled(other, not running)
+    if page is not None:
+        if not getattr(page, "handles_engine_running_controls", False):
+            # 每日页只在运行状态里驱动流程，运行 / 停止按钮由这里同步。
+            run_button = getattr(page, "run_button", None)
+            if run_button is not None:
+                run_button.setEnabled(not running)
+                run_button.setText("运行中…" if running else "运行任务")
+                run_button.setProperty("running", running)
+                _repolish(run_button)
+            stop_button = getattr(page, "stop_button", None)
+            if stop_button is not None:
+                stop_button.setEnabled(running)
         try:
-            daily_page.set_running(running)
+            page.set_running(running)
         except Exception as exc:  # noqa: BLE001 - the flow view must never stall a run
-            append_runtime_log(f"ww daily flow view: {exc}")
+            append_runtime_log(f"ww engine page view: {exc}")
     for board in getattr(owner, "boards", {}).values():
         button = getattr(board, "start_button", None)
         if button is None:
@@ -216,10 +135,11 @@ def set_ww_daily_ui_running(owner, daily_page, running: bool) -> None:
 
 
 class WwEngineExecutor(StepExecutor):
-    """鸣潮（WW）· 每日引擎 / 角色循环步骤执行器。
+    """鸣潮（WW）· 每日引擎 / 角色循环 / 手动标准融合步骤执行器。
 
     负责读取并保存每日页设置（由 WwModule.engine_executor 在构造前完成）、启动
-    WwEngineWorker 线程、把引擎日志写回每日页与中央日志，并同步每日页按钮状态。
+    WwEngineWorker 线程、把引擎日志写回绑定页面（每日流程为每日页，手动标准融合为
+    杂项页）与中央日志，并同步页面按钮状态。
     """
 
     kind = "engine"
@@ -234,7 +154,7 @@ class WwEngineExecutor(StepExecutor):
         launching: bool = False,
         admin: bool = False,
     ) -> None:
-        report_label = {"daily": "鸣潮每日", "ww_fusion": "鸣潮-手动标准融合", "character": "角色循环"}[mode]
+        report_label = {"ww_daily": "鸣潮每日", "ww_fusion": "鸣潮-手动标准融合", "character": "角色循环"}[mode]
         report_keys = [mode]
         super().__init__(report_keys)
         self.owner = owner
@@ -273,30 +193,21 @@ class WwEngineExecutor(StepExecutor):
     def write_notice(self, message: str) -> None:
         self.log_message(message)
 
+    def _set_page_status(self, text: str) -> None:
+        """页面自带状态样式（如周常式任务面板）时交给它，否则只更新状态文字。"""
+        setter = getattr(self.daily_page, "set_status", None)
+        if callable(setter):
+            setter(text)
+        elif self.status_label is not None:
+            self.status_label.setText(text)
+
     def start(self) -> None:
-        if self.status_label is not None:
-            self.status_label.setText(self.start_status or "启动鸣潮每日流程…")
-        thread = QThread(self.owner)
+        self._set_page_status(self.start_status or "启动鸣潮每日流程…")
         worker = WwEngineWorker(self.mode, self.settings)
         worker.location = self.location
-        worker.preview.connect(self._relay_preview, Qt.QueuedConnection)
         worker.results = self.results
-        self.thread = thread
-        self.worker = worker
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.log.connect(self._on_worker_log, Qt.QueuedConnection)
-        worker.finished.connect(self._on_worker_finished, Qt.QueuedConnection)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._on_thread_finished)
-        thread.start()
+        self._start_worker(worker, self._on_worker_finished, on_log=self._on_worker_log)
         self.set_ui_running(True)
-
-    @Slot(object)
-    def _relay_preview(self, frame) -> None:
-        # 工作线程正在同步等待子会话，预览必须排到执行器所属的 UI 线程。
-        self.preview.emit(frame)
 
     @Slot(str)
     def _on_worker_log(self, message: str) -> None:
@@ -312,13 +223,10 @@ class WwEngineExecutor(StepExecutor):
         self.finished.emit()
 
     def stop(self) -> None:
-        self._stop_requested = True
         stop_button = getattr(self.daily_page, "stop_button", None)
         if stop_button is not None:
             stop_button.setEnabled(False)
-        worker = self.worker
-        if worker is not None:
-            worker.stop()
+        super().stop()
 
     def mark_stopping(self, target=None) -> None:
         stop_button = getattr(self.daily_page, "stop_button", None)
@@ -327,12 +235,7 @@ class WwEngineExecutor(StepExecutor):
         super().mark_stopping(target)
 
     def set_ui_running(self, running: bool) -> None:
-        if self.daily_page is not None:
-            self.daily_page._manual_fusion = self.mode == "ww_fusion"
         set_ww_daily_ui_running(self.owner, self.daily_page, running)
-        if not running and self.daily_page is not None:
-            self.daily_page._manual_fusion = False
 
     def set_status_text(self, text: str) -> None:
-        if self.status_label is not None:
-            self.status_label.setText(text)
+        self._set_page_status(text)

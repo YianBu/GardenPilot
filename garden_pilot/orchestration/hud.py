@@ -79,63 +79,7 @@ def child_session_row(
     }
 
 
-def parallel_snapshot(
-    run,
-    *,
-    background_plan_name: str = "",
-    release_pending=(),
-) -> dict:
-    title = ""
-    rows: list[HudRow] = []
-    order = {key: index for index, key in enumerate(run.auto_keys)}
-
-    def lane_rank(lane) -> int:
-        positions = [order[key] for key in lane.task_keys if key in order]
-        return min(positions) if positions else len(order)
-
-    release_pending = set(release_pending or ())
-    for lane in sorted(run.lanes.values(), key=lane_rank):
-        if lane.done:
-            continue
-        detail = str(lane.last_status or "")
-        if lane.stopping:
-            detail = "正在停止…"
-        elif lane.active_kind == "launcher":
-            detail = "正在启动游戏…"
-        elif lane.lane_id in release_pending:
-            detail = "等待游戏退出…"
-        if lane.active_kind or lane.current_kind or lane.current_keys:
-            kind = lane.current_kind or "worker"
-            current_key = str(getattr(lane.worker, "current_key", "") or "")
-            title = _game_title(lane.current_keys, current_key)
-            rows.extend(
-                hud_group_rows(
-                    kind,
-                    list(lane.current_keys),
-                    state="running",
-                    current_key=current_key,
-                    detail=detail,
-                )
-            )
-            break
-    final_title = run.plan_name or background_plan_name or title or "任务"
-    return {
-        "caption": "running",
-        "title": title,
-        "final_title": final_title,
-        "rows": rows,
-        "failed": any(lane.failed for lane in run.lanes.values()),
-    }
-
-
 def running_snapshot(state) -> dict:
-    run = state._parallel_run
-    if run is not None:
-        return parallel_snapshot(
-            run,
-            background_plan_name=state._background_plan_name,
-            release_pending=state._lane_release_pending,
-        )
     title = ""
     rows: list[HudRow] = []
     run_label = ""
@@ -147,13 +91,13 @@ def running_snapshot(state) -> dict:
         )
     elif state.ww_engine_worker is not None:
         label = state._active_ww_engine_label or "鸣潮每日"
-        title = _game_title(getattr(state, "_active_engine_keys", None) or ["daily"])
+        title = _game_title(getattr(state, "_active_engine_keys", None) or ["ww_daily"])
         run_label = label
         status_label = state.active_ww_engine_status_label
         detail = status_label.text() if status_label is not None else ""
         if label == "鸣潮每日":
             rows.extend(
-                hud_group_rows("engine", ["daily"], state="running", detail=detail)
+                hud_group_rows("engine", ["ww_daily"], state="running", detail=detail)
             )
         else:
             rows.append(HudRow(label, "", "running", "stop"))
@@ -202,7 +146,7 @@ def running_snapshot(state) -> dict:
     board = None
     if state.ww_engine_worker is not None:
         step = getattr(state, "_step", None)
-        if getattr(step, "mode", None) == "daily":
+        if getattr(step, "mode", None) == "ww_daily":
             board = step.daily_page
     elif state.worker is not None or state.nte_launch_worker is not None:
         board = getattr(state, "_active_step_target", None) or getattr(state, "run_board", None)
@@ -238,12 +182,12 @@ def final_snapshot(
     rows = snapshot.get("rows") or []
     status = str(last_status or "")
     snapshot_failed = bool(snapshot.get("failed"))
-    lanes_failed = any(getattr(row, "state", "") == "failed" for row in rows)
+    row_failed = any(getattr(row, "state", "") == "failed" for row in rows)
     if "超时" in status:
         caption, detail = "failed", "计划超时"
     elif stop_requested or "停止" in status:
         caption, detail = "stopped", "已停止"
-    elif snapshot_failed or lanes_failed or "失败" in status:
+    elif snapshot_failed or row_failed or "失败" in status:
         caption, detail = "failed", hud_short(
             status if "失败" in status else "运行失败", 32
         )

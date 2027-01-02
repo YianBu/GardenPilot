@@ -356,7 +356,7 @@ class ReportsPage(QWidget):
                     1,
                     (
                         entry_display_label(entry)
-                        if "nte_routine" in task_keys
+                        if "nte_daily" in task_keys
                         else "、".join(task_keys) or entry_display_label(entry)
                     ),
                 )

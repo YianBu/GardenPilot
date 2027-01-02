@@ -52,11 +52,27 @@ _TONE_COLORS = {
     "failed": "#9F1C1C",
     "stopped": "#A8A293",
 }
+_STEP_LABELS = {
+    "launch": "游戏启动",
+    "login": "大世界",
+    "monthly": "月卡",
+    "ap_weekly_wange": "往厄残影",
+    "ap_commission_daily": "每日委托",
+    "ap_home_daily": "家园",
+    "ap_claim_daily": "每日奖励",
+    "ap_home_production": "家园制作",
+    "ap_weekly_crisis": "危机讨伐",
+}
 _STEP_DETAILS = {
+    "launch": "正在启动游戏并等待登录…",
+    "login": "等待进入大世界",
+    "monthly": "发现月卡提示时自动领取",
+    "ap_weekly_wange": "从每周开始日起优先执行往厄残影，按本周剩余次数与体力挑战",
     "ap_home_daily": "收菜后按家园设置买种子、调整耕作小屋、提交订单并登记制作与出售",
-    "ap_commission_daily": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换，体力不够再领一次时停止",
+    "ap_commission_daily": "按体力可支付的最高倍率领取，最多 3 倍；首领挑战按设置的顺序轮换",
     "ap_claim_daily": "领取邮件、每日惊喜盒子、日常/周常活跃与大月卡奖励",
     "ap_home_production": "只做不领：按清单开工、不等完工；成品在下次家园每日收菜时顺带领取",
+    "ap_weekly_crisis": "读取异辉晶钥石与晶钥石，常驻目标 3 倍领取，限时本各打一次",
 }
 
 
@@ -70,6 +86,25 @@ class ApDailyOptions(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
+
+        # 日常目标 · 往厄残影：参照异环「异象巡礼」——独立开启，从每周开始日起优先执行。
+        # 详细配置（副本、难度、每周开始日、自动战斗与测试选项）仍在「周常任务」页。
+        wange_box = QGroupBox("往厄残影")
+        wange_layout = QVBoxLayout(wange_box)
+        wange_layout.setContentsMargins(16, 18, 16, 12)
+        wange_layout.setSpacing(8)
+        self.wange_check = QCheckBox("往厄残影")
+        self.wange_check.setChecked(bool(self.settings.weekly_wange_in_daily))
+        wange_layout.addWidget(self.wange_check)
+        wange_hint = QLabel(
+            "参照异环「异象巡礼」：与委托每日互不影响，可同时启用；勾选后从「每周开始日」起优先执行，"
+            "本周更早的日期自动跳过（周一 05:00 换周）。副本、难度、每周开始日与自动战斗等设置"
+            "在「周常任务」页配置。"
+        )
+        wange_hint.setObjectName("hint")
+        wange_hint.setWordWrap(True)
+        wange_layout.addWidget(wange_hint)
+        layout.addWidget(wange_box)
 
         commission_box = QGroupBox("委托每日")
         commission_layout = QVBoxLayout(commission_box)
@@ -152,6 +187,18 @@ class ApDailyOptions(QWidget):
         difficulty_layout.addWidget(self.commission_difficulty_hint)
         detail_layout.addWidget(self.commission_difficulty_box)
 
+        self.commission_auto = QCheckBox("使用游戏内自动战斗")
+        self.commission_auto.setChecked(bool(self.settings.commission_in_game_auto))
+        detail_layout.addWidget(self.commission_auto)
+        self.commission_auto_hint = QLabel(
+            "关闭时由脚本战斗（闪避 / 弹反与判定阈值在「杂项」页配置），通关后开启游戏内自动战斗领取奖励；"
+            "勾选后由游戏内自动战斗（F1 托管）全程完成挑战，需要该关已解锁自动战斗。"
+            "未解锁自动战斗的副本不显示 F1 图标，仍由脚本战斗并自动开箱领取。"
+        )
+        self.commission_auto_hint.setObjectName("hint")
+        self.commission_auto_hint.setWordWrap(True)
+        detail_layout.addWidget(self.commission_auto_hint)
+
         commission_layout.addWidget(self.commission_detail)
         layout.addWidget(commission_box)
 
@@ -165,9 +212,14 @@ class ApDailyOptions(QWidget):
             check.setChecked(key in self.settings.extra_tasks)
             self.extra_checks[key] = check
             extras_layout.addWidget(check)
+        # 危机讨伐：固定在附加任务最后执行；详细配置仍在「周常任务」页。
+        self.crisis_check = QCheckBox(DAILY_TASK_LABELS["ap_weekly_crisis"])
+        self.crisis_check.setChecked(bool(self.settings.weekly_crisis_in_daily))
+        extras_layout.addWidget(self.crisis_check)
         extras_hint = QLabel(
-            "委托每日完成后按勾选顺序作为独立任务执行；"
-            "家园每日的买种子、调整耕作小屋、家园订单、制作与出售在「家园」页配置。"
+            "往厄残影与委托每日完成后，按勾选顺序作为独立任务执行；危机讨伐固定排在最后。"
+            "家园每日的买种子、调整耕作小屋、家园订单、制作与出售在「家园」页配置；"
+            "危机讨伐的常驻目标、限时本与自动战斗在「周常任务」页配置。"
         )
         extras_hint.setObjectName("hint")
         extras_hint.setWordWrap(True)
@@ -204,6 +256,8 @@ class ApDailyOptions(QWidget):
 
         for check in self.extra_checks.values():
             check.toggled.connect(self._save)
+        self.wange_check.toggled.connect(self._save)
+        self.crisis_check.toggled.connect(self._save)
         for key, check in self.commission_checks.items():
             check.toggled.connect(
                 lambda checked, category=key: self._on_category_toggled(
@@ -212,6 +266,7 @@ class ApDailyOptions(QWidget):
             )
         self.commission_combo.currentIndexChanged.connect(self._save)
         self.commission_difficulty.currentIndexChanged.connect(self._save)
+        self.commission_auto.toggled.connect(self._save)
         self.boss_list.itemChanged.connect(self._on_boss_item_changed)
         self.boss_list.currentRowChanged.connect(self._update_boss_buttons)
         self._loading = False
@@ -420,6 +475,9 @@ class ApDailyOptions(QWidget):
                 "commission_target": target,
                 "commission_boss_order": boss_order,
                 "commission_difficulty": difficulty,
+                "commission_in_game_auto": self.commission_auto.isChecked(),
+                "weekly_wange_in_daily": self.wange_check.isChecked(),
+                "weekly_crisis_in_daily": self.crisis_check.isChecked(),
             }
         )
         save_settings(self.settings)
@@ -436,6 +494,10 @@ class ApDailyOptions(QWidget):
         }
         if self._selected_category():
             enabled.update(CORE_TASK_KEYS)
+        if self.wange_check.isChecked():
+            enabled.add("ap_weekly_wange")
+        if self.crisis_check.isChecked():
+            enabled.add("ap_weekly_crisis")
         return [key for key in DAILY_RUN_ORDER if key in enabled]
 
     def commission_summary(self) -> str:
@@ -465,12 +527,30 @@ class ApDailyOptions(QWidget):
             f"{self.commission_combo.currentText() or self.settings.commission_target}{suffix}"
         )
 
+    def wange_summary(self) -> str:
+        settings = load_settings()
+        stage = settings.weekly_wange_target or "未选择副本"
+        level = int(settings.weekly_wange_difficulty or 0)
+        difficulty = f" · 难度 {difficulty_label(level)}" if level > 0 else ""
+        return f"{stage}{difficulty} · 每周开始日 {settings.weekly_wange_start_day}"
+
+    def crisis_summary(self) -> str:
+        return load_settings().weekly_crisis_target or "未选择常驻目标"
+
     def summary_labels(self) -> list[str]:
         labels = []
         for key in self.selected_tasks():
             if key == "ap_commission_daily":
                 labels.append(
                     f"{DAILY_TASK_LABELS[key]}（{self.commission_summary()}）"
+                )
+            elif key == "ap_weekly_wange":
+                labels.append(
+                    f"{DAILY_TASK_LABELS[key]}（{self.wange_summary()}）"
+                )
+            elif key == "ap_weekly_crisis":
+                labels.append(
+                    f"{DAILY_TASK_LABELS[key]}（{self.crisis_summary()}）"
                 )
             else:
                 labels.append(DAILY_TASK_LABELS[key])
@@ -484,6 +564,8 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
     progress_game = "ap"
+    daily_live_steps = ("launch", "login", "monthly")
+    _MONTHLY_LOG_MARKERS = ("发现月卡提示",)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -557,7 +639,8 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         flow_title.setObjectName("daCardTitle")
         flow_titles.addWidget(flow_title)
         flow_hint = QLabel(
-            "优先执行委托每日，再按勾选顺序执行附加任务。"
+            "从每周开始日起优先执行往厄残影，再执行委托每日，最后按勾选顺序执行附加任务"
+            "（危机讨伐固定排在最后）。"
         )
         flow_hint.setObjectName("daMuted")
         flow_hint.setWordWrap(True)
@@ -568,7 +651,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         flow_head.addWidget(self.flow_count, 0, Qt.AlignmentFlag.AlignTop)
         flow_layout.addLayout(flow_head)
         flow_layout.addSpacing(12)
-        for key in DAILY_RUN_ORDER:
+        for key in ("launch", "login", "monthly", *DAILY_RUN_ORDER):
             row = StepRow()
             flow_layout.addWidget(row)
             self._step_widgets[key] = row
@@ -685,30 +768,45 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         ]
 
     # ------------------------------------------------------------ 执行流程
+    def _plan_steps(self) -> list[str]:
+        return ["launch", "login", "monthly", *self._enabled_tasks()]
+
     def _reset_flow_to_config(self) -> None:
         self._flow_started = False
         self._flow_finished = False
         self._current_step = None
         self._live_detail = None
-        self._run_step_keys = self._enabled_tasks()
+        self._run_step_keys = self._plan_steps()
         self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
+
+    def _step_label(self, key: str) -> str:
+        return _STEP_LABELS.get(key, DAILY_TASK_LABELS.get(key, key))
 
     def _render_flow(self) -> None:
         keys = self._run_step_keys
         for key in keys:
             state = self._step_states.get(key, "pending")
             detail = ""
-            if state == "running":
-                detail = (
-                    self._live_detail
-                    if key == self._current_step and self._live_detail
-                    else _STEP_DETAILS.get(key, "进行中…")
-                )
-            elif state in ("failed", "stopped"):
+            if state == "skipped":
+                detail = self.optional_skip_detail
+            elif key in ("ap_weekly_wange", "ap_commission_daily", "ap_weekly_crisis"):
+                if key == "ap_weekly_wange":
+                    summary = self.options.wange_summary()
+                elif key == "ap_commission_daily":
+                    summary = self.options.commission_summary()
+                else:
+                    summary = "常驻目标 · " + self.options.crisis_summary()
+                if state == "pending":
+                    detail = summary
+                elif state == "running":
+                    detail = "正在刷取：" + summary
+                elif state in ("failed", "stopped"):
+                    detail = _STEP_DETAILS.get(key, "")
+            elif state in ("running", "failed", "stopped"):
                 detail = _STEP_DETAILS.get(key, "")
             self._step_widgets[key].update_step(
-                DAILY_TASK_LABELS.get(key, key), state, detail
+                self._step_label(key), state, detail
             )
         self._refresh_timeline()
 
@@ -728,6 +826,10 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
             self.elapsed_label.setText(format_elapsed(time.monotonic() - self._started_at))
 
     _LABEL_TO_KEY = {label: key for key, label in DAILY_TASK_LABELS.items()}
+    _LABEL_TO_KEY.update({
+        "蓝色星原-往厄残影": "ap_weekly_wange",
+        "蓝色星原-危机讨伐": "ap_weekly_crisis",
+    })
 
     def set_status(self, message: str) -> None:
         text = str(message or "")
@@ -735,6 +837,8 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
         self.status_label.setToolTip(text)
         tone = status_tone(text)
         self._apply_tone(tone)
+        if text == "启动完成" and self._complete_launch():
+            return
         if not self._running:
             if tone == "done":
                 self._finish_steps("done")
@@ -744,7 +848,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
                 self._finish_steps("stopped")
             return
         if text in self._LABEL_TO_KEY:
-            self._advance_to(self._LABEL_TO_KEY[text])
+            self._advance_to_step(self._LABEL_TO_KEY[text])
             return
         if tone == "done":
             # 每个独立任务结束都会报「已完成」，只收尾当前步骤，
@@ -754,15 +858,17 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
             self._fail_current()
         elif tone == "stopped":
             return
-        elif "启动引擎" in text or "启动任务" in text:
+        elif "启动引擎" in text:
+            # 「启动引擎」表示进入登录 / 进入大世界阶段。
+            self._advance_to("login")
+        elif "启动任务" in text:
             # 首个勾选步骤开始前先保持待机，等“开始任务”日志切入。
             return
-        else:
-            self._live_detail = text
-            self._render_flow()
 
     def append_log(self, message: str) -> None:
         append_log_line(self.log_view, message)
+        if any(marker in str(message) for marker in self._MONTHLY_LOG_MARKERS):
+            self._advance_to("monthly")
 
     def show_frame(self, frame) -> None:
         self.last_frame = frame
@@ -782,7 +888,7 @@ class ApDailyRunPage(DailyFlowMixin, QWidget):
             self._started_at = time.monotonic()
             self.elapsed_label.setText("00:00")
             self.elapsed_label.setVisible(True)
-            self._run_step_keys = self._enabled_tasks()
+            self._run_step_keys = self._plan_steps()
             self._step_states = self._restore_daily_states(self._run_step_keys)
             self._current_step = None
             self._live_detail = None

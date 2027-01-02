@@ -16,3 +16,4 @@ pyclipper>=1.4
 requests>=2.32
 playwright>=1.40
 comtypes>=1.4
+pycaw>=20240210

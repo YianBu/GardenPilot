@@ -261,11 +261,11 @@ class ReportsWindowMixin:
                 return
             self._report_ticket = None
             if summary is not None:
-                if self._auto_sequence_active and self._parallel_run is None:
+                if self._auto_sequence_active:
                     if summary["outcome"] == "failed":
                         self._auto_run_failed = True
                     self._auto_summaries.append(summary)
-                elif self._parallel_run is None:
+                else:
                     self._notify_run_finished(summary, is_auto=False)
             if on_done is not None:
                 on_done()

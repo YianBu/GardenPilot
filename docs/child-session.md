@@ -33,15 +33,23 @@ GardenPilot 的「子会话」把游戏自动化（鸣潮、异环、蓝色星�
   "elevate": true,
   "view_only": true,
   "close_on_exit": true,
-  "close_apps": ["QQ.exe", "QQMusic.exe", "WeChat.exe", "Weixin.exe", "OneDrive.exe", "Discord.exe", "Telegram.exe"]
+  "mute_audio": true,
+  "close_apps": ["QQ.exe", "QQMusic.exe", "WeChat.exe", "Weixin.exe", "OneDrive.exe", "Discord.exe", "Telegram.exe", "Magpie.exe", "memreduct.exe"]
 }
 ```
 
 - `elevate`：以管理员身份运行子会话运行器（游戏以管理员运行时必须开启，否则输入会被 UIPI 拦截）。
 - `view_only`：预览默认只读。也可以在预览窗口底栏切换，切换会写回该配置。
 - `close_on_exit`：退出 GardenPilot 时注销子会话并关闭其中的游戏。
+- `mute_audio`：子会话静音，默认开启。子会话里的声音由 GardenPilot 进程里的 RDP 控件播放，因此连接期间把 GardenPilot 的进程音频静音（约每 0.7 秒核对一次，Windows 重建音频会话后仍保持静音），主桌面上的游戏和其他程序不受影响；子会话内部照常渲染声音，蓝色星原的声音检测不受影响。断开子会话或退出 GardenPilot 时恢复本进程音频。可在 **设置 → 子会话 → 子会话选项 → 静音子会话** 关闭。
 - 计划卡片的「完成后注销子会话」：计划跑完后关闭并注销子会话（其中的游戏随之关闭），GardenPilot 继续在托盘运行。它与「完成后自动退出」、`close_on_exit` 相互独立；手动停止、超时或仍有排队计划时不注销，排队计划全部完成后才注销。
-- `close_apps`：子会话登录后前 3 分钟内只在子会话里关闭这些启动项，避免重复拉起整套开机启动软件（主桌面不受影响）。
+- `close_apps`：运行器启动时、每次执行游戏步骤前以及运行器存续期间，按程序名清理当前子会话里的启动程序。遇到 Windows 错误报告弹窗时，只关闭可明确归属名单内程序的弹窗。可在 **设置 → 子会话 → 子会话选项 → 在子会话中关闭** 修改，逗号分隔，不写 `.exe` 会自动补全。清空后停止按名单清理。保存后已连接的运行器也会读取新名单。
+
+### 游戏登录与 Windows 系统代理
+
+主桌面和同一 Windows 用户的子会话共用 Windows 系统代理。游戏启动器或登录窗口如果使用系统代理，也会尝试连接该地址。若系统代理指向 `127.0.0.1` 或 `localhost`，运行器会在执行游戏步骤前从子会话内检查端口。端口无法连接时，提示会出现在运行日志中。
+
+若白银之城停在手机号登录页且验证码发不出去，可在代理客户端关闭「设为系统代理」，再从子会话重启游戏和启动器后重试。GardenPilot 的更新和游戏包下载可以在「设置 → 下载」选择「指定代理」，填写客户端的 HTTP/HTTPS 代理地址。也可以选择「直连」或「跟随系统代理」。若代理客户端同时启用了 TUN 转发，还需让游戏流量在客户端内直连。
 
 ## 结构与流程
 

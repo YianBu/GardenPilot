@@ -29,22 +29,22 @@ class EditorTests(TestCase):
         self.assertEqual(len(dialog.values()["tasks"]), len(dialog.game_buttons))
         dialog.select_all.click()
         self.assertFalse(dialog.save_button.isEnabled())
-        for key in ("daily", "dna_daily", "nte_routine"):
+        for key in ("ww_daily", "dna_daily", "nte_daily"):
             dialog.game_buttons[key].click()
-        self.assertEqual(dialog.values()["tasks"], ["daily", "dna_daily", "nte_routine"])
+        self.assertEqual(dialog.values()["tasks"], ["ww_daily", "dna_daily", "nte_daily"])
         dialog.move_buttons[0].click()
-        self.assertEqual(dialog.values()["tasks"], ["daily", "nte_routine", "dna_daily"])
+        self.assertEqual(dialog.values()["tasks"], ["ww_daily", "nte_daily", "dna_daily"])
         dialog.move_buttons[0].click()
-        self.assertEqual(dialog.values()["tasks"], ["nte_routine", "daily", "dna_daily"])
+        self.assertEqual(dialog.values()["tasks"], ["nte_daily", "ww_daily", "dna_daily"])
         dialog.remove_button.click()
-        self.assertFalse(dialog.game_buttons["nte_routine"].isChecked())
-        self.assertEqual(dialog.values()["tasks"], ["daily", "dna_daily"])
+        self.assertFalse(dialog.game_buttons["nte_daily"].isChecked())
+        self.assertEqual(dialog.values()["tasks"], ["ww_daily", "dna_daily"])
         self.assertFalse(dialog.values()["logoff_child_session"])
         plan = Plan(
             "test",
             "清晨",
             "07:30",
-            ["daily", "dna_daily"],
+            ["ww_daily", "dna_daily"],
             timeout_hours=2,
             wait_previous=True,
             logoff_child_session=True,
@@ -53,7 +53,7 @@ class EditorTests(TestCase):
         self.addCleanup(edit.deleteLater)
         self.assertEqual(edit.values()["tasks"], plan.task_keys)
         edit.move_buttons[0].click()
-        self.assertEqual(edit.values()["tasks"], ["dna_daily", "daily"])
+        self.assertEqual(edit.values()["tasks"], ["dna_daily", "ww_daily"])
         edit.move_buttons[1].click()
         self.assertEqual(edit.values()["tasks"], plan.task_keys)
         self.assertEqual(edit.values()["timeout_hours"], 2)

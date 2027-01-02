@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -107,7 +108,7 @@ def check_sp_settings() -> None:
         "辉煌岁月", "最低", "生存优先")
     assert defaults.hotel_mode == "off"
     assert defaults.hotel_run_count == 1 and defaults.hotel_claim_reward is False
-    assert defaults.hotel_timeout == 1800
+    assert defaults.hotel_timeout == 1800 and defaults.hotel_rewards == {}
     assert not hasattr(defaults, "hotel_weekly") and not hasattr(defaults, "hotel_reward_mult")
     assert not training_dungeon_valid(defaults)
     assert "日常筹备" in TRAINING_DUNGEONS and len(TRAINING_DUNGEONS["日常筹备"]) == 3
@@ -133,9 +134,15 @@ def check_sp_settings() -> None:
             combat_parry=True,
             combat_dodge=False,
             coffee_timeout=20,
+            hotel_rewards={
+                "辉煌岁月": "荒岛生存记,莫戈街惨案",
+                "窃语与秘辛": "不存在,变虫记",
+                "摩登时代": "杀死汝爱,杀死汝爱",
+            },
         )
         save_settings(custom, path)
         loaded = load_settings(path)
+        assert loaded.hotel_rewards == {"辉煌岁月": "荒岛生存记,莫戈街惨案"}
         assert loaded.daily_tasks == ["sp_weekly_review", "sp_training"]
         assert loaded.extra_tasks == ["sp_estate", "sp_roam"]
         assert loaded.training_goal_only is False  # 新版配置（schema_version=2）保留用户选择
@@ -492,10 +499,13 @@ def check_sp_runtime_mapping() -> None:
         hotel_four_floor=True, hotel_auto_roster=True, hotel_auto_register=False,
         hotel_lineup="灰姑娘,小红帽", hotel_perks=False, hotel_free=False, hotel_timeout=2400,
         hotel_mode="off",
+        hotel_rewards={"窃语与秘辛": "变虫记,少年的烦恼"},
     )
     hotel = runtime.hotel_config(hotel_settings)
     assert hotel["旅馆层级"] == "窃语与秘辛" and hotel["旅馆难度"] == "最高-X"
     assert hotel["X（降低档数）"] == 2
+    assert json.loads(hotel["选择通关奖励"]) == {"窃语与秘辛": ["变虫记", "少年的烦恼"]}
+    assert runtime.hotel_config(SpSettings())["选择通关奖励"] == ""
     # 旅馆选项必须与内置引擎的可选值一致（避免写入引擎不认识的值）。
     from garden_pilot.sp import engine_config
 
@@ -503,11 +513,23 @@ def check_sp_runtime_mapping() -> None:
     from garden_pilot.sp.engine.daily_flow.modules import hotel_difficulty, hotel_policy, hotel_special
     from garden_pilot.sp.settings import (
         HOTEL_DIFFICULTIES, HOTEL_LEVELS, HOTEL_MODE_LABELS, HOTEL_MODES, HOTEL_POLICIES,
+        HOTEL_REWARD_CHARACTERS, HOTEL_REWARD_CHOICES,
     )
     from garden_pilot.sp.engine.daily_flow.modules import weekly_review_runner
 
     assert tuple(HOTEL_LEVELS) == hotel_difficulty.LEVELS
     assert set(HOTEL_DIFFICULTIES) <= set(hotel_difficulty.OPTIONS)
+    from garden_pilot.sp.engine.daily_flow.modules import hotel_reward_pick
+
+    assert {level: tuple(names) for level, names in HOTEL_REWARD_CHOICES.items()} == hotel_reward_pick.LEVEL_REWARDS
+    assert {level: len(names) for level, names in HOTEL_REWARD_CHARACTERS.items()} == {"辉煌岁月": 7, "窃语与秘辛": 7, "摩登时代": 7}
+    assert hotel_reward_pick.slot_index("辉煌岁月", "III") is None
+    assert hotel_reward_pick.slot_index("辉煌岁月", "IV") == 4
+    assert hotel_reward_pick.slot_index("辉煌岁月", "V") == 3
+    assert hotel_reward_pick.slot_index("窃语与秘辛", "II") is None
+    assert hotel_reward_pick.slot_index("窃语与秘辛", "III") == 4
+    assert hotel_reward_pick.slot_index("摩登时代", "IV") == 3
+    assert hotel_reward_pick.parse_picks(hotel["选择通关奖励"]) == {"窃语与秘辛": ("变虫记", "少年的烦恼")}
     assert tuple(HOTEL_POLICIES) == hotel_policy.OPTIONS
     assert tuple(HOTEL_MODES) == ("off", "weekly", "daily")
     assert HOTEL_MODE_LABELS == {"off": "关闭", "weekly": "周常", "daily": "周常+日常"}
@@ -562,10 +584,14 @@ def check_sp_runtime_mapping() -> None:
                     hotel_four_floor=True, hotel_free=False, hotel_timeout=2400,
                 ))
                 assert guide["接管策略"] == policy
-                assert guide["刷取次数"] == 1 and guide["自动领取宝箱奖励"] is True
-                assert guide["领取旅馆免费奖励"] is True and guide["四层速刷"] is False
+                assert guide["刷取次数"] == 1 and guide["自动领取宝箱奖励"] is False
+                assert guide["领取旅馆免费奖励"] is False and guide["四层速刷"] is False
                 assert guide["完成后返回大世界"] is True and guide["本周已达标"] is False
                 assert guide["总超时（秒）"] == 2400 and "领奖倍率" not in guide
+                # 接管模式下两项领奖设置解除锁定，按勾选值原样传递。
+                chosen = runtime.hotel_config(SpSettings(
+                    hotel_mode=mode, hotel_claim_reward=True, hotel_free=True))
+                assert chosen["自动领取宝箱奖励"] is True and chosen["领取旅馆免费奖励"] is True
             hotel_state.record_result(
                 progress=3000, weekly_status="已领取", settings=SpSettings(hotel_mode="weekly"))
             assert runtime.hotel_config(SpSettings(hotel_mode="daily"))["本周已达标"] is True
@@ -868,13 +894,14 @@ def check_sp_engine() -> None:
     # 新功能模板/模块：声望与成就奖励、模式切换弹窗、月卡弹窗、旅馆与重案回顾。
     from garden_pilot.sp.engine.daily_flow import mode_prompt
     from garden_pilot.sp.engine import monthly_card
-    from garden_pilot.sp.engine.daily_flow.modules import menu_rewards, hotel, weekly_review_runner, weekly_plan_runner, hotel_difficulty
+    from garden_pilot.sp.engine.daily_flow.modules import menu_rewards, hotel, weekly_review_runner, weekly_plan_runner, hotel_difficulty, hotel_reward_pick
 
     assert callable(mode_prompt.next_frame) and callable(monthly_card.MonthlyCard)
     assert hasattr(menu_rewards, "ReputationModule") and hasattr(menu_rewards, "AchievementModule")
     assert callable(hotel.run_hotel) and callable(weekly_review_runner.WeeklyReviewModule)
     assert callable(weekly_plan_runner.WeeklyPlanModule)
     assert hotel_difficulty.LEVELS == ("辉煌岁月", "窃语与秘辛", "摩登时代")
+    assert callable(hotel_reward_pick.entry_action) and callable(hotel_reward_pick.open_point)
     from garden_pilot.sp.engine.daily_flow.modules import training_reward_walk, marker_walk
     from garden_pilot.sp.engine.daily_flow import turn_rate, key_vision
     assert callable(training_reward_walk.walk_reward) and hasattr(turn_rate, "TURN")
@@ -882,7 +909,7 @@ def check_sp_engine() -> None:
     from garden_pilot.sp.engine.daily_flow.modules import training_reward_vision
 
     assert callable(training_reward_vision.take_label)
-    assert (training_reward_vision.GLOW_BOX[3], training_reward_vision.SIDE_BOX[3]) == (690, 585)
+    assert (training_reward_vision.GLOW_BOX[3], training_reward_vision.SIDE_BOX[3]) == (920, 585)
 
     # GardenPilot 兼容区：后台键鼠（参考异环）。失焦不再中止读帧与窗口消息点击；
     # 真实键鼠仍要求前台；点击走 WM_ACTIVATE/WM_MOUSEMOVE/按下/抬起，Esc 投递窗口消息。
@@ -1222,11 +1249,16 @@ def check_sp_page() -> None:
         ]
         page.daily.set_running(True)
         assert page.daily._run_step_keys == [
-            "sp_weekly_review", "sp_training", "sp_estate", "sp_mail", "sp_roam",
-            "sp_reputation", "sp_achievement", "sp_coffee",
+            "launch", "login", "monthly", "sp_weekly_review", "sp_training", "sp_estate", "sp_mail",
+            "sp_roam", "sp_reputation", "sp_achievement", "sp_coffee",
         ]
-        assert page.daily._current_step == "sp_weekly_review"
+        assert page.daily._current_step == "launch"
+        page.daily.set_status("启动引擎")
+        assert page.daily._current_step == "login"
         page.daily.set_status("白银之城-重案回顾（每周）")
+        assert page.daily._step_states["launch"] == "done"
+        assert page.daily._step_states["login"] == "done"
+        assert page.daily._step_states["monthly"] == "skipped"
         assert page.daily._current_step == "sp_weekly_review"
         page.daily.set_status("已完成")
         assert page.daily._step_states["sp_weekly_review"] == "done"

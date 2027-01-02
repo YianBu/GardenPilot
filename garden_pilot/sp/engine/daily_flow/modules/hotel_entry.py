@@ -7,6 +7,7 @@ from garden_pilot.sp.engine.daily_flow import battle_mode
 from garden_pilot.sp.engine.daily_flow.menu import todo_point
 from garden_pilot.sp.engine.daily_flow.ocr import read_region_words as _read
 from garden_pilot.sp.engine.daily_flow.modules import hotel_difficulty as difficulty
+from garden_pilot.sp.engine.daily_flow.modules import hotel_reward_pick
 from garden_pilot.sp.engine.daily_flow.modules.hotel_door import objective
 from garden_pilot.sp.engine.daily_flow.key_vision import f_prompt, hud_key
 
@@ -251,7 +252,8 @@ def _registration(frame, task):
     selected, highest = slots
     config = getattr(task, 'config', {})
     wanted = difficulty.target(config, highest)
-    if not wanted or not page_level(frame, task):
+    level = page_level(frame, task)
+    if not wanted or not level:
         return None
     button = _text(frame,task,(1539,953,1742,1026))
     # 退出一局后默认选中最高档，那一档还没配队时按钮是「配置阵容」。
@@ -272,6 +274,22 @@ def _registration(frame, task):
         wing = frame[970:1006,x:x+65,:3]
         if (wing.min(axis=2) > dark + .40*span).mean() < .70 or wing[:,:,1].mean() < dark + .68*span:
             return None
+    # 选好难度后、登记入住前，按配置在住宿激励栏里自选两个通关奖励。
+    task._hotel_reward_level = level
+    picks = hotel_reward_pick.picks_for(task, level)
+    if picks:
+        state = getattr(task, '_hotel_reward_state', '')
+        if state == 'confirming':
+            state = task._hotel_reward_state = 'done'
+            task.info_set('旅馆奖励选择', '已选择：' + '、'.join(picks))
+        if state not in ('done', 'skipped'):
+            if not hotel_reward_pick.selectable(level, wanted):
+                task._hotel_reward_state = 'skipped'
+                task.info_set('旅馆奖励选择', f'难度 {wanted} 没有通关奖励自选入口，已跳过')
+            else:
+                point = hotel_reward_pick.open_point(frame, level, wanted)
+                if point is not None:
+                    return hotel_reward_pick.OPEN_LABEL, point
     return ('登记入住难度' if button == '登记入住' else NO_TEAM) + wanted, (1518, 988)
 
 
@@ -306,6 +324,10 @@ def entry_action(frame, task, hit):
     """返回 (动作名称, 客户区坐标或 esc/f)，经由「待办事项」进入旅馆，所有消费与未知页均不给动作。"""
     if frame is None or frame.shape[:2] != (1080,1920) or task is None:
         return None
+    if hotel_reward_pick.has_config(task):
+        picker = hotel_reward_pick.entry_action(frame, task)
+        if picker is not None:
+            return picker
     header = _text(frame,task,(100,29,297,98))
     if HOTEL in header and TODO_TITLE not in header:
         if difficulty.level_in(header):

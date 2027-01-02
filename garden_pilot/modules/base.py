@@ -101,7 +101,7 @@ class BaseGameModule:
     profile: GameProfile
     # 模块自己管理游戏会话（例如云游戏），通用运行器不去找游戏窗口。
     owns_game_session: bool = False
-    plan_lane: str = "client"  # 兼容旧插件，不参与调度
+    cloud_client: bool = False
     # 运行前需要把窗口调整到档案里的基准尺寸。
     keeps_window_size: bool = False
     # 是否支持 Windows 子会话运行（游戏库卡片的「运行位置」下拉框据此提供子会话选项）。
@@ -242,11 +242,10 @@ class BaseGameModule:
         目录不存在或损坏时返回 None，由任务把它当作“缺少模板”处理；
         使用共享模板目录或额外缩放规则的游戏（例如鸣潮）可重写本方法。
         """
-        from pathlib import Path
-
         from ..features import TemplateSet
+        from ..game_packs import template_folder
 
-        folder = Path(template_root) / self.key
+        folder = template_folder(self.key, template_root)
         if not folder.is_dir():
             return None
         try:
@@ -383,7 +382,7 @@ class ModuleInfo(Protocol):
 @runtime_checkable
 class TaskCatalog(ModuleInfo, Protocol):
     daily_alias: str
-    plan_lane: str
+    cloud_client: bool
 
     def task_specs(self) -> tuple[TaskSpec, ...]: ...
     def task_spec(self, key: str): ...

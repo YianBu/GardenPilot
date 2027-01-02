@@ -10,7 +10,7 @@ from .base import BaseGameModule, RunContext
 
 
 DAILY_TASK = TaskSpec(
-    key="daily",
+    key="ww_daily",
     name="鸣潮每日",
     description="自动完成登录、月卡、体力副本、日常奖励与邮件领取。",
     badge="日常",
@@ -43,7 +43,6 @@ GARDEN_TASK = TaskSpec(
 class WwModule(BaseGameModule):
     key = "wuthering"
     profile = WW
-    plan_lane = "client"
     keeps_window_size = True
     launchable_without_window = True
     tray_enabled = True
@@ -54,7 +53,7 @@ class WwModule(BaseGameModule):
 
     def schedule_modules(self) -> tuple[tuple[str, str, str], ...]:
         return (
-            ("daily", "鸣潮每日", "鸣潮每日：自动完成登录、月卡、体力副本与日常领奖。"),
+            ("ww_daily", "鸣潮每日", "鸣潮每日：自动完成登录、月卡、体力副本与日常领奖。"),
         )
 
     def validate_run_settings(self) -> None:
@@ -63,7 +62,7 @@ class WwModule(BaseGameModule):
         load_settings(strict=True)
 
     def daily_entry(self) -> str:
-        return "daily"
+        return "ww_daily"
 
     def allows_scheduled(self, key, now) -> bool:
         return key != FUSION_TASK.key
@@ -126,14 +125,13 @@ class WwModule(BaseGameModule):
 
     def load_templates(self, template_root, screen):
         """鸣潮模板放在共享模板根目录，并对齐中心特征使用宽松搜索。"""
-        from pathlib import Path
-
         from run_garden import HCENTER_FEATURES, VCENTER_FEATURES
 
         from ..features import TemplateSet
+        from ..game_packs import template_folder
 
         return TemplateSet(
-            Path(template_root),
+            template_folder(self.key, template_root),
             screen=screen,
             hcenter=HCENTER_FEATURES,
             vcenter=VCENTER_FEATURES,
@@ -144,16 +142,18 @@ class WwModule(BaseGameModule):
 
         page = WwPage()
         page.daily.run_requested.connect(lambda: window.start_ww_daily())
-        def start_fusion():
+
+        def start_fusion(*_args):
             if window._any_run_active():
                 return
-            page.daily._fusion_confirmed = True
+            page.misc._fusion_confirmed = True
             try:
                 window.start_engine([FUSION_TASK.key])
             finally:
-                page.daily._fusion_confirmed = False
+                page.misc._fusion_confirmed = False
 
-        page.daily.fusion_requested.connect(start_fusion)
+        page.misc.run_requested.connect(start_fusion)
+        page.misc.stop_requested.connect(lambda _page: window.stop_ww_engine())
         page.daily.stop_requested.connect(window.stop_ww_engine)
         page.weekly.run_requested.connect(window.start)
         page.weekly.stop_requested.connect(window.stop)
@@ -174,7 +174,7 @@ class WwModule(BaseGameModule):
             window._hotkey_start_board(window.boards.get(self.key))
 
     def daily_complete(self, window, keys):
-        if list(keys) != ["daily"]:
+        if list(keys) != ["ww_daily"]:
             return None
         daily = getattr(getattr(window, "ww_page", None), "daily", None)
         check = getattr(daily, "all_work_done_note", None)
@@ -194,23 +194,24 @@ class WwModule(BaseGameModule):
         from ..ww import save_settings as save_daily_settings
         from ..ww.runtime import WwEngineExecutor
 
-        mode = "character" if list(keys) == ["character"] else "daily"
+        mode = "character" if list(keys) == ["character"] else "ww_daily"
         page = getattr(window, "ww_page", None)
         daily = getattr(page, "daily", None)
+        misc = getattr(page, "misc", None)
         from ..ww.settings import load_settings
 
         saved = load_settings(strict=True)
         scheduled = getattr(window, "_auto_sequence_active", False) is True
         if FUSION_TASK.key in keys:
             if (list(keys) != [FUSION_TASK.key] or scheduled or getattr(window, "_background_run_active", False)
-                    or getattr(daily, "_fusion_confirmed", False) is not True):
+                    or getattr(misc, "_fusion_confirmed", False) is not True):
                 raise ValueError("请在鸣潮页面手动确认本次标准融合")
-            daily._fusion_confirmed = False
+            misc._fusion_confirmed = False
             mode = FUSION_TASK.key
         settings = saved if scheduled or not hasattr(daily, "settings") else daily.settings()
         if mode == FUSION_TASK.key:
             settings = {"_confirmed_standard_fusion": True}
-        if mode == "daily":
+        if mode == "ww_daily":
             if not settings:
                 raise ValueError("每日设置为空，已取消执行")
             if not scheduled:
@@ -222,11 +223,12 @@ class WwModule(BaseGameModule):
         location = child_session.bound_location() or getattr(window, "_run_location", None)
         remote = location.remote if location else child_session.enabled_for(self.key)
         launching = not remote and find_game_window(self.profile) is None
+        display_page = misc if mode == FUSION_TASK.key and misc is not None else daily
         return WwEngineExecutor(
             window,
             mode,
             settings,
-            daily_page=daily,
+            daily_page=display_page,
             launching=launching,
             admin=is_admin(),
         )

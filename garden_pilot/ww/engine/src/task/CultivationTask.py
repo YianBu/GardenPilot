@@ -868,7 +868,8 @@ class CultivationTask(DomainTask):
         tacet = self.get_task_by_class(TacetTask)
         spent = tacet.farm_tacet(daily=daily, used_stamina=used_stamina, config=tacet.config,
                                  open_entry=self.open_cultivation,
-                                 enter_tacet=lambda: self.enter_echo_row('tacet', row.name))
+                                 enter_tacet=lambda: self.enter_echo_row('tacet', row.name),
+                                 entry_page_open=True)
         self.info_incr('used stamina', spent)
         self.info_set(self.tr('Stop Reason'), self.tr('Waveplates used on echo set Tacet Suppression'))
         self.ensure_main(time_out=60)

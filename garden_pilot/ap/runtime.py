@@ -6,16 +6,11 @@
 
 from __future__ import annotations
 
-import threading
-import time
 from typing import Callable
 
-from PySide6.QtCore import QObject, Signal, Slot
-
-from .. import headless_engine
-from ..engine_scope import engine_entry
-from ..orchestration.steps import LauncherStepExecutor
-from ..paths import LOG_DIR
+from garden_pilot.runtime.engine import headless as headless_engine
+from garden_pilot.runtime.engine.scope import engine_entry
+from ..orchestration.steps import LaunchWorker, LauncherStepExecutor
 from . import boss_rotation, engine_config
 from .settings import (
     BOSS_COMMISSION_STAGES,
@@ -28,6 +23,7 @@ from .settings import (
     ApSettings,
     load_settings,
     normalize_boss_order,
+    wange_runs_today,
 )
 
 
@@ -74,14 +70,32 @@ def home_daily_config(settings: ApSettings) -> dict:
         "制作清单": crafts,
         "出售清单": sales,
         "仅涨价时出售": bool(settings.home_sell_increased_only),
-        "定时收菜出售": bool(settings.home_timed_collect_sell),
-        "提前出售分钟数": int(settings.home_sell_lead_minutes),
+        # 制作出售只做不领、不等待回访，无法在行情刷新前定时触发；显式关闭上游的定时收菜出售。
+        "定时收菜出售": False,
+        "提前出售分钟数": 30,
+    }
+
+
+def auto_combat_config(settings: ApSettings) -> dict:
+    """杂项页「自动战斗」设置 → 引擎脚本战斗（委托每日 / 周常）的配置键。"""
+    return {
+        "自动战斗红光闪避": bool(settings.auto_combat_dodge),
+        "自动战斗黄光弹反": bool(settings.auto_combat_parry),
+        "自动战斗闪光采样频率": max(1, min(120, int(settings.auto_combat_sample_hz))),
+        "自动战斗红光闪避键": str(settings.auto_combat_dodge_key or "lshift"),
+        "自动战斗黄光弹反键": str(settings.auto_combat_parry_key or "mouse_right"),
+        "自动战斗红条灵敏度": max(50, min(200, int(settings.auto_combat_red_threshold))),
+        "自动战斗红条填充要求": max(10, min(100, int(settings.auto_combat_bar_fill))),
+        "自动战斗倒计时检测": bool(settings.auto_combat_detect_timer),
+        "自动战斗脱战红条灵敏度": max(30, min(200, int(settings.auto_combat_exit_red_threshold))),
+        "自动战斗脱战红条填充要求": max(30, min(100, int(settings.auto_combat_exit_bar_fill))),
     }
 
 
 def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, dict]:
     """Return the upstream config values for every registered task class."""
     daily_tasks = set(settings.daily_tasks)
+    auto_combat = auto_combat_config(settings)
     configs: dict[str, dict] = {
         # 核心一键日常只跑委托每日；家园每日 / 每日收菜 / 制作出售
         # 作为每日任务后的附加任务由各自的任务类单独执行。
@@ -106,34 +120,40 @@ def task_configs(settings: ApSettings, *, test_mode: bool = False) -> dict[str, 
         "HomeIncubateTask": {"孵化带特殊标志的蛋": False},
         "CommissionDailyTask": {
             "选择委托": settings.commission_target,
-            # 固定由脚本自动战斗（上游默认），不提供游戏内托管配置。
-            "使用游戏内自动战斗": False,
+            # 上游原版混用：关闭（默认）时脚本战斗，通关后开启游戏内自动战斗领奖；
+            # 开启后由游戏内自动战斗（F1 托管）全程完成，未解锁托管的副本仍走脚本战斗。
+            "使用游戏内自动战斗": bool(settings.commission_in_game_auto),
             # 测试页：到委托页核对目标、体力与挑战按钮后停在开战前，不消耗体力。
             "测试模式（不消耗体力）": bool(test_mode),
             "委托难度": max(0, min(MAX_DIFFICULTY, int(settings.commission_difficulty or 0))),
             **boss_rotation_config(settings),
+            # 杂项页的自动战斗配置：脚本战斗的入战 / 脱战证据阈值与闪光防御。
+            **auto_combat,
         },
         "ClaimDailyTask": {"删除已读邮件": False},
-        # 周常任务独立运行，不接入每日流程；测试页停在开战前不消耗体力/道具，
-        # 设置里的「测试模式（不领取奖励）」则打完在结算界面选择不领取结算。
+        # 往厄残影是每日目标（参照异环异象巡礼的每周开始日），危机讨伐是排在最后的附加任务；
+        # 测试页停在开战前不消耗体力/道具，设置里的「测试模式（不领取奖励）」则打完在结算界面选择不领取结算。
         "WeeklyWangeTask": {
             "选择副本": settings.weekly_wange_target,
             "委托难度": max(0, min(MAX_DIFFICULTY, int(settings.weekly_wange_difficulty or 0))),
-            "使用游戏内自动战斗": False,
+            "使用游戏内自动战斗": bool(settings.weekly_wange_in_game_auto),
             "测试模式（不消耗体力）": bool(test_mode),
             "测试模式（不领取奖励）": bool(settings.weekly_wange_test_no_claim),
+            **auto_combat,
         },
         "WeeklyCrisisTask": {
             "常驻目标": settings.weekly_crisis_target,
             "限时目标一": settings.weekly_crisis_limited_first,
             "限时目标二": settings.weekly_crisis_limited_second,
-            "使用游戏内自动战斗": False,
+            "使用游戏内自动战斗": bool(settings.weekly_crisis_in_game_auto),
             "测试模式（不消耗道具）": bool(test_mode),
             "测试模式（不领取奖励）": bool(settings.weekly_crisis_test_no_claim),
+            **auto_combat,
         },
         # 测试页一次性「往厄残影解锁难度」：逐副本逐档打完选不领取结算直到 VI。
         "WeeklyWangeUnlockTask": {
-            "使用游戏内自动战斗": False,
+            "使用游戏内自动战斗": bool(settings.weekly_wange_in_game_auto),
+            **auto_combat,
         },
     }
     for values in configs.values():
@@ -174,11 +194,23 @@ def run_ap_task(
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
     if task_key == "ap_weekly_wange" and settings.weekly_wange_target not in WANGE_STAGES:
-        message = "往厄残影副本已失效，请在周常任务页重新选择副本。"
+        message = "往厄残影副本已失效，请在日常任务页重新选择副本。"
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
+    # 往厄残影参照异环「异象巡礼」：只在每周开始日到周日运行，更早的日期跳过。
+    if (task_key == "ap_weekly_wange" and not test_mode
+            and not wange_runs_today(settings.weekly_wange_start_day)):
+        message = f"今天不在往厄残影运行日（{settings.weekly_wange_start_day} 起），跳过"
+        on_log(message)
+        return {
+            "ok": True,
+            "stopped": False,
+            "error": "",
+            "evidence": message,
+            "info": {"未执行": True, "周常结算": message},
+        }
     if task_key == "ap_weekly_crisis" and settings.weekly_crisis_target not in CRISIS_PERMANENT_BOSSES:
-        message = "危机讨伐常驻目标已失效，请在周常任务页重新选择。"
+        message = "危机讨伐常驻目标已失效，请在日常任务页重新选择。"
         on_log(message)
         return {"ok": False, "stopped": False, "error": message, "info": {"未执行": True}}
     config = engine_config.build_engine_config()
@@ -248,38 +280,14 @@ def _task_outcome(task_key: str, result: dict, *, test_mode: bool = False) -> di
     return result
 
 
-class ApLaunchWorker(QObject):
-    """蓝色星原（AP）· 不阻塞界面的启动与进入游戏后台线程。"""
+class ApLaunchWorker(LaunchWorker):
+    game_name = "蓝色星原"
+    log_filename = "ap_launcher.log"
 
-    log = Signal(str)
-    finished = Signal(bool)
+    def launch(self):
+        from .launcher import launch_ap
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.stop_event = threading.Event()
-
-    def stop(self) -> None:
-        self.stop_event.set()
-
-    def _emit(self, message: str) -> None:
-        self.log.emit(message)
-        try:
-            LOG_DIR.mkdir(parents=True, exist_ok=True)
-            with (LOG_DIR / "ap_launcher.log").open("a", encoding="utf-8") as handle:
-                handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
-        except Exception:
-            pass
-
-    @Slot()
-    def run(self) -> None:
-        ok = False
-        try:
-            from .launcher import launch_ap
-
-            ok = launch_ap(self._emit, self.stop_event)
-        except Exception as exc:  # noqa: BLE001 - surfaced to the task log
-            self._emit(f"启动蓝色星原失败：{exc}")
-        self.finished.emit(bool(ok))
+        return launch_ap(self._emit, self.stop_event)
 
 
 class ApLaunchExecutor(LauncherStepExecutor):

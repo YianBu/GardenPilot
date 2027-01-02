@@ -20,11 +20,10 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNTIME_DIR = REPO_ROOT / "garden_pilot" / "runtime"
-for path in (str(REPO_ROOT), str(RUNTIME_DIR)):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(REPO_ROOT))
 
+from garden_pilot.runtime.engine.scope import prepare_runtime
 from garden_pilot.weekly import week_key, weekly_due
 from garden_pilot.results import result
 from garden_pilot.run_timing import TaskTiming
@@ -150,6 +149,7 @@ def main() -> int:
     force_close = False
     original_argv = list(sys.argv)
     try:
+        prepare_runtime()
         import gpcore as gpcore_module
 
         gpcore = gpcore_module
@@ -164,6 +164,7 @@ def main() -> int:
             # 云游戏任务必须走浏览器采集；即使没有 devices.json 也强制选浏览器。
             device_manager.config["preferred"] = "browser"
             device_manager.config["capture"] = "browser"
+            device_manager.config["chosen"] = "browser"
             try:
                 device_manager.config.save_file()
             except Exception:

@@ -1,27 +1,22 @@
-from gpcore.device.capture_methods.adb import ADBCaptureMethod
-from gpcore.device.capture_methods.base import CAPTURE_BUSY_WAIT, BaseCaptureMethod, BaseWindowsCaptureMethod
-from gpcore.device.capture_methods.bitblt import BitBltCaptureMethod, ForegroundBitBltCaptureMethod
-from gpcore.device.capture_methods.bitblt_utils import (
-    BGRA_CHANNEL_COUNT,
-    PBYTE,
-    PW_CLIENT_ONLY,
-    PW_RENDERFULLCONTENT,
-    BitBltCtxDummy,
-    capture_by_bitblt,
-    capture_desktop_by_bitblt,
-    clean_up_bitblt,
-    clean_up_desktop_bitblt,
-    composite_hwnds,
-    get_crop_point,
-    parse_reg_flag,
-    try_delete_dc,
-)
-from gpcore.device.capture_methods.browser import BrowserCaptureMethod, BrowserWGC, BrowserWindowAdapter
-from gpcore.device.capture_methods.desktop_duplication import DesktopDuplicationCaptureMethod
-from gpcore.device.capture_methods.hwnd_window import HwndWindow, check_pos, get_monitors_bounds, get_mute_state, is_window_in_screen_bounds, set_mute_state
-from gpcore.device.capture_methods.image import ImageCaptureMethod
-from gpcore.device.capture_methods.nemu_ipc import NemuIpcCaptureMethod
-from gpcore.device.capture_methods.types import ColorChannel, ImageShape, decimal, is_digit, is_valid_hwnd
-from gpcore.device.capture_methods.update import get_capture, get_win_graphics_capture, update_capture_method
-from gpcore.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
-from gpcore.device.capture_methods.windows_graphics_hdr import WindowsGraphicsCaptureHDRMethod
+"""Capture backends exposed to the embedded game engines."""
+from .base import BaseCaptureMethod, BaseWindowsCaptureMethod
+from .bitblt import BitBltCaptureMethod, ForegroundBitBltCaptureMethod
+from .bitblt_utils import (PW_RENDERFULLCONTENT, capture_by_bitblt, capture_desktop_by_bitblt,
+                          clean_up_bitblt, clean_up_desktop_bitblt, composite_hwnds, get_crop_point)
+from .browser import BrowserCaptureMethod, BrowserWGC, BrowserWindowAdapter
+from .desktop_duplication import DesktopDuplicationCaptureMethod
+from .hwnd_window import (HwndWindow, check_pos, get_monitors_bounds, get_mute_state,
+                          is_window_in_screen_bounds, set_mute_state)
+from .image import ImageCaptureMethod
+from .update import get_capture, get_win_graphics_capture, update_capture_method
+from .windows_graphics import WindowsGraphicsCaptureMethod
+
+__all__ = [
+    "BaseCaptureMethod", "BaseWindowsCaptureMethod", "BitBltCaptureMethod", "ForegroundBitBltCaptureMethod",
+    "BrowserCaptureMethod", "BrowserWGC", "BrowserWindowAdapter", "DesktopDuplicationCaptureMethod",
+    "HwndWindow", "ImageCaptureMethod", "WindowsGraphicsCaptureMethod", "PW_RENDERFULLCONTENT",
+    "capture_by_bitblt", "capture_desktop_by_bitblt", "clean_up_bitblt", "clean_up_desktop_bitblt",
+    "composite_hwnds", "get_crop_point", "check_pos", "get_monitors_bounds", "get_mute_state",
+    "is_window_in_screen_bounds", "set_mute_state", "get_capture", "get_win_graphics_capture",
+    "update_capture_method",
+]

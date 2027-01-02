@@ -884,9 +884,9 @@ class ChildInputBase:
             return set(probe.get("down") or [])
 
     @one_action
-    def view_turn(self, units, guard):
-        """发一次横移转视角，约定见 LiveInput.view_turn。"""
-        check_view_turn(units, self.size)
+    def view_turn(self, units, guard, *, down=0):
+        """发一次相对移动转视角，约定见 LiveInput.view_turn。"""
+        check_view_turn(units, self.size, down)
         x, y = self.size[0] // 2, self.size[1] // 2
         self.point = None
         with self._guarded():
@@ -895,7 +895,7 @@ class ChildInputBase:
             self._require_front(probe)
             if not probe.get("point_clear"):
                 raise RuntimeError("子会话游戏画面中央被遮挡，未转动视角")
-            self._call("move_relative", dx=units, dy=0)
+            self._call("move_relative", dx=units, dy=down)
             self._call("move", x=x, y=y)
 
     @one_action

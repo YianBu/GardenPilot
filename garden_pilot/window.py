@@ -13,6 +13,7 @@ import pywintypes
 import win32con
 import win32gui
 import win32process
+from winerror import ERROR_NO_MORE_FILES
 
 from .games import GAMES, WW, GameProfile, get_game
 
@@ -177,6 +178,15 @@ def _process_path(pid: int) -> str:
                 pass
 
 
+def enumerate_top_level_windows(visit) -> None:
+    try:
+        win32gui.EnumWindows(visit, None)
+    except pywintypes.error as exc:
+        # An unattended Windows session can have no desktop windows.
+        if exc.winerror != ERROR_NO_MORE_FILES:
+            raise
+
+
 def _iter_windows():
     own_pid = os.getpid()
     windows: list[tuple[int, int, str, str]] = []
@@ -196,7 +206,7 @@ def _iter_windows():
             windows.append((hwnd, pid, title, class_name))
         return True
 
-    win32gui.EnumWindows(collect, None)
+    enumerate_top_level_windows(collect)
     return windows
 
 

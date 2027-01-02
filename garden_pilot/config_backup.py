@@ -29,7 +29,7 @@ _FILES = {
     "dna/AutoMijinTask.json", "dna/DnaMijinWeeklyTask.json",
 }
 _NOTIFICATION_FIELDS = {"enabled", "bypass_proxy", "notify_on", "timeout_seconds"}
-_CHILD_FIELDS = {"games", "elevate", "view_only", "close_on_exit", "close_apps"}
+_CHILD_FIELDS = {"games", "elevate", "view_only", "close_on_exit", "mute_audio", "close_apps"}
 
 
 def _target() -> Path:
@@ -96,7 +96,7 @@ def _read_settings(name, data):
             apps = obj.get("close_apps", [])
             if (not isinstance(games, dict) or any(type(v) is not bool for v in games.values())
                     or not isinstance(apps, list) or any(not isinstance(app, str) for app in apps)
-                    or any(type(obj.get(k, False)) is not bool for k in ("elevate", "view_only", "close_on_exit"))):
+                    or any(type(obj.get(k, False)) is not bool for k in ("elevate", "view_only", "close_on_exit", "mute_audio"))):
                 raise ValueError
         return obj
     except (KeyError, TypeError, ValueError, RecursionError, OverflowError) as exc:

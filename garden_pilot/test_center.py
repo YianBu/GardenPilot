@@ -14,6 +14,7 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Signal, Slot
 
 from .failure_policy import classify_failure
+from .game_packs import availability_error
 from .modules import REGISTRY
 from .results import result
 from .test_spec import TestSpec, resolve_test_runner
@@ -24,6 +25,8 @@ def all_test_specs() -> list[TestSpec]:
     """按模块注册顺序收集全部测试项（模块内按 order、key 排序）。"""
     specs: list[TestSpec] = []
     for module in REGISTRY.modules:
+        if availability_error(module.key):
+            continue
         try:
             declared = list(module.test_specs())
         except Exception:  # noqa: BLE001 - a broken module must not hide other tests

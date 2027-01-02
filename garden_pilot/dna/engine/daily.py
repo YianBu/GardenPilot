@@ -5,7 +5,8 @@
 1. DnaDailyEntryTask：启动页 -> 大世界 -> 夜航手册 LV80 -> 模式页 -> 确认选择；
 2. 现有 AutoHedge / Auto65ArtifactTask_Fast：打 3 局避险或 3 波扼守；
 3. DnaDailyClaimTask：结算页退出委托 -> 今日行程 -> 全部领取 -> 200 档；
-4. DnaBardPoemClaimTask：ESC 主菜单 -> 吟游诗集 -> 关自动补领提示 -> 全部领取；
+4. DnaBardPoemClaimTask：ESC 主菜单 -> 吟游诗集 -> 转述见闻全部领取并关弹窗
+   -> 见闻报酬全部领取并关弹窗 -> ESC 返回主菜单；
 5. DnaGuildClaimTask：主菜单 -> 协会 -> 活跃徽章图标 -> 每日/每周考察逐个领取
    -> 1500 活跃礼物盒（发光才领，灰勾跳过）。
 
@@ -65,10 +66,23 @@ COORD_POPUP_CLOSE_X = (0.844, 0.24)
 
 # 吟游诗集 / 协会领奖
 BARD_TILE = "吟游诗集"
+BARD_TAB_REWARD = "见闻报酬"
+BARD_TAB_TRANSCRIPT = "转述见闻"
+BARD_TAB_BIND = "装订报酬"
 GUILD_TILE = "协会"
-BARD_PAGE_MARKERS = ("见闻报酬", "转述见闻", "装饰报酬", "购买等级", "等级进度")
+# 吟游诗集分「转述见闻」与「见闻报酬」两个页签：先切到转述见闻全部领取并关弹窗，
+# 再切回见闻报酬全部领取并关弹窗。页面判据只认各自独有的文字，页签文字两页都有。
+BARD_TRANSCRIPT_MARKERS = ("每日见闻", "每周见闻", "当季见闻")
+BARD_REWARD_MARKERS = ("精装诗集", "待扩展")
+BARD_PAGE_MARKERS = (
+    "见闻报酬", "转述见闻", "装订报酬", "装饰报酬", "购买等级", "等级进度",
+    "解锁精装诗集", "待扩展", "每日见闻", "每周见闻", "当季见闻",
+)
 BARD_POPUP_MARKERS = ("未领取的见闻任务奖励", "已自动补领")
 BARD_NO_POPUP_WAIT = 6.0
+BARD_POPUP_SETTLE = 0.8
+BARD_TAB_RETRY = 2.0
+BARD_CLAIM_TIMEOUT = 120.0
 GUILD_DETAIL_MARKERS = ("协会公告", "协会动态", "协会商店", "协会驻地", "协会详情")
 GUILD_TAB_DAILY = "每日考察"
 GUILD_TAB_WEEKLY = "每周考察"
@@ -757,28 +771,30 @@ class DnaClientEntryTask(DnaDailyEntryTask):
 
 
 class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
-    """在大世界 ESC 主菜单进入吟游诗集，关闭自动补领提示并点全部领取。"""
+    """ESC 主菜单进入吟游诗集，按「转述见闻 → 见闻报酬」两页依次全部领取并关弹窗。"""
 
     def run(self):
-        deadline = time.time() + 90
-        stage = "menu"        # menu -> claim -> popup
+        deadline = time.time() + BARD_CLAIM_TIMEOUT
+        stage = "menu"        # menu -> transcript -> transcript_popup -> reward -> reward_popup
         completed = False
         tile_clicked_at = 0.0
         next_esc = 0.0
-        clicked_at = 0.0
-        popup_closed = False
+        tab_clicked_at = 0.0
+        claim_clicked_at = 0.0
+        popup_seen = False
+        popup_closed_at = 0.0
         while time.time() < deadline:
             texts = self._refresh_texts()
-            if stage in ("menu", "claim", "popup"):
-                handled = self._handle_reward_popup(texts)
-                if handled:
-                    self.log_info(
-                        "吟游诗集：关闭"
-                        + ("空白提示弹窗" if handled == "blank" else "获得物品弹窗")
-                    )
-                    if stage == "popup":
-                        popup_closed = True
-                    continue
+            handled = self._handle_reward_popup(texts)
+            if handled:
+                self.log_info(
+                    "吟游诗集：关闭"
+                    + ("空白提示弹窗" if handled == "blank" else "获得物品弹窗")
+                )
+                if stage in ("transcript_popup", "reward_popup"):
+                    popup_seen = True
+                    popup_closed_at = time.time()
+                continue
             is_menu, menu_items = self.scan_main_menu_items()
 
             if stage == "menu":
@@ -801,7 +817,8 @@ class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
                     tile_clicked_at = time.time()
                     continue
                 if self._is_bard_page(texts):
-                    stage = "claim"
+                    stage = "transcript"
+                    tab_clicked_at = 0.0
                     continue
                 now = time.time()
                 # 刚点完瓦片给页面留加载时间，别立刻 ESC 把它退掉
@@ -815,45 +832,109 @@ class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
                     self.sleep(0.4)
                 continue
 
-            if stage == "claim":
-                if is_menu:
-                    stage = "menu"
+            if is_menu:
+                # 中途意外退回主菜单：重新点瓦片进入
+                stage = "menu"
+                continue
+
+            if stage == "transcript":
+                if not self._is_bard_transcript_page(texts):
+                    if self._click_bard_tab(texts, BARD_TAB_TRANSCRIPT,
+                                            COORD.BARD_TAB_TRANSCRIPT,
+                                            "bard_tab_transcript", tab_clicked_at):
+                        tab_clicked_at = time.time()
+                    else:
+                        self.sleep(0.4)
                     continue
                 claim_box = self._find_bard_claim_button(texts)
                 if claim_box is not None:
-                    self.log_info("吟游诗集：点击全部领取")
+                    self.log_info("吟游诗集：转述见闻点击全部领取")
                     self.click_box_random(claim_box, after_sleep=1.2)
-                    clicked_at = time.time()
-                    popup_closed = False
-                    stage = "popup"
-                    continue
-                if self._is_bard_page(texts):
-                    self.log_info("吟游诗集：页面已打开但未读到全部领取文字，按固定坐标点击")
-                    self.click_ui_coord(COORD.BARD_CLAIM_ALL, name="bard_claim_all",
+                else:
+                    self.log_info("吟游诗集：转述见闻未读到全部领取文字，按固定坐标点击")
+                    self.click_ui_coord(COORD.BARD_CLAIM_ALL,
+                                        name="bard_transcript_claim_all",
                                         after_sleep=1.2)
-                    clicked_at = time.time()
-                    popup_closed = False
-                    stage = "popup"
-                    continue
-                self.sleep(0.5)
+                claim_clicked_at = time.time()
+                popup_seen = False
+                popup_closed_at = 0.0
+                stage = "transcript_popup"
                 continue
 
-            if stage == "popup":
-                if popup_closed:
-                    self.log_info("吟游诗集：已关闭领取弹窗，领奖完成")
-                    completed = True
-                    break
-                if time.time() - clicked_at >= BARD_NO_POPUP_WAIT:
-                    if not self._is_bard_page(texts) or self._find_bard_claim_button(texts) is not None:
+            if stage == "transcript_popup":
+                now = time.time()
+                if not self._is_bard_transcript_page(texts):
+                    # 弹窗还盖着或页面在过渡；超过等待仍认不出页面就不重试领取。
+                    if not popup_seen and now - claim_clicked_at >= BARD_NO_POPUP_WAIT:
+                        self.claim_pending = True
+                        raise RuntimeError("吟游诗集领取后页面未确认")
+                    self.sleep(0.4)
+                    continue
+                if popup_seen:
+                    if now - popup_closed_at >= BARD_POPUP_SETTLE:
+                        self.log_info("吟游诗集：转述见闻领奖完成")
+                        stage = "reward"
+                        tab_clicked_at = 0.0
+                        continue
+                    self.sleep(0.3)
+                    continue
+                if now - claim_clicked_at >= BARD_NO_POPUP_WAIT:
+                    if self._find_bard_claim_button(texts) is not None:
+                        self.claim_pending = True
+                        raise RuntimeError("吟游诗集领取后页面未确认")
+                    self.log_info("吟游诗集：转述见闻已无领取按钮")
+                    stage = "reward"
+                    tab_clicked_at = 0.0
+                    continue
+                self.sleep(0.4)
+                continue
+
+            if stage == "reward":
+                if not self._is_bard_reward_page(texts):
+                    if self._click_bard_tab(texts, BARD_TAB_REWARD,
+                                            COORD.BARD_TAB_REWARD,
+                                            "bard_tab_reward", tab_clicked_at):
+                        tab_clicked_at = time.time()
+                    else:
+                        self.sleep(0.4)
+                    continue
+                claim_box = self._find_bard_claim_button(texts)
+                if claim_box is not None:
+                    self.log_info("吟游诗集：见闻报酬点击全部领取")
+                    self.click_box_random(claim_box, after_sleep=1.2)
+                else:
+                    self.log_info("吟游诗集：见闻报酬未读到全部领取文字，按固定坐标点击")
+                    self.click_ui_coord(COORD.BARD_CLAIM_ALL,
+                                        name="bard_reward_claim_all",
+                                        after_sleep=1.2)
+                claim_clicked_at = time.time()
+                popup_seen = False
+                popup_closed_at = 0.0
+                stage = "reward_popup"
+                continue
+
+            if stage == "reward_popup":
+                now = time.time()
+                if not self._is_bard_reward_page(texts):
+                    if not popup_seen and now - claim_clicked_at >= BARD_NO_POPUP_WAIT:
+                        self.claim_pending = True
+                        raise RuntimeError("吟游诗集领取后页面未确认")
+                    self.sleep(0.4)
+                    continue
+                if popup_seen:
+                    if now - popup_closed_at >= BARD_POPUP_SETTLE:
+                        self.log_info("吟游诗集：已关闭领取弹窗，领奖完成")
+                        completed = True
+                        break
+                    self.sleep(0.3)
+                    continue
+                if now - claim_clicked_at >= BARD_NO_POPUP_WAIT:
+                    if self._find_bard_claim_button(texts) is not None:
                         self.claim_pending = True
                         raise RuntimeError("吟游诗集领取后页面未确认")
                     self.log_info("吟游诗集：确认当前无领取按钮")
                     completed = True
                     break
-                if is_menu:
-                    # 误回到菜单：重新走一次，别把没领的当成已领
-                    stage = "menu"
-                    continue
                 self.sleep(0.4)
                 continue
 
@@ -871,6 +952,44 @@ class DnaBardPoemClaimTask(_DailyOcrMixin, DnaMenuNavigationMixin, BaseDNATask):
         return any(
             marker in item.name for item in texts for marker in BARD_PAGE_MARKERS
         )
+
+    def _is_bard_transcript_page(self, texts):
+        return any(
+            marker in item.name for item in texts for marker in BARD_TRANSCRIPT_MARKERS
+        )
+
+    def _is_bard_reward_page(self, texts):
+        if self._is_bard_transcript_page(texts):
+            return False
+        return any(
+            marker in item.name for item in texts for marker in BARD_REWARD_MARKERS
+        )
+
+    def _find_bard_tab(self, texts, label):
+        width = self.width or 1600
+        height = self.height or 900
+        for item in texts:
+            name = "".join(str(item.name).split())
+            if label not in name:
+                continue
+            cx = (item.x + item.width / 2.0) / width
+            cy = (item.y + item.height / 2.0) / height
+            if 0.08 <= cx <= 0.55 and cy <= 0.09:
+                return item
+        return None
+
+    def _click_bard_tab(self, texts, label, coord, name, last_clicked_at):
+        now = time.time()
+        if now - last_clicked_at < BARD_TAB_RETRY:
+            return False
+        tab = self._find_bard_tab(texts, label)
+        if tab is not None:
+            self.log_info(f"吟游诗集：点击「{label}」页签")
+            self.click_box_random(tab, after_sleep=1.0)
+        else:
+            self.log_info(f"吟游诗集：未读到「{label}」页签文字，按固定坐标点击")
+            self.click_ui_coord(coord, name=name, after_sleep=1.0)
+        return True
 
     def _find_bard_claim_button(self, texts):
         # 右下角按键提示「Space 全部领取」也含这四个字，只认下方中间的金色按钮

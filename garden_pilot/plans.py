@@ -10,35 +10,11 @@ from datetime import datetime, timedelta
 from .modules.registry import REGISTRY
 from .paths import CONFIG_DIR
 from .settings_io import atomic_json
+from .task_keys import TASK_KEY_SCHEMA, migrate_task_key
 from .tasks.registry import get_spec, group_task_keys, schedule_plan_name
 
 
 PLANS_PATH = CONFIG_DIR / "schedule_plans.json"
-
-
-def task_lane(task_key: str) -> str:
-    """Return the fixed plan row for one task key (``client`` / ``cloud``)."""
-    try:
-        game = get_spec(str(task_key or "")).game
-    except KeyError:
-        game = ""
-    return REGISTRY.plan_lane(game) if game else "client"
-
-
-def split_plan_lanes(task_keys) -> tuple[list[str], list[str]]:
-    """Split plan cards into the cloud-game lane and the client lane.
-
-    The relative order inside each lane is preserved.  Unknown keys stay on
-    the client lane so a stale plan never silently loses cards.
-    """
-    cloud: list[str] = []
-    client: list[str] = []
-    for key in group_task_keys(task_keys):
-        if task_lane(key) == "cloud":
-            cloud.append(key)
-        else:
-            client.append(key)
-    return group_task_keys(cloud), group_task_keys(client)
 
 
 def normalize_plan_keys(task_keys) -> list[str]:
@@ -116,16 +92,6 @@ class Plan:
             [key for key in self.task_keys if key not in disabled]
         )
 
-    @property
-    def client_task_keys(self) -> list[str]:
-        _cloud, client = split_plan_lanes(self.task_keys)
-        return client
-
-    @property
-    def cloud_task_keys(self) -> list[str]:
-        cloud, _client = split_plan_lanes(self.task_keys)
-        return cloud
-
     def scheduled_today(self, moment: datetime) -> datetime | None:
         try:
             hour, minute = _parse_time(self.time_text)
@@ -167,14 +133,13 @@ class Plan:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, raw: dict) -> "Plan":
+    def from_dict(cls, raw: dict, *, legacy_task_keys: bool = False) -> "Plan":
         _validate_row(raw, daily=True, require_id=False)
-        keys = group_task_keys(
-            [str(key) for key in raw.get("task_keys", []) if key]
-        )
-        disabled = [
-            str(key) for key in raw.get("disabled_task_keys", []) if key
-        ]
+        keys = raw["task_keys"]
+        disabled = raw.get("disabled_task_keys", [])
+        if legacy_task_keys:
+            keys = [migrate_task_key(key) for key in keys]
+            disabled = [migrate_task_key(key) for key in disabled]
         plan = cls(
             id=str(raw.get("id") or ""),
             name=str(raw.get("name") or "").strip(),
@@ -206,19 +171,21 @@ def new_plan_id() -> str:
 
 def parse_rows(raw, key, *, strict=True):
     version = raw.get("version", 1) if isinstance(raw, dict) else 1
-    if type(version) is not int or version != 1:
+    daily = key == "plans"
+    versions = (1, TASK_KEY_SCHEMA) if daily else (1,)
+    if type(version) is not int or version not in versions:
         raise ValueError("不支持的计划版本")
     items = raw.get(key) if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         raise ValueError(f"{key} 应为列表")
-    parse = Plan.from_dict if key == "plans" else OneOffPlan.from_dict
     ids = set()
     rows = []
     for index, item in enumerate(items, 1):
         try:
             if not isinstance(item, dict) or "id" not in item:
                 raise ValueError("缺少计划 ID")
-            row = parse(item)
+            row = (Plan.from_dict(item, legacy_task_keys=version == 1)
+                   if daily else OneOffPlan.from_dict(item))
             if row.id in ids:
                 raise ValueError("计划 ID 重复")
             ids.add(row.id)
@@ -242,7 +209,8 @@ def _load_rows(path, key, *, strict):
 
 
 def _save_rows(path, key, items):
-    data = {"version": 1, key: [item.to_dict() for item in items]}
+    data = {"version": TASK_KEY_SCHEMA if key == "plans" else 1,
+            key: [item.to_dict() for item in items]}
     parse_rows(data, key)
     atomic_json(path, data)
 
@@ -289,7 +257,7 @@ def plan_from_windows_task(row) -> Plan:
         id="win-" + new_plan_id(),
         name=str(getattr(row, "name", "") or "迁移计划"),
         time_text=time_text,
-        task_keys=[str(key) for key in getattr(row, "task_keys", []) if key],
+        task_keys=[migrate_task_key(str(key)) for key in getattr(row, "task_keys", []) if key],
         enabled=bool(getattr(row, "enabled", True)),
         timeout_hours=int(getattr(row, "timeout_hours", 0) or 0),
         exit_after=bool(getattr(row, "exit_after", False)),

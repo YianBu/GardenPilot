@@ -410,7 +410,7 @@ class GoalTrainingTests(unittest.TestCase):
         _, task, native, lease, gateway = self.make(("狼王的狩猎",))
         task._garden_preview_only = True
         frames = ([Scene("list", (100, 200), 66)] * 3 + [Scene("travel", (1600, 990))] * 3
-                  + [Scene("gate_walk")] * 9 + [Scene("open_prompt")] * 3
+                  + [Scene("gate_walk")] * 7 + [Scene("open_prompt")] * 3
                   + [Scene("enter", (1620, 984), 66, 5)] * 2)
         sample = Mock(side_effect=frames)
         with self.assertRaises(training.TrainingPreview):
@@ -418,7 +418,7 @@ class GoalTrainingTests(unittest.TestCase):
                              target="狼王的狩猎", direct_only=True, auto_rate=True)
         self.assertEqual([c.args[0] for c in native.activity_keys.call_args_list], [("w",)]*3 + [("f",)])
         self.assertEqual([c.kwargs.get("follow_gate", False) for c in sample.call_args_list],
-                         [False]*9 + [True]*8 + [False]*3)
+                         [False]*9 + [True]*6 + [False]*3)
         gateway.journal.begin.assert_not_called()
 
     def test_wolf_gate_follow_has_step_limit_and_expires_on_reconnection(self):
@@ -1202,6 +1202,51 @@ class TrainingCombatTests(unittest.TestCase):
             result = combat.run_combat(self.task, self.native, self.lease, self.journal,
                                        wait_reason=lambda hit: None, resume_wait=12)
         self.assertIn("战后大世界已确认", result)
+
+    def test_slow_frame_extends_attack_hold_renewal(self):
+        # 01-02 实机帧距 0.34 秒：旧逻辑在下一帧到来前就松开左键，普攻被切成断续（43 帧/66 秒）。
+        from itertools import chain, repeat
+
+        self.assertEqual(combat.attack_hold_seconds(0), combat.KEYS["attack"][1])
+        self.assertEqual(combat.attack_hold_seconds(combat.KEYS["attack"][1]), combat.KEYS["attack"][1])
+        self.assertGreater(combat.attack_hold_seconds(.34), .34)
+        self.assertLessEqual(combat.attack_hold_seconds(.34), combat.HOLD_MAX)
+        self.assertEqual(combat.attack_hold_seconds(10.), combat.HOLD_MAX)
+
+        base = ("combat_clock", "combat_objective_light", "combat_single_active",
+                "combat_e_key", "combat_shift_key")
+        attack = self.board(*base)
+        world = self.board("hud_h", "hud_alt")
+        sequence = iter(chain([attack] * 5, repeat(world)))
+        time = [1.]
+        seen = []
+
+        class Hold:
+            button = None
+            seconds = None
+
+            def start(self, native, guard):
+                seen.append(round(self.seconds, 3))
+                return False
+
+            def stop(self):
+                pass
+
+            def check(self):
+                pass
+
+        self.task.next_frame = lambda: (time.__setitem__(0, time[0] + 0.34) or next(sequence).copy())
+        with (patch("time.monotonic", side_effect=lambda: time[0]),
+              patch.object(combat, "AttackHold", return_value=Hold()),
+              patch.object(combat, "send_action", side_effect=lambda *a, **k: None)):
+            result = combat.run_combat(self.task, self.native, self.lease, self.journal,
+                                       wait_reason=lambda hit: None, resume_wait=12)
+        self.assertIn("战后大世界已确认", result)
+        # 首帧只确认画面不派发动作；之后每帧按 0.34 秒帧距续期到 0.544 秒（> 帧距，不再被切碎）。
+        self.assertEqual(seen, [round(.34 * combat.HOLD_SLOW_FACTOR, 3)] * 4)
+        self.assertIn("普攻续期已按慢帧放宽", self.info["取帧过慢"])
+        self.assertIn("取帧等待 340 ms", self.info["战斗取帧诊断"])
+        self.assertIn("取帧返回至识别完成 0 ms", self.info["战斗取帧诊断"])
 
 
 if __name__ == "__main__":

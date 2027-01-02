@@ -10,7 +10,9 @@ from typing import Callable
 
 import win32gui
 
-from ..engine_scope import engine_entry
+from garden_pilot.runtime.engine.control import RunControl, StopReason
+from garden_pilot.runtime.engine.headless import HeadlessEngineSession
+from garden_pilot.runtime.engine.scope import engine_entry
 from ..game_paths import find_wuthering_kuro_launcher, find_wuthering_launcher
 from ..window import find_game_window
 from .launcher_start import launch_ww_via_launcher
@@ -408,7 +410,7 @@ def run_engine(
             results.append(result("engine", "鸣潮引擎", "failed", message, game="wuthering"))
         return False
 
-    if mode not in ("daily", "character", "ww_fusion"):
+    if mode not in ("ww_daily", "character", "ww_fusion"):
         raise ValueError("不支持的鸣潮任务")
     if mode == "ww_fusion":
         if settings.pop("_confirmed_standard_fusion", None) is not True:
@@ -423,50 +425,13 @@ def run_engine(
     seed_engine_configs()
     if mode != "ww_fusion":
         prepare_configs(settings)
-    tail_stop = threading.Event()
-    watch_done = threading.Event()
-    watchers = []
-    progress_done = threading.Event()
-    tail_thread = None
-    progress_thread = None
-    window_done = threading.Event()
-    window_watch = None
-    app = None
     communicate = None
     startup_reporter = None
+    session = None
     original_argv = sys.argv
-    quit_lock = threading.Lock()
-    quitting = False
-
-    def quit_engine():
-        nonlocal quitting
-        with quit_lock:
-            if app is not None and not quitting:
-                quitting = True
-                try:
-                    app.quit()
-                except Exception:
-                    pass
-
-    def start_watcher(callback):
-        watcher = threading.Thread(target=callback, daemon=True)
-        watcher.start()
-        watchers.append(watcher)
-
-    class _Sink:
-        def write(self, _text: str) -> int:
-            return 0
-
-        def flush(self) -> None:
-            return None
-
-        def isatty(self) -> bool:
-            return False
+    control = RunControl(stop_event.is_set, max_seconds=max_seconds)
 
     try:
-        sys.stdout = _Sink()
-        sys.stderr = _Sink()
-        import gpcore  # noqa: PLC0415 - after sys.path setup
         from gpcore.core.events import communicate  # noqa: PLC0415
 
         from src.task.AutoCombatTask import AutoCombatTask  # noqa: PLC0415
@@ -514,17 +479,13 @@ def run_engine(
         if stop_event.is_set():
             return False
         # 启动时和运行全程都盯着窗口尺寸：游戏登录后可能自行改回 2K。
-        window_watch = threading.Thread(
-            target=_watch_game_window_size, args=(on_log, window_done), daemon=True
-        )
-        window_watch.start()
+        session = HeadlessEngineSession(engine_config, entry=ENGINE_DIR / "garden_app.py")
+        session.background(_watch_game_window_size, on_log, session.tail_stop, name="ww-window-watch")
 
         on_log("每日任务引擎：初始化 OCR、模板和战斗模块…")
-        sys.argv = [str(ENGINE_DIR / "garden_app.py")]
         try:
-            app = gpcore.GPCore(engine_config)
-            # Load translations while sys.argv points at the engine folder;
-            # HeadlessApp resolves i18n relative to sys.argv[0].
+            app = session.open()
+            # HeadlessApp resolves i18n relative to the engine entry point.
             try:
                 app.headless_app.tr("Daily Task Completed")
             except Exception:
@@ -536,14 +497,6 @@ def run_engine(
             return False
         startup_reporter = _StartupReporter(on_log)
         communicate.starting_emulator.connect(startup_reporter)
-
-        def watch_stop() -> None:
-            while not watch_done.wait(0.2):
-                if stop_event.is_set():
-                    quit_engine()
-                    return
-
-        start_watcher(watch_stop)
 
         task_class = AutoCombatTask if mode == "character" else DailyTask
         if mode == "ww_fusion":
@@ -561,18 +514,13 @@ def run_engine(
             task = None
         if task is not None:
             on_log("每日任务：已连接进度监控")
-            progress_thread = threading.Thread(
-                target=_watch_task_progress,
-                args=(task, on_log, progress_done, app.task_executor, on_launcher_frame),
-                daemon=True
+            session.background(
+                _watch_task_progress, task, on_log, session.tail_stop, app.task_executor, on_launcher_frame,
+                name="ww-engine-progress",
             )
-            progress_thread.start()
 
         start = LOG_PATH.stat().st_size if LOG_PATH.is_file() else 0
-        tail_thread = threading.Thread(
-            target=_tail_log, args=(LOG_PATH, start, on_log, tail_stop), daemon=True
-        )
-        tail_thread.start()
+        session.background(_tail_log, LOG_PATH, start, on_log, session.tail_stop, name="ww-engine-log")
 
         if stop_event.is_set():
             return False
@@ -580,33 +528,24 @@ def run_engine(
             duration = max(1.0, float(settings.get("loop_seconds", 60)))
             on_log(f"角色循环：开始自动战斗，最长 {duration:.0f} 秒")
             was_enabled = bool(getattr(task, "enabled", False))
-            exit_event = getattr(app, "exit_event", None)
+            loop_control = RunControl(stop_event.is_set, max_seconds=duration)
 
-            def stop_later() -> None:
-                deadline = time.monotonic() + duration
-                while time.monotonic() < deadline and not stop_event.is_set():
-                    # 引擎已退出或任务被提前禁用时不再空等到 loop_seconds。
-                    if exit_event is not None and exit_event.is_set():
-                        return
-                    if was_enabled and not getattr(task, "enabled", True):
-                        break
-                    if watch_done.wait(0.2):
-                        return
-                if not watch_done.is_set():
-                    quit_engine()
+            def observe():
+                if was_enabled and not getattr(task, "enabled", True):
+                    session.request_stop()
 
-            start_watcher(stop_later)
-            app.run_task(task or task_class)
+            if session.execute(task or task_class, loop_control, observe=observe) is StopReason.CANCELLED:
+                return False
         elif mode == "ww_fusion":
             if task is None:
                 raise RuntimeError("未连接标准融合任务")
             task.manual_fusion_complete = False
             task.manual_fusion_requested = True
             try:
-                app.run_task(task)
+                reason = session.execute(task, control)
             finally:
                 task.manual_fusion_requested = False
-            if not task.manual_fusion_complete or stop_event.is_set():
+            if reason is not None or not task.manual_fusion_complete:
                 return fail("标准融合未核验结束，请在游戏内检查当前状态。")
             if results is not None:
                 from ..results import result
@@ -617,7 +556,7 @@ def run_engine(
             farm = settings.get("farm")
             on_log("每日任务：刷取目标：" + _FARM_LABELS.get(farm, farm or "未指定"))
             on_log("每日任务：等待进入大世界…")
-            app.run_task(task or task_class)
+            session.execute(task or task_class, control)
             on_log("每日任务：流程结束")
 
         # 引擎在线程内吞掉任务异常后 run_task 仍会正常返回；只有未捕获异常会让任务中止。
@@ -630,7 +569,13 @@ def run_engine(
         if results is not None:
             results.extend(getattr(monitored, "step_results", ()))
         fatal = getattr(monitored, "_fatal_error", None) if monitored is not None else None
-        if mode == "daily" and not stop_event.is_set() and fatal is None:
+        if mode != "character":
+            reason = control.reason()
+            if reason is StopReason.CANCELLED:
+                return False
+            if reason is not None:
+                return fail(f"每日任务：{reason.value}")
+        if mode == "ww_daily" and not stop_event.is_set() and fatal is None:
             rows = getattr(monitored, "step_results", ())
             from ..results import resolve_completion
 
@@ -641,8 +586,9 @@ def run_engine(
                 return False
         if fatal is not None and not stop_event.is_set():
             return fail(f"每日任务：任务异常中止 - {fatal}")
-        if mode == "daily" and settings.get("exit_after") and not stop_event.is_set():
-            # 引擎的「完成后退出游戏」只结束游戏进程，这里把启动器一并收尾。
+        if mode == "ww_daily" and settings.get("exit_after") and not stop_event.is_set():
+            # 输入与截图释放后，再关闭客户端和启动器。
+            session.close()
             try:
                 from ..session import close_game_session
 
@@ -664,16 +610,5 @@ def run_engine(
                 communicate.starting_emulator.disconnect(startup_reporter)
             except Exception:
                 pass
-        watch_done.set()
-        progress_done.set()
-        tail_stop.set()
-        window_done.set()
-        for watcher in watchers:
-            watcher.join(timeout=1)
-        if window_watch is not None:
-            window_watch.join(timeout=1)
-        if progress_thread is not None:
-            progress_thread.join(timeout=1)
-        if tail_thread is not None:
-            tail_thread.join(timeout=1)
-        quit_engine()
+        if session is not None:
+            session.close()

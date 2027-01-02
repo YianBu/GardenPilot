@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
+from ..paths import APP_DIR, RESOURCE_DIR
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 ENGINE_DIR = PACKAGE_DIR / "engine"
-RUNTIME_DIR = PACKAGE_DIR.parent / "runtime"
-ROOT = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else PACKAGE_DIR.parents[1]
-)
+RUNTIME_DIR = RESOURCE_DIR / "garden_pilot" / "runtime"
+ROOT = APP_DIR
 
 os.environ.setdefault("GARDENPILOT_ENGINE_DIR", str(ENGINE_DIR))
 os.environ.setdefault("GARDENPILOT_RUNTIME_DIR", str(RUNTIME_DIR))

@@ -102,3 +102,58 @@ class LoginRetryTests(unittest.TestCase):
         self.assertFalse(outcome)
         self.assertFalse(probes)
         self.assertEqual(clicks, [0])
+
+
+class RewardOverlayTests(unittest.TestCase):
+    def test_reward_overlay_text_requires_title_and_hint(self):
+        self.assertTrue(launcher.is_reward_overlay_text("获得", "点击下方空白处关闭"))
+        self.assertTrue(launcher.is_reward_overlay_text("获 得", "点击下方空白处关闭。"))
+        self.assertFalse(launcher.is_reward_overlay_text("已获得", "点击空白区域关闭"))
+        self.assertFalse(launcher.is_reward_overlay_text("获得", "点击空白区域关闭"))
+        self.assertFalse(launcher.is_reward_overlay_text("", "点击下方空白处关闭"))
+
+    def test_find_reward_overlay_checks_title_and_hint_regions(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        ocr = Mock()
+        ocr.texts.side_effect = lambda image: ["获得"] if image.shape[0] < 90 else ["点击下方空白处关闭"]
+        self.assertTrue(launcher.find_reward_overlay(frame, ocr))
+        ocr.texts.side_effect = lambda image: ["获得"] if image.shape[0] < 90 else ["点击空白处关闭"]
+        self.assertTrue(launcher.find_reward_overlay(frame, ocr))
+        ocr.texts.side_effect = lambda image: ["获得"] if image.shape[0] < 90 else ["点击任意位置继续"]
+        self.assertFalse(launcher.find_reward_overlay(frame, ocr))
+
+    def test_reward_popup_is_dismissed_before_main_page_check(self):
+        tick = [0.0]
+
+        def advance(delay):
+            tick[0] += delay
+
+        stop = Mock()
+        stop.wait.side_effect = advance
+        stop.is_set.return_value = False
+        clock = Mock(monotonic=lambda: tick[0])
+
+        class _FakeOcr:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def texts(self, image):
+                return ["获得"] if image.shape[0] < 90 else ["点击下方空白处关闭"]
+
+        popup = np.full((1080, 1920, 3), 40, np.uint8)
+        home = np.full((1080, 1920, 3), 120, np.uint8)
+        frames = [popup, popup, popup, home]
+        clicks = []
+        with patch.multiple(
+            launcher, time=clock, find_game_window=Mock(return_value=object()),
+            _grab_frame=lambda *args, **kwargs: frames.pop(0) if len(frames) > 1 else frames[0],
+            _main_score=lambda frame: float(frame is home),
+            _template_center=Mock(return_value=None), _template_score=lambda *_: 0.0,
+            _click_norm=lambda window, x, y, log, down_time=0.12: clicks.append((x, y)) or True,
+            _save_wait_snapshot=lambda *_: None,
+            REWARD_PROBE_INTERVAL=0.0, REWARD_CLICK_THROTTLE=0.0,
+        ), patch("garden_pilot.ocr.TextRecognizer", _FakeOcr):
+            logs = []
+            self.assertTrue(launcher.launch_ap(logs.append, stop))
+        self.assertEqual(clicks, [launcher.REWARD_CLICK])
+        self.assertTrue(any("「获得」奖励弹窗" in line for line in logs), logs)

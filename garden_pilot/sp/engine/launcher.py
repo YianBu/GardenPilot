@@ -13,6 +13,11 @@ from garden_pilot.sp.engine.daily_flow.reconnect import task_clock
 
 LOG = logging.getLogger(__name__)
 from garden_pilot.sp.engine._paths import CONFIGS_DIR as _SP_CONFIGS_DIR
+UPDATE_RESTART_ERROR = "白银之城更新已完成并已点击「确认」，需要重新启动游戏后继续"
+
+
+class UpdateRestartRequested(RuntimeError):
+    """已点击更新完成提示的「确认」，交给运行层重新启动游戏并重试一次。"""
 CACHE = _SP_CONFIGS_DIR / "official_launcher.txt"
 UNINSTALL_KEY = (
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SilverPalaceLauncherCN"
@@ -293,6 +298,7 @@ def enter_game(interaction, task, *, already_running):
         task_start_page as _task_start_page,
         title_entry_snapshot as _title_entry_snapshot,
         title_screen,
+        update_restart_target,
     )
 
     from garden_pilot.sp.engine.daily_flow.frame_gate import FrameGate, read_frame
@@ -307,15 +313,19 @@ def enter_game(interaction, task, *, already_running):
     identity = getattr(driver, 'identity', None)
     international = game_start._global_install(getattr(identity, 'path', None))
 
-    def title_target(frame):
+    def title_point_of(state, boxes):
         if international:
-            from garden_pilot.sp.engine.title_readonly import title_screen as _title_screen
-            state, boxes = _title_screen(frame, task)
             return _global_title_point(boxes) if state == 'other' else None
-        return TITLE_ENTRY_CENTER if _title_entry_snapshot(frame, task) else None
+        return TITLE_ENTRY_CENTER if state == 'title' else None
+
+    def title_target(frame):
+        return title_point_of(*title_screen(frame, task))
 
     class TitleChanged(Exception):
         """国际服标题特效造成短暂漏识别，按下前重新等待。"""
+
+    class RestartChanged(Exception):
+        """按下确认前更新提示已经消失或位置变化，没有点击。"""
 
     def still_loading(frame):
         """玩家自己开了游戏就点「运行」：进程刚启动，画面又认不出来，按加载处理。"""
@@ -373,13 +383,40 @@ def enter_game(interaction, task, *, already_running):
 
         # 只有 WindowTemporarilyBlocked 可在原窗口恢复后继续；F10、用户接管、窗口身份
         # 变化等其他异常直接向外抛出。暂停与恢复沿用同一截止时间和点击次数。
+        restart_target = None
         while now() < deadline:
             try:
                 driver.check()
                 frame = next_frame()
+                state, boxes = title_screen(frame, task)
+                restart = update_restart_target(boxes)
+                if restart is not None:
+                    # 更新完成后客户端提示「请重新启动游戏」：连续两帧确认同一按钮才点。
+                    if (restart_target is not None
+                            and max(abs(a - b) for a, b in zip(restart, restart_target)) <= 8):
+                        def restart_guard():
+                            driver.check()
+                            fresh = update_restart_target(title_screen(next_frame(), task)[1])
+                            if fresh is None or max(abs(a - b) for a, b in zip(fresh, restart)) > 8:
+                                raise RestartChanged
+
+                        try:
+                            driver.click_client("update_restart", restart, restart_guard)
+                        except RestartChanged:
+                            restart_target = None
+                        else:
+                            task.log_info("白银之城提示更新已完成，已点击「确认」，重新启动游戏后继续")
+                            raise UpdateRestartRequested(UPDATE_RESTART_ERROR)
+                    else:
+                        restart_target = restart
+                    deadline = max(deadline, now() + TITLE_LOAD_TIMEOUT)
+                    task.sleep(1)
+                    continue
+                restart_target = None
+                title_point = title_point_of(state, boxes)
                 # 游戏已运行时，仅在标题页或月卡弹窗进入登录流程。
                 if already_running:
-                    if title_target(frame) or card.target(frame):
+                    if title_point or card.target(frame):
                         already_running = False
                     elif not still_loading(frame):
                         return
@@ -404,7 +441,7 @@ def enter_game(interaction, task, *, already_running):
                     and not card.sent
                     and attempts < 2
                     and now() >= retry_at
-                    and (point := title_target(frame))
+                    and (point := title_point)
                 ):
                     task.log_info("识别到标题页，等待 3 秒复核")
                     task.sleep(3)

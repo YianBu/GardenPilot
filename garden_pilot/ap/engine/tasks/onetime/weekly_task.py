@@ -2,12 +2,13 @@
 
 两者都是独立的一次性任务（暂不接入每日流程）：
 
-* :class:`WeeklyWangeTask` 往厄残影：进入委托 → 地区委托 → 往厄残影，选择三个副本
-  之一与 I~VI 难度，按本周剩余次数与体力反复挑战；进入、战斗与结算沿用委托每日。
-* :class:`WeeklyCrisisTask` 危机讨伐：先领取周常活跃宝箱，再进入委托 → 星协集会 →
-  危机讨伐；常驻目标在晶钥石 ≥3 时以 3 倍领取并重复，蓝石限时本（列表最上面两个）
-  每周各打一次，倍率按周交替（基准周 3+2，隔周 2+3）。打过一次的副本会沉到列表底部，
-  选本时自动上下滚动查找。
+* :class:`WeeklyWangeTask` 往厄残影：先在委托页「往厄残影」卡片读取本周剩余次数（0 次直接跳过），
+  进入委托 → 地区委托 → 往厄残影，选择三个副本之一与 I~VI 难度，按剩余次数与体力反复挑战；
+  每次领取固定消耗 40 体力、无多倍，进入与战斗沿用委托每日。
+* :class:`WeeklyCrisisTask` 危机讨伐：进入委托 → 星协集会 → 危机讨伐，直接读取界面
+  右上角的异辉晶钥石（每周 5 枚）与晶钥石（每周 10 枚）数量；常驻目标在晶钥石 ≥3 时
+  以 3 倍领取并重复，异辉晶钥石限时本（列表最上面两个）每周各打一次，倍率按周交替
+  （基准周 3+2，隔周 2+3）。打过一次的副本会沉到列表底部，选本时自动上下滚动查找。
 
 页面识别以 OCR 为主（模板只作为快速路径），因为周常页面没有上游模板。
 """
@@ -26,7 +27,7 @@ from garden_pilot.ap.engine.core.detector.ocr_detector import OcrDetector
 from garden_pilot.ap.engine.data.feature_list import FeatureList
 from garden_pilot.ap.engine.data.page import (
     Page,
-    page_active,
+    page_commission,
     page_commission_crisis,
     page_commission_star,
     page_commission_wange,
@@ -35,13 +36,12 @@ from garden_pilot.ap.engine.data.page import (
 from garden_pilot.ap.engine.icons import Icons
 from garden_pilot.ap.engine.image.button_detector import ButtonThresholds
 from garden_pilot.ap.engine.interaction.mouse import InputFocusError
-from garden_pilot.ap.engine.image.frame_processes import make_hsv_isolator
-from garden_pilot.ap.engine.image.hsv_config import HSVRange
-from garden_pilot.ap.engine.tasks.onetime.claim_daily_task import active_exclamation_mark_mask
 from garden_pilot.ap.engine.tasks.onetime.commission_daily_task import (
+    AUTO_OPTION_GRACE_SECONDS,
     CHEST_CLAIM_BOX,
     CHEST_CLAIM_BUTTON,
     CHEST_DIALOG_BUTTONS_BOX,
+    CHEST_POWER_BOX,
     COMMISSION_OBJECTIVE_BOX,
     COMMISSION_RETURN_BOX,
     COMMISSION_RETURN_BUTTON,
@@ -53,6 +53,7 @@ from garden_pilot.ap.engine.tasks.onetime.commission_daily_task import (
     MAX_DIFFICULTY_CLICKS,
     TEST_MODE_KEY,
     CommissionDailyTask,
+    _compact_text,
 )
 from garden_pilot.ap.settings import crisis_limited_multipliers
 
@@ -64,7 +65,7 @@ CRISIS_LIMITED_ONE_KEY = "限时目标一"
 CRISIS_LIMITED_TWO_KEY = "限时目标二"
 CRISIS_IN_GAME_AUTO_KEY = "使用游戏内自动战斗"
 CRISIS_TEST_MODE_KEY = "测试模式（不消耗道具）"
-# 测试选项：打完在奖励领取界面点「不领取结算」，不消耗体力/次数/蓝石/晶钥石。
+# 测试选项：打完在奖励领取界面点「不领取结算」，不消耗体力/次数/异辉晶钥石/晶钥石。
 WEEKLY_NO_CLAIM_TEST_KEY = "测试模式（不领取奖励）"
 # 没打过的副本没有自动战斗选项：_enter_weekly_battle 返回该标记表示已进本但无自动战斗。
 AUTO_UNAVAILABLE = "unavailable"
@@ -99,7 +100,9 @@ WANGE_DEFAULT_COST = 40
 WANGE_TIERS = 6
 # 往厄残影详情页（1920x1080 实测）：顶部本周剩余次数、右侧副本标题与消耗、单人挑战按钮。
 PAGE_TITLE_BOX = (0.008, 0.008, 0.135, 0.080)
-WANGE_REMAIN_BOX = (0.700, 0.022, 0.820, 0.062)
+WANGE_REMAIN_BOX = (0.700, 0.022, 0.860, 0.075)
+# 委托页「往厄残影」卡片上的「本周剩余：3/3」（1920x1080 归一化，用于次数用完时直接跳过）。
+WANGE_CARD_REMAIN_BOX = (0.740, 0.440, 0.885, 0.525)
 WANGE_TITLE_BOX = (0.720, 0.210, 0.940, 0.320)
 # 往厄残影顶部体力读数比委托每日略宽（实测数字右沿到 1763px）。
 WANGE_POWER_BOX = (0.860, 0.022, 0.925, 0.062)
@@ -139,9 +142,11 @@ CRISIS_PERMANENT: tuple[str, ...] = (
     "卷土重来",
     "……本来想捡海草",
 )
-# 蓝石限时本：默认列表最上面两个（拿它们热身 / 已确认目标），每周各打一次；
+# 异辉晶钥石限时本：默认列表最上面两个（拿它们热身 / 已确认目标），每周各打一次；
 # 倍率按周交替（本周 3+2、下周 2+3，见 settings.crisis_limited_multipliers），
-# 每周一发放 5 枚蓝石；名称留空跳过。下表为基准周（3+2）对应的键与倍率。
+# 每周一发放 5 枚异辉晶钥石；名称留空跳过。下表为基准周（3+2）对应的键与倍率。
+CRISIS_BLUE_STONE_NAME = "异辉晶钥石"
+CRISIS_YELLOW_STONE_NAME = "晶钥石"
 CRISIS_LIMITED_DEFAULT_NAMES: tuple[str, str] = ("拿它们热身", "已确认目标")
 CRISIS_LIMITED_MULTIPLIERS: tuple[tuple[str, int], ...] = (
     (CRISIS_LIMITED_ONE_KEY, 3),
@@ -165,12 +170,15 @@ CRISIS_SOLO_BUTTON = ButtonThresholds.for_dark_button(
     min_center_ratio=0.40,
     box_name="crisis_solo",
 )
-CRISIS_ACTIVE_WEEKLY_TAB_BOX = (0.5500, 0.0315, 0.5891, 0.0537)
-CRISIS_ACTIVE_TASK_BOX = (0.89, 0.14, 0.92, 0.83)
-CRISIS_ACTIVE_CHEST_BOX = (0.4224, 0.8843, 0.8802, 0.9148)
 CRISIS_PERMANENT_MULTIPLIER = 3
 CRISIS_PERMANENT_COST = 3
 CRISIS_MAX_RUNS = 10
+# 危机讨伐领奖后的两页（1920x1080 实测相对坐标）：
+# ① MVP 展示页：右上区域有「MVP」字样（结算页的 MVP 在左侧），点左侧空白处一次进入结算页；
+# ② 战斗结算页：右下角「返回」按钮，点击后回到危机讨伐选择页（不是副本详情页）。
+CRISIS_MVP_BOX = (0.60, 0.20, 0.95, 0.45)
+CRISIS_MVP_BLANK_POINT = (0.22, 0.62)
+CRISIS_RESULTS_RETURN_BOX = (0.75, 0.80, 0.98, 0.95)
 
 
 # ── 文本与识别辅助 ──
@@ -313,7 +321,7 @@ class WeeklyBaseTask(CommissionDailyTask):
         self.ui_ensure(page)
         scroll_box = self.scroll_box
         title_box = self.box_of_screen(*self._commission_title_box())
-        listing = OcrDetector(match=names, box=scroll_box)
+        listing = self._resolve_detector(OcrDetector(match=names, box=scroll_box))
         desired = self._difficulty_target(group)
         tier_count = self._difficulty_tier_count(group)
         difficulty_clicks = 0
@@ -323,6 +331,7 @@ class WeeklyBaseTask(CommissionDailyTask):
         solo_clicked_at = None
         start_clicked_at = None
         loading_after_start = False
+        dungeon_seen_at = None
         dialog = ""
         for frame in self.loop(150):
             if frame is None:
@@ -344,11 +353,10 @@ class WeeklyBaseTask(CommissionDailyTask):
             if initial_auto is not None:
                 return initial_auto
             if solo_clicked_at is not None or start_clicked_at is not None:
-                # 没打过的副本没有自动战斗选项：开始挑战后看到关卡目标（或加载完成且已离开详情页）即算进本。
-                if self._weekly_dungeon_visible(frame, page):
-                    self.log_info("未检测到自动战斗选项（未通关副本），使用脚本战斗。")
-                    return AUTO_UNAVAILABLE
-                if (
+                # 没打过的副本没有自动战斗选项：开始挑战后看到关卡目标（或加载完成且已离开详情页）即算进本；
+                # 进本后先等图标宽限 AUTO_OPTION_GRACE_SECONDS 秒（每帧仍先检测图标），
+                # 仍未出现才按未通关副本走脚本战斗。
+                in_dungeon = self._weekly_dungeon_visible(frame, page) or (
                     start_clicked_at is not None
                     and loading_after_start
                     and self.active_time() - start_clicked_at >= 2.0
@@ -358,7 +366,12 @@ class WeeklyBaseTask(CommissionDailyTask):
                         frame=frame,
                         thresholds=COMMISSION_START_BUTTON,
                     )
-                ):
+                )
+                if in_dungeon and dungeon_seen_at is None:
+                    dungeon_seen_at = self.active_time()
+                if dungeon_seen_at is not None:
+                    if self.active_time() - dungeon_seen_at < AUTO_OPTION_GRACE_SECONDS:
+                        continue
                     self.log_info("未检测到自动战斗选项（未通关副本），使用脚本战斗。")
                     return AUTO_UNAVAILABLE
             if self.active_time() < next_input:
@@ -522,7 +535,7 @@ class WeeklyWangeTask(WeeklyBaseTask):
         self.icon = Icons.Task
         self.description = self.tr(
             "在委托 → 地区委托 → 往厄残影中选择副本与难度，按本周剩余次数与体力挑战；"
-            "领取倍率随体力，最多 3 倍。"
+            "每次领取固定消耗 40 体力，无多倍。"
         )
 
     # ── 难度条：蓝色胶囊 + 深蓝选中圆环 ──
@@ -662,13 +675,42 @@ class WeeklyWangeTask(WeeklyBaseTask):
         return self._ui_page_appear_in_frame(page_commission_wange, frame)
 
     def _summary_text(self, power) -> str:
-        detail = "、".join(f"{n}倍" for n in self._multipliers)
-        rounds = f"已结算 {len(self._multipliers)} 场" + (f"（{detail}）" if detail else "")
+        rounds = f"已结算 {len(self._multipliers)} 场"
         target = getattr(self, "_wange_target", "")
         remaining = getattr(self, "_wange_remaining", None)
         total = getattr(self, "_wange_total", 3)
         tail = f" · 本周剩余次数 {remaining}/{total}" if remaining is not None else ""
         return f"往厄残影 · {target} · {rounds} · 剩余体力 {power}{tail}"
+
+    def _wange_done_summary(self, target: str) -> str:
+        total = getattr(self, "_wange_total", 3)
+        return (
+            f"往厄残影 · {target} · 已结算 0 场 · 本周剩余次数 0/{total}"
+            "（本周奖励次数已领完，跳过）"
+        )
+
+    def _claim_multiplier(self, power: int, cost: int) -> int:
+        # 往厄残影开箱弹窗固定一次领取 40 体力，无多倍。
+        return 1
+
+    # 固定单次领取：正常领奖一次只会扣 40 体力，不需要再核对扣费差额。
+    _verify_claim_debit = False
+
+    def _claim_info_text(self, multiplier: int, cost: int) -> str:
+        return f"消耗 {cost} 体力（无多倍）"
+
+    def _chest_action(self, frame, claim, cost, *, power=None):
+        """往厄残影的「打开宝箱」弹窗固定单次领取：OCR 核对按钮文字与体力后直接点「领取结算」。"""
+        if frame is None or claim is None:
+            return None
+        if self._chest_dialog_buttons(frame)[1] is None:
+            return None
+        if power is None:
+            power = self._read_power(frame, CHEST_POWER_BOX)
+        if power is None or power < cost:
+            return None
+        self.log_info(f"往厄残影确认领取：消耗 {cost} 体力（无多倍），领取前体力 {power}")
+        return claim
 
     def _reset_weekly_state(self, target: str) -> None:
         self._wange_target = target
@@ -713,6 +755,20 @@ class WeeklyWangeTask(WeeklyBaseTask):
             if parsed is not None:
                 self._wange_remaining, self._wange_total = parsed
                 return parsed[0]
+        return None
+
+    def _read_wange_card_remaining(self, timeout: float = 8.0) -> int | None:
+        """在委托页「往厄残影」卡片上读取「本周剩余：x/3」；读不到返回 None。"""
+        for frame in self.loop(timeout, raise_if_time_out=False):
+            if frame is None or self.is_loading_screen(frame):
+                continue
+            parsed = _parse_fraction(_ocr_join(self, frame, WANGE_CARD_REMAIN_BOX))
+            if parsed is not None:
+                value, total = parsed
+                if total:
+                    self._wange_total = total
+                self._wange_remaining = value
+                return value
         return None
 
     def _wait_wange_remaining(self, previous: int, timeout: float = 20.0) -> int | None:
@@ -897,6 +953,17 @@ class WeeklyWangeTask(WeeklyBaseTask):
             or bool((self.config or {}).get(TEST_MODE_KEY))
         )
         self._reset_weekly_state(target)
+        # 先在委托页「往厄残影」卡片上读本周剩余次数：3 次领完后直接跳过。
+        self.ui_ensure(page_commission)
+        if not preview and not no_claim:
+            card_remaining = self._read_wange_card_remaining()
+            if card_remaining is not None and card_remaining <= 0:
+                summary = self._wange_done_summary(target)
+                self.daily_summary = summary
+                self.info["周常结算"] = summary
+                self.log_info(summary)
+                self.ui_ensure(page_main)
+                return
         self.ui_ensure(page_commission_wange)
         if not self._select_wange_stage(target):
             raise RuntimeError(f"未能选中往厄残影副本：{target}")
@@ -909,8 +976,9 @@ class WeeklyWangeTask(WeeklyBaseTask):
         if no_claim:
             self._run_wange_no_claim_test(target)
             return
-        self.log_info(f"往厄残影：{target} · 单次消耗 {self._wange_cost} 体力")
+        self.log_info(f"往厄残影：{target} · 单次消耗 {self._wange_cost} 体力（无多倍）")
         runs = 0
+        done = False
         while runs < WANGE_MAX_RUNS:
             if not self._select_wange_stage(target):
                 raise RuntimeError(f"未能选中往厄残影副本：{target}")
@@ -919,6 +987,7 @@ class WeeklyWangeTask(WeeklyBaseTask):
                 raise RuntimeError("未能读取往厄残影本周剩余次数，已停止。")
             if remaining <= 0:
                 self.log_info("往厄残影本周奖励次数已用完。")
+                done = True
                 break
             power = self._get_power()
             if power < self._wange_cost:
@@ -934,7 +1003,10 @@ class WeeklyWangeTask(WeeklyBaseTask):
         if self._pending_claim is not None:
             # 最后一场可能把次数用尽：仍读取一次体力完成扣费核验并计入结算。
             self._get_power()
-        summary = self._summary_text(self._entry_power)
+        if done and not self._multipliers:
+            summary = self._wange_done_summary(target)
+        else:
+            summary = self._summary_text(self._entry_power)
         self.daily_summary = summary
         self.info["周常结算"] = summary
         self.log_info(summary)
@@ -942,7 +1014,7 @@ class WeeklyWangeTask(WeeklyBaseTask):
 
 
 class WeeklyCrisisTask(WeeklyBaseTask):
-    """星协集会 · 危机讨伐：周常活跃领晶钥石，常驻本 3 倍领取，蓝石限时本每周轮替 3+2 / 2+3。"""
+    """星协集会 · 危机讨伐：右上角直接读异辉晶钥石/晶钥石，常驻本晶钥石 3 倍领取，限时本每周轮替 3+2 / 2+3。"""
 
     sub_task_default_config: ClassVar[dict] = {
         CRISIS_TARGET_KEY: CRISIS_PERMANENT[0],
@@ -954,10 +1026,10 @@ class WeeklyCrisisTask(WeeklyBaseTask):
     }
     sub_task_config_description: ClassVar[dict] = {
         CRISIS_TARGET_KEY: "常驻目标：晶钥石 ≥3 时与此本以 3 倍领取，直到晶钥石少于 3。",
-        CRISIS_LIMITED_ONE_KEY: "蓝石限时本一（列表最上面）：每周一次，倍率按周与限时本二交替（本周 3+2 / 下周 2+3）；留空跳过。",
-        CRISIS_LIMITED_TWO_KEY: "蓝石限时本二：每周一次，倍率与限时本一交替；留空跳过。",
+        CRISIS_LIMITED_ONE_KEY: "异辉晶钥石限时本一（列表最上面）：每周一次，倍率按周与限时本二交替（本周 3+2 / 下周 2+3）；留空跳过。",
+        CRISIS_LIMITED_TWO_KEY: "异辉晶钥石限时本二：每周一次，倍率与限时本一交替；留空跳过。",
         CRISIS_IN_GAME_AUTO_KEY: "关闭时由脚本战斗，通关后开启游戏内自动战斗领取奖励。",
-        WEEKLY_NO_CLAIM_TEST_KEY: "测试选项：打完在奖励领取界面选择「不领取结算」，不消耗蓝石/晶钥石。",
+        WEEKLY_NO_CLAIM_TEST_KEY: "测试选项：打完在奖励领取界面选择「不领取结算」，不消耗异辉晶钥石/晶钥石。",
     }
     sub_task_config_type: ClassVar[dict] = {
         CRISIS_TARGET_KEY: {"type": "drop_down", "options": list(CRISIS_PERMANENT)},
@@ -968,8 +1040,8 @@ class WeeklyCrisisTask(WeeklyBaseTask):
         self.name = "危机讨伐"
         self.icon = Icons.Task
         self.description = self.tr(
-            "先领取周常活跃宝箱，再进入委托 → 星协集会 → 危机讨伐：常驻目标在晶钥石 ≥3 时 3 倍领取，"
-            "蓝石限时本各打一次（倍率按周交替 3+2 / 2+3）。"
+            "进入委托 → 星协集会 → 危机讨伐，直接读取右上角的异辉晶钥石与晶钥石数量："
+            "常驻目标在晶钥石 ≥3 时 3 倍领取，异辉晶钥石限时本各打一次（倍率按周交替 3+2 / 2+3）。"
         )
         self._active_boss = ""
         self._crisis_log: list[str] = []
@@ -995,68 +1067,6 @@ class WeeklyCrisisTask(WeeklyBaseTask):
     def _summary_text(self, power) -> str:
         return " · ".join(self._crisis_log) if self._crisis_log else "危机讨伐"
 
-    # ── 周常活跃领取（只领周常页签的任务与宝箱） ──
-    def _claim_weekly_active(self) -> None:
-        if not self.ui_ensure(page_active):
-            raise RuntimeError("未能进入周常活跃页面，已停止挑战。")
-        tab_box = self.box_of_screen(*CRISIS_ACTIVE_WEEKLY_TAB_BOX)
-        idle = None
-        clicked = False
-        received = False
-        for frame in self.loop(60, raise_if_time_out=False):
-            if frame is None or self.is_loading_screen(frame):
-                idle = None
-                continue
-            if self.handle_claim_popup(frame):
-                idle = None
-                received = clicked
-                self.sleep(0.2)
-                continue
-            if not self.find_one(
-                FeatureList.active_weekly_check,
-                frame=frame,
-                mask_function=make_hsv_isolator(HSVRange.WHITE, invert=True),
-            ):
-                idle = None
-                if self._ui_page_appear_in_frame(page_active, frame):
-                    if self.click(tab_box) is False:
-                        raise RuntimeError("周常活跃页签切换失败，已停止挑战。")
-                    self.sleep(0.3)
-                continue
-            if box := self.find_one(
-                FeatureList.active_weekly_claim_task, frame=frame, box=self.box_of_screen(*CRISIS_ACTIVE_TASK_BOX)
-            ) or self.find_one(
-                FeatureList.active_weekly_exclamation_mark,
-                frame=frame,
-                mask_function=active_exclamation_mark_mask,
-                box=self.box_of_screen(*CRISIS_ACTIVE_CHEST_BOX),
-            ):
-                idle = None
-                if self.click(box) is False:
-                    raise RuntimeError("周常活跃领奖点击失败，已停止挑战。")
-                clicked = True
-                received = False
-            elif self.find_one(
-                FeatureList.active_weekly_exclamation_mark,
-                frame=frame,
-                mask_function=active_exclamation_mark_mask,
-            ):
-                idle = None
-            elif idle is None:
-                idle = self.active_time()
-            elif self.active_time() - idle >= 1.2:
-                if received:
-                    status = "周常活跃奖励已领取，页面已无待领项。"
-                elif clicked:
-                    status = "周常活跃已无待领项，未看到领奖回执。"
-                else:
-                    status = "周常活跃无可领奖励。"
-                self.info["周常活跃"] = status
-                self.log_info(status)
-                return
-            self.sleep(0.2)
-        raise RuntimeError("周常活跃核验超时，未确认奖励领取状态，已停止挑战。")
-
     def _read_crisis_counters(
         self, timeout: float = 20.0, *, previous: tuple[int, int] | None = None
     ) -> tuple[int, int]:
@@ -1075,9 +1085,12 @@ class WeeklyCrisisTask(WeeklyBaseTask):
                 return blue, yellow
             candidate = blue, yellow
         if previous is None:
-            raise RuntimeError("未能识别危机讨伐蓝石和晶钥石的稳定数量，已停止挑战。")
+            raise RuntimeError(
+                f"未能识别危机讨伐{CRISIS_BLUE_STONE_NAME}和{CRISIS_YELLOW_STONE_NAME}的稳定数量，已停止挑战。"
+            )
         raise RuntimeError(
-            f"危机讨伐领取待核验：道具数量未减少或读数不稳定，领取前蓝石 {previous[0]}、晶钥石 {previous[1]}。"
+            f"危机讨伐领取待核验：道具数量未减少或读数不稳定，领取前{CRISIS_BLUE_STONE_NAME} {previous[0]}、"
+            f"{CRISIS_YELLOW_STONE_NAME} {previous[1]}。"
         )
 
     def _verify_crisis_claim(
@@ -1087,8 +1100,9 @@ class WeeklyCrisisTask(WeeklyBaseTask):
         after = self._read_crisis_counters(timeout=25.0, previous=(blue, yellow))
         if after != expected:
             raise RuntimeError(
-                f"危机讨伐领取待核验：蓝石 {blue} → {after[0]}，晶钥石 {yellow} → {after[1]}，"
-                f"预期消耗 {blue_cost} 蓝石、{yellow_cost} 晶钥石，已停止挑战。"
+                f"危机讨伐领取待核验：{CRISIS_BLUE_STONE_NAME} {blue} → {after[0]}，"
+                f"{CRISIS_YELLOW_STONE_NAME} {yellow} → {after[1]}，"
+                f"预期消耗 {blue_cost} {CRISIS_BLUE_STONE_NAME}、{yellow_cost} {CRISIS_YELLOW_STONE_NAME}，已停止挑战。"
             )
         if ctx := vars(self).get("queue_context"):
             ctx.pending_review = ""
@@ -1120,7 +1134,8 @@ class WeeklyCrisisTask(WeeklyBaseTask):
         names = _name_matchers(name)
         scroll_box = self.box_of_screen(*CRISIS_LIST_BOX)
         title_box = self.box_of_screen(*CRISIS_TITLE_BOX)
-        listing = OcrDetector(match=names, box=scroll_box)
+        # OcrDetector 必须绑定宿主任务后才能直接 detect，否则会抛「未绑定任务宿主」。
+        listing = self._resolve_detector(OcrDetector(match=names, box=scroll_box))
         next_action = 0.0
         for frame in self.loop(timeout, raise_if_time_out=False):
             if frame is None or self.is_loading_screen(frame) or self._handle_bond_level_up(frame):
@@ -1161,13 +1176,42 @@ class WeeklyCrisisTask(WeeklyBaseTask):
             self._fight_commission()
         self._finish_crisis(self._auto_confirmed(use_game_auto, initial_auto), multiplier)
 
+    def _crisis_mvp_page(self, frame) -> bool:
+        """领奖后的 MVP 展示页：右上方 OCR 到「MVP」字样（战斗结算页的 MVP 在左侧）。"""
+        if frame is None:
+            return False
+        boxes = self.ocr(box=self.box_of_screen(*CRISIS_MVP_BOX), frame=frame)
+        text = "".join(str(getattr(box, "name", "") or "") for box in boxes).upper()
+        return "MVP" in re.sub(r"\s+", "", text)
+
+    def _crisis_results_return(self, frame):
+        """战斗结算页右下角「返回」：OCR 读到「返回」才返回点击框，点击后回到危机讨伐选择页。"""
+        if frame is None:
+            return None
+        boxes = self.ocr(box=self.box_of_screen(*CRISIS_RESULTS_RETURN_BOX), frame=frame)
+        for box in boxes:
+            if "返回" in _compact_text(getattr(box, "name", "")):
+                return box
+        return None
+
     def _finish_crisis(self, auto_confirmed: bool, multiplier: int) -> None:
+        """结算领取：无自动战斗选项时先走到宝箱按 F 打开「打开宝箱」弹窗，再按固定倍率领取。
+
+        与委托每日共用 ``_chest_dialog_buttons`` / ``_approach_chest`` / ``_chest_action``：
+        「打开宝箱」弹窗按 OCR 读到「领取结算」/「不领取结算」才认为打开，避免弹窗下方
+        暗色背景被 ``COMMISSION_RETURN_BUTTON`` 误判成结算页「返回」。
+
+        领取后依次经过 MVP 展示页（点左侧空白处一次）与战斗结算页（右下角「返回」），
+        返回危机讨伐选择页后结束。
+        """
         ctx = vars(self).get("queue_context")
         submitted = False
         settled = False
         next_return = 0.0
+        next_mvp_click = 0.0
         error = TimeoutError("危机讨伐结算超时，未确认领取奖励。")
-        for frame in self.loop(300, raise_if_time_out=error):
+        # 与委托每日一致：开启游戏内自动战斗时本循环同时覆盖整场战斗与领奖，留足 480 秒。
+        for frame in self.loop(480, raise_if_time_out=error):
             if frame is None:
                 continue
             if self.is_loading_screen(frame):
@@ -1176,6 +1220,24 @@ class WeeklyCrisisTask(WeeklyBaseTask):
                 continue
             if self._handle_skip_animation(frame):
                 continue
+            if submitted:
+                if self._back_on_commission_page(frame):
+                    return
+                if box := self._crisis_results_return(frame):
+                    # 战斗结算页：点右下角「返回」回到危机讨伐选择页。
+                    self._record_phase("委托返回")
+                    settled = True
+                    if self.active_time() >= next_return:
+                        self.click(box)
+                        next_return = self.active_time() + 0.8
+                    continue
+                if self._crisis_mvp_page(frame):
+                    # 领奖后的 MVP 展示页：点一次左侧空白处进入战斗结算页。
+                    if self.active_time() >= next_mvp_click:
+                        self._record_phase("委托结算")
+                        next_mvp_click = self.active_time() + 1.5
+                        self.click(*CRISIS_MVP_BLANK_POINT)
+                    continue
             enabled = self._game_auto_combat_enabled(frame)
             if enabled is not None:
                 self._record_phase("委托战斗")
@@ -1186,24 +1248,31 @@ class WeeklyCrisisTask(WeeklyBaseTask):
                 # 开箱动画里游戏会自行关闭托管，与委托每日一致只等结算。
                 self.sleep(self.once_sleep_time)
                 continue
-            if box := self.find_button(
-                self.box_of_screen(*COMMISSION_RETURN_BOX),
-                frame=frame,
-                thresholds=COMMISSION_RETURN_BUTTON,
-            ):
-                self._record_phase("委托返回")
-                settled = True
-                if self.active_time() >= next_return:
-                    self.click(box)
-                    next_return = self.active_time() + 0.6
-                continue
-            if claim := self.find_button(
-                self.box_of_screen(*CHEST_CLAIM_BOX),
-                frame=frame,
-                thresholds=CHEST_CLAIM_BUTTON,
-            ):
+            chest_no_claim, chest_claim = self._chest_dialog_buttons(frame)
+            chest_dialog_open = chest_claim is not None or chest_no_claim is not None
+            if not chest_dialog_open and not submitted:
+                if box := self.find_button(
+                    self.box_of_screen(*COMMISSION_RETURN_BOX),
+                    frame=frame,
+                    thresholds=COMMISSION_RETURN_BUTTON,
+                ):
+                    self._record_phase("委托返回")
+                    settled = True
+                    if self.active_time() >= next_return:
+                        self.click(box)
+                        next_return = self.active_time() + 0.6
+                    continue
+            claim = chest_claim
+            if claim is None:
+                claim = self.find_button(
+                    self.box_of_screen(*CHEST_CLAIM_BOX),
+                    frame=frame,
+                    thresholds=CHEST_CLAIM_BUTTON,
+                )
+            if claim:
                 self._record_phase("委托结算")
                 if not settled and not submitted:
+                    # 危机讨伐按固定倍率领取：1 份道具/倍，把倍率当作可支付份数交给 _chest_action。
                     action = self._chest_action(frame, claim, 1, power=multiplier)
                     if action is not None:
                         if action is claim:
@@ -1216,6 +1285,9 @@ class WeeklyCrisisTask(WeeklyBaseTask):
                             raise RuntimeError("危机讨伐领奖未确认，已停止重复点击")
                 self.sleep(self.once_sleep_time)
                 continue
+            if not settled and not submitted:
+                # 没有自动战斗选项（脚本战斗）：朝宝箱标记走位并按 F 打开「打开宝箱」弹窗。
+                self._approach_chest(frame)
             if self._back_on_commission_page(frame) and (settled or submitted):
                 if not submitted:
                     raise RuntimeError("危机讨伐已返回列表但未提交领取，请核验奖励。")
@@ -1228,8 +1300,8 @@ class WeeklyCrisisTask(WeeklyBaseTask):
         frame = self.next_frame()
         button = self._single_challenge_button(frame) if frame is not None else None
         summary = (
-            f"{target} · 蓝石 {blue if blue is not None else '未识别'}/5"
-            f" · 晶钥石 {yellow if yellow is not None else '未识别'}/10"
+            f"{target} · {CRISIS_BLUE_STONE_NAME} {blue if blue is not None else '未识别'}/5"
+            f" · {CRISIS_YELLOW_STONE_NAME} {yellow if yellow is not None else '未识别'}/10"
             f" · 限时本 {'、'.join(f'{name}（{m}倍）' for name, m in limited if name) or '未配置'}"
             f" · 常驻目标{'已选中' if selected else '未选中'}"
             f" · 单人挑战按钮{'已识别' if button is not None else '未识别'}"
@@ -1265,14 +1337,14 @@ class WeeklyCrisisTask(WeeklyBaseTask):
             self._wait_crisis_counter_unchanged(CRISIS_BLUE_BOX, blue) if blue is not None else None
         )
         if (yellow is not None and yellow_after is None) or (blue is not None and blue_after is None):
-            self.log_warning("测试不领取奖励：未能读取结算后的蓝石或晶钥石数量。")
+            self.log_warning(f"测试不领取奖励：未能读取结算后的{CRISIS_BLUE_STONE_NAME}或{CRISIS_YELLOW_STONE_NAME}数量。")
         verified = yellow_after is not None and blue_after is not None
         summary = (
             f"测试模式（不领取奖励）：危机讨伐 · 常驻 {target}"
             f" · 已战斗并选择不领取结算"
-            f" · 晶钥石 {yellow if yellow is not None else '未识别'}→"
+            f" · {CRISIS_YELLOW_STONE_NAME} {yellow if yellow is not None else '未识别'}→"
             f"{yellow_after if yellow_after is not None else '未识别'}"
-            f" · 蓝石 {blue if blue is not None else '未识别'}→"
+            f" · {CRISIS_BLUE_STONE_NAME} {blue if blue is not None else '未识别'}→"
             f"{blue_after if blue_after is not None else '未识别'}"
             + ("（未消耗，已核对）" if verified else "（未能核对数量）")
         )
@@ -1300,8 +1372,7 @@ class WeeklyCrisisTask(WeeklyBaseTask):
         self._multipliers = []
         self._pending_claim = None
         self.daily_summary = ""
-        if not preview and not no_claim:
-            self._claim_weekly_active()
+        # 危机讨伐界面右上角直接显示异辉晶钥石与晶钥石数量，不需要再去周常活跃页领奖。
         self.ui_ensure(page_commission_crisis)
         if preview:
             self._run_crisis_preview(target, limited)
@@ -1310,13 +1381,16 @@ class WeeklyCrisisTask(WeeklyBaseTask):
             self._run_crisis_no_claim_test(target, use_game_auto)
             return
         blue, yellow = self._read_crisis_counters()
-        self.log_info(f"危机讨伐：蓝石 {blue} · 晶钥石 {yellow} · 限时本倍率 {multipliers[0]}+{multipliers[1]}")
-        # 蓝石限时本：每周各打一次，倍率按周交替（本周 3+2 / 下周 2+3）；名称未配置或蓝石不足时跳过。
+        self.log_info(
+            f"危机讨伐：{CRISIS_BLUE_STONE_NAME} {blue} · {CRISIS_YELLOW_STONE_NAME} {yellow}"
+            f" · 限时本倍率 {multipliers[0]}+{multipliers[1]}"
+        )
+        # 异辉晶钥石限时本：每周各打一次，倍率按周交替（本周 3+2 / 下周 2+3）；名称未配置或数量不足时跳过。
         for name, multiplier in limited:
             if not name:
                 continue
             if blue < multiplier:
-                self.log_info(f"蓝石不足 {multiplier} 枚，跳过限时本：{name}")
+                self.log_info(f"{CRISIS_BLUE_STONE_NAME}不足 {multiplier} 枚，跳过限时本：{name}")
                 continue
             if not self._select_crisis_boss(name, timeout=15.0):
                 self.log_warning(f"危机讨伐未找到限时本「{name}」，已跳过。")
@@ -1325,7 +1399,7 @@ class WeeklyCrisisTask(WeeklyBaseTask):
             new_blue, _ = self._verify_crisis_claim(blue, yellow, blue_cost=multiplier)
             self._multipliers.append(multiplier)
             self._crisis_log.append(f"限时 {name} 1 场（{multiplier}倍）")
-            self.log_info(f"危机讨伐限时本 {name} 已领取，蓝石 {blue} → {new_blue}")
+            self.log_info(f"危机讨伐限时本 {name} 已领取，{CRISIS_BLUE_STONE_NAME} {blue} → {new_blue}")
             blue = new_blue
         # 常驻本：晶钥石 ≥3 时以 3 倍领取，直到少于 3。
         runs = 0
@@ -1336,7 +1410,10 @@ class WeeklyCrisisTask(WeeklyBaseTask):
             _, new_yellow = self._verify_crisis_claim(blue, yellow, yellow_cost=CRISIS_PERMANENT_COST)
             self._multipliers.append(CRISIS_PERMANENT_MULTIPLIER)
             runs += 1
-            self.log_info(f"危机讨伐常驻 {target} 第 {runs} 场已领取，晶钥石 {yellow} → {new_yellow}")
+            self.log_info(
+                f"危机讨伐常驻 {target} 第 {runs} 场已领取，"
+                f"{CRISIS_YELLOW_STONE_NAME} {yellow} → {new_yellow}"
+            )
             yellow = new_yellow
         parts = []
         if runs:
@@ -1344,12 +1421,15 @@ class WeeklyCrisisTask(WeeklyBaseTask):
         if any("限时" in item for item in self._crisis_log):
             parts.extend(item for item in self._crisis_log if "限时" in item)
         if not parts:
-            parts.append(f"未挑战（晶钥石 {yellow if yellow is not None else '未识别'}，蓝石 {blue if blue is not None else '未识别'}）")
+            parts.append(
+                f"未挑战（{CRISIS_YELLOW_STONE_NAME} {yellow if yellow is not None else '未识别'}，"
+                f"{CRISIS_BLUE_STONE_NAME} {blue if blue is not None else '未识别'}）"
+            )
         summary = (
             "危机讨伐 · "
             + " · ".join(parts)
-            + f" · 晶钥石剩 {yellow if yellow is not None else '未识别'}"
-            + f" · 蓝石剩 {blue if blue is not None else '未识别'}"
+            + f" · {CRISIS_YELLOW_STONE_NAME}剩 {yellow if yellow is not None else '未识别'}"
+            + f" · {CRISIS_BLUE_STONE_NAME}剩 {blue if blue is not None else '未识别'}"
         )
         self.daily_summary = summary
         self.info["周常结算"] = summary

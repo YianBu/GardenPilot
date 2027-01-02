@@ -38,10 +38,11 @@ _TONE_COLORS = {
     "failed": "#9F1C1C",
     "stopped": "#A8A293",
 }
-_STEP_ORDER = ("launch", "login", "battle", "claim", "bard", "guild", "mijin")
+_STEP_ORDER = ("launch", "login", "monthly", "battle", "claim", "bard", "guild", "mijin")
 _STEP_LABELS = {
     "launch": "游戏启动",
     "login": "大世界",
+    "monthly": "月卡",
     "battle": "夜航手册",
     "claim": "今日行程",
     "bard": "吟游诗集",
@@ -49,12 +50,13 @@ _STEP_LABELS = {
     "mijin": "迷津",
 }
 _STEP_DETAILS = {
-    "launch": "启动云游戏并完成登录",
-    "login": "等待登录后进入大世界",
-    "battle": "按所选目标（避险 / 扼守）完成 3 轮",
+    "launch": "正在启动游戏并等待登录…",
+    "login": "等待进入大世界",
+    "monthly": "发现月卡提示时自动领取",
+    "battle": "按所选目标完成夜航手册 3 轮",
     "claim": "打开今日行程并领取全部奖励",
-    "bard": "返回 ESC 主菜单进入吟游诗集，点击全部领取并关闭奖励弹窗",
-    "guild": "进入协会任务逐个领取每日 / 每周考察奖励，并领取 1500 活跃礼物盒",
+    "bard": "领取吟游诗集的转述见闻与见闻报酬奖励",
+    "guild": "领取协会考察奖励与 1500 活跃礼物盒",
     "mijin": "本周未完成时检查迷津进度",
 }
 
@@ -66,7 +68,8 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
     progress_game = "dna"
-    daily_live_steps = ("launch", "login")
+    daily_live_steps = ("launch", "login", "monthly")
+    _MONTHLY_LOG_MARKERS = ("发现月卡提示",)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -298,7 +301,7 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
         return f"{label} · 超时 {opts.timeout.value()} 秒 · {opts.mode.currentText()}"
 
     def _plan_steps(self) -> list[str]:
-        steps = ["launch", "login", "battle", "claim", "bard", "guild"]
+        steps = ["launch", "login", "monthly", "battle", "claim", "bard", "guild"]
         from ...weekly import weekly_due
 
         if self.options.mijin_check.isChecked() and weekly_due("dna_mijin"):
@@ -344,17 +347,30 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
         self._step_states = self._restore_daily_states(self._run_step_keys)
         self._render_flow()
 
+    def _battle_summary(self) -> str:
+        """夜航手册当前所选目标，空闲时与进行中显示在步骤下方（同鸣潮「体力副本」）。"""
+        target = next(
+            (text for text, radio in self.options.target_checks.items() if radio.isChecked()),
+            "",
+        )
+        return f"{target} · 3 轮" if target else "3 轮"
+
     def _render_flow(self) -> None:
         keys = self._run_step_keys
         for key in keys:
             state = self._step_states.get(key, "pending")
             detail = ""
-            if state == "running":
-                if key == self._current_step and self._live_detail:
-                    detail = self._live_detail
-                else:
-                    detail = _STEP_DETAILS.get(key, "进行中…")
-            elif state in ("failed", "stopped"):
+            if state == "skipped":
+                detail = self.optional_skip_detail
+            elif key == "battle":
+                summary = self._battle_summary()
+                if state == "pending":
+                    detail = summary
+                elif state == "running":
+                    detail = "正在刷取：" + summary
+                elif state in ("failed", "stopped"):
+                    detail = _STEP_DETAILS.get(key, "")
+            elif state in ("running", "failed", "stopped"):
                 detail = _STEP_DETAILS.get(key, "")
             self._step_widgets[key].update_step(_STEP_LABELS[key], state, detail)
         self._refresh_timeline()
@@ -382,34 +398,26 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
         if text in ("stopped", "error", "finished"):
             return
         if "每日战斗" in text or "战斗" in text:
-            self._advance_to("battle")
-            self._live_detail = text
-            self._render_flow()
+            self._advance_to_step("battle")
             return
         # 「吟游诗集领奖」「协会领奖」也含「领奖」，必须排在通用领奖分支之前
         if "吟游诗集" in text:
-            self._advance_to("bard")
+            self._advance_to_step("bard")
             return
         if "协会" in text:
-            self._advance_to("guild")
+            self._advance_to_step("guild")
             return
         if "每日领奖" in text or "领奖" in text:
-            self._advance_to("claim")
+            self._advance_to_step("claim")
             return
         if "迷津" in text:
-            self._advance_to("mijin")
-            self._live_detail = text
-            self._render_flow()
+            self._advance_to_step("mijin")
             return
         if "已进入大世界" in text or "等待进入大世界" in text:
             self._advance_to("login")
-            self._live_detail = text
-            self._render_flow()
             return
         if "每日入口" in text or "启动云游戏" in text or "登录" in text:
             self._advance_to("launch")
-            self._live_detail = text
-            self._render_flow()
             return
 
     def set_status(self, message: str) -> None:
@@ -433,6 +441,8 @@ class DnaDailyRunPage(DailyFlowMixin, QWidget):
 
     def append_log(self, message: str) -> None:
         append_log_line(self.log_view, message)
+        if any(marker in str(message) for marker in self._MONTHLY_LOG_MARKERS):
+            self._advance_to("monthly")
 
     def show_frame(self, frame) -> None:
         self.last_frame = frame

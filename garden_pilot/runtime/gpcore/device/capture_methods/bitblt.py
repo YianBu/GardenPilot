@@ -1,130 +1,71 @@
-import threading
+"""Capture a game client or its unobscured display position with GDI."""
 
-from gpcore.util.color import is_close_to_pure_color
-from gpcore.util.logger import Logger
+from threading import Lock
 
-from gpcore.device.capture_methods.base import BaseWindowsCaptureMethod
-from gpcore.device.capture_methods.bitblt_utils import (
-    capture_by_bitblt,
-    capture_desktop_by_bitblt,
-    clean_up_desktop_bitblt,
-    clean_up_bitblt,
-    composite_hwnds,
-    get_crop_point,
-)
+import win32gui
 
-logger = Logger.get_logger(__name__)
+from garden_pilot.runtime.engine.capture_api import BaseWindowsCaptureMethod
+from garden_pilot.runtime.engine.gdi import capture_by_bitblt, capture_desktop_by_bitblt, composite_hwnds, get_crop_point
+from garden_pilot.runtime.engine.window_frames import window_owner
 
 render_full = False
 
 
 class BitBltCaptureMethod(BaseWindowsCaptureMethod):
     name = "BitBlt"
-    short_description = "fastest, least compatible"
-    description = (
-            "\nThe best option when compatible. But it cannot properly record "
-            + "\nOpenGL, Hardware Accelerated or Exclusive Fullscreen windows. "
-            + "\nThe smaller the selected region, the more efficient it is. "
-    )
+    description = "Windows 窗口截图"
 
-    def __init__(self, hwnd_window: 'HwndWindow'):
+    def __init__(self, hwnd_window):
         super().__init__(hwnd_window)
-        self.dc_object = None
-        self.bitmap = None
-        self.window_dc = None
-        self.compatible_dc = None
-        self.last_hwnd = 0
-        self.last_width = 0
-        self.last_height = 0
-        self.lock = threading.Lock()
-        self.contexts = {}
-
-    def do_get_frame(self):
-        with self.lock:
-            hwnd = self.hwnd_window.hwnd
-            width = self.hwnd_window.real_width or self.hwnd_window.width
-            height = self.hwnd_window.real_height or self.hwnd_window.height
-            if not hwnd or (width or 0) <= 0 or (height or 0) <= 0:
-                return None  # 等待窗口绑定，不能用空句柄抓取桌面
-            if self.hwnd_window.real_x_offset != 0 or self.hwnd_window.real_y_offset != 0:
-                x = self.hwnd_window.real_x_offset
-                y = self.hwnd_window.real_y_offset
-            else:
-                x, y = get_crop_point(self.hwnd_window.window_width, self.hwnd_window.window_height,
-                                      self.hwnd_window.width, self.hwnd_window.height)
-
-            bg = capture_by_bitblt(self, hwnd, width, height, x, y, render_full)
-            bg = composite_hwnds(bg, self.hwnd_window, self.contexts, render_full)
-
-            return bg
+        self._lock = Lock()
+        self.print_window = None
+        self.allow_plain_fallback = False
 
     def get_name(self):
-        return f'BitBlt_{render_full}'
+        return "PrintWindow" if self._render_full() else self.name
 
-    def close(self):
-        """Release all GDI objects before the interpreter starts shutting down.
+    def _render_full(self):
+        return render_full if self.print_window is None else self.print_window
 
-        BitBlt contexts are used by the main capture and by any child windows
-        composited on top of it.  Leaving them for Python/pywin32 finalization
-        can race with the capture thread and cause a native access violation.
-        """
-        with self.lock:
-            clean_up_bitblt(self)
-            for context in self.contexts.values():
-                clean_up_bitblt(context)
-            self.contexts.clear()
+    def do_get_frame(self):
+        if not self.connected():
+            return None
+        with self._lock:
+            win = self.hwnd_window
+            handle = win.hwnd
+            owner = window_owner(handle)
+            if owner is None or owner != getattr(win, "_identity", owner):
+                return None
+            left, top, _, _ = win32gui.GetWindowRect(handle)
+            origin_x, origin_y = win.get_capture_origin()
+            full = self._render_full()
+            width = win.real_width or win.width
+            height = win.real_height or win.height
+            region = (self, handle, width, height, origin_x - left, origin_y - top)
+            frame = capture_by_bitblt(*region, full)
+            if frame is None and full and self.allow_plain_fallback and not self._stopping():
+                full = False
+                frame = capture_by_bitblt(*region, full)
+            if win.hwnd != handle or window_owner(handle) != owner:
+                return None
+            return composite_hwnds(frame, win, {}, full)
 
     def test_exclusive_full_screen(self):
-        frame = self.do_get_frame()
-        if frame is None:
-            logger.error(f'Failed to test_exclusive_full_screen {self.hwnd_window}')
-            return False
-        return True
+        return self.do_get_frame() is not None
 
     def test_is_not_pure_color(self):
-        frame = self.do_get_frame()
-        if frame is None:
-            logger.error(f'Failed to test_is_not_pure_color frame is None {self.hwnd_window}')
-            return False
-        else:
-            if is_close_to_pure_color(frame):
-                logger.error(f'Failed to test_is_not_pure_color failed {self.hwnd_window}')
-                return False
-            else:
-                return True
-
+        image = self.do_get_frame()
+        return image is not None and image.std() > 1.0
 
 
 class ForegroundBitBltCaptureMethod(BaseWindowsCaptureMethod):
     name = "ForegroundBitBlt"
-    short_description = "fastest, foreground only"
-    description = (
-            "\nCaptures the desktop pixels at the game window position. "
-            + "\nThis is designed for foreground-only overlays and upscalers. "
-            + "\nIt is very fast, but the game window must be in front and unobscured. "
-    )
-
-    def __init__(self, hwnd_window: 'HwndWindow'):
-        super().__init__(hwnd_window)
-        self.window_dc = None
-        self.dc_object = None
-        self.compatible_dc = None
-        self.bitmap = None
-        self.last_width = 0
-        self.last_height = 0
-        self.lock = threading.Lock()
 
     def do_get_frame(self):
-        if not self.hwnd_window.is_foreground():
+        window = self.hwnd_window
+        if not self.connected() or not window.is_foreground():
             return None
-
-        with self.lock:
-            x = self.hwnd_window.x + self.hwnd_window.real_x_offset
-            y = self.hwnd_window.y + self.hwnd_window.real_y_offset
-            width = self.hwnd_window.real_width or self.hwnd_window.width
-            height = self.hwnd_window.real_height or self.hwnd_window.height
-            return capture_desktop_by_bitblt(self, width, height, x, y)
-
-    def close(self):
-        with self.lock:
-            clean_up_desktop_bitblt(self)
+        x, y = window.get_capture_origin()
+        frame = capture_desktop_by_bitblt(self, window.real_width or window.width,
+                                          window.real_height or window.height, x, y)
+        return frame if window.is_foreground() else None

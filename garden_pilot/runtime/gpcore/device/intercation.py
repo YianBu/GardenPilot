@@ -1,2 +1,2 @@
-# Compatibility shim for the historical misspelled gpcore.device.intercation module.
-from gpcore.device.interaction_methods import *
+"""Compatibility for older game code using the misspelled input module name."""
+from .interaction import __all__, __getattr__

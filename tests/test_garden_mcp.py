@@ -30,7 +30,7 @@ class Reports(unittest.TestCase):
             {"id": self.run, "game_keys": ["wuthering"], "started_at": "2026-12-26",
              "outcome": "failed", "report_path": str(self.root / "unrelated.html"),
              "failure": {"source": "任务", "message": "错误 https://example.org/hidden"},
-             "task_results": [{"key": "daily", "name": "每日", "outcome": "failed"}]},
+             "task_results": [{"key": "ww_daily", "name": "每日", "outcome": "failed"}]},
             {"id": "20261225-163117-d49434", "game_keys": ["sp"], "started_at": "2026-12-25",
              "outcome": "success"},
         ]}), encoding="utf-8")
@@ -44,15 +44,15 @@ class Reports(unittest.TestCase):
         self.assertEqual(result["runs"][0]["id"], self.run)
         self.assertNotIn("hidden", str(result))
         details = gp.inspect_run(self.run)
-        self.assertEqual(details["tasks"][0]["key"], "daily")
+        self.assertEqual(details["tasks"][0]["key"], "ww_daily")
         self.assertNotIn("unrelated", str(details))
         self.assertEqual(details["frames"], [])
         self.assertIn("warning", gp.inspect_run("20261225-163117-d49434"))
 
     def test_repaired_history_visible_to_mcp(self):
-        recorder = run_reports.RunReportRecorder("test", ["nte_routine"], ["nte"])
+        recorder = run_reports.RunReportRecorder("test", ["nte_daily"], ["nte"])
         recorder.start(capture=False)
-        recorder.results = [{"key": "nte_routine", "outcome": "success"}]
+        recorder.results = [{"key": "nte_daily", "outcome": "success"}]
         recorder.note_cleanup_error("未确认退出")
         recorder.finish("success")
         run_reports.save_history([])
@@ -62,7 +62,7 @@ class Reports(unittest.TestCase):
         self.assertEqual(recent["cleanup_error"], "未确认退出")
         details = gp.inspect_run(recorder.report_id)
         self.assertEqual(details["frame_status"], "not_captured")
-        self.assertEqual(details["tasks"][0]["key"], "nte_routine")
+        self.assertEqual(details["tasks"][0]["key"], "nte_daily")
 
     def test_log_filters_and_redaction(self):
         (self.folder / "run.log").write_text(
@@ -123,7 +123,7 @@ class Reports(unittest.TestCase):
         for module in (ap, nte, sp):
             self.enterContext(patch.object(module, "SETTINGS_PATH", self.root / module.__name__))
         plan = gp.plans.Plan("main", "每日", "06:00",
-                             ["daily", "dna_daily", "nte_routine", "ap_daily", "sp_daily"])
+                             ["ww_daily", "dna_daily", "nte_daily", "ap_daily", "sp_daily"])
         once = gp.plans.OneOffPlan("once", "wuthering", date.today().isoformat(), "08:00")
         with (patch.object(gp.plans, "load_plans", return_value=[plan]),
               patch.object(gp.plans, "load_one_off_plans", return_value=[once]),
@@ -132,7 +132,7 @@ class Reports(unittest.TestCase):
         self.assertIn("|recurring|main|06:00", main["occurrence"])
         self.assertIn("|once|once|08:00", other["occurrence"])
         self.assertIn("接管", main["skip_reason"])
-        self.assertEqual(main["skipped"], ["daily"])
+        self.assertEqual(main["skipped"], ["ww_daily"])
         self.assertEqual([step["game"] for step in main["steps"]], ["dna", "nte", "ap", "sp"])
         self.assertFalse({"cloud", "client"} & main.keys())
         self.assertEqual(main["steps"][0]["location"], "子会话")

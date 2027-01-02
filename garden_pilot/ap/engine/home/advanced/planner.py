@@ -40,7 +40,7 @@ _CAPACITY_PREFIX = "capacity:"
 
 @dataclass(frozen=True, slots=True)
 class PlanningOptions:
-    budget_ms: float | None = 1500
+    budget_ms: float | None = 6000
     node_limit: int | None = 3000
     forge_upgrade_ms: float = 50.0
 
@@ -730,6 +730,21 @@ def plan(
                 return replace(scheduled, degradation=level, missing=shortage)
         except _BudgetExpired:
             continue
+    if executing and rows and not steps:
+        # 配平阶段超时没给出步骤时，用独立的小预算再取一份只算库存的计划，供下面的现货兜底仍能开工。
+        try:
+            fallback = plan(
+                snapshot,
+                include_equipment,
+                unavailable,
+                limit=opt.TimeLimit(1000),
+                lightweight=True,
+                options=options,
+            )
+        except _BudgetExpired:
+            fallback = None
+        if fallback is not None and fallback.steps:
+            steps, shortage = list(fallback.steps), fallback.missing
     resolved_shortage = Counter() if shortage is None else shortage
     if lightweight:
         return Plan((), resolved_shortage, status, None, 2)
@@ -1291,8 +1306,14 @@ def _schedule(snapshot, graph, balance, chosen, observations, now, limit, exclud
                 priorities[j] = (depth, weight, int(j in certified_set), tasks[j].modes[0].duration)
             end = start
         result = opt.list_schedule(problem, active=certified, priorities=priorities, limit=limit, partial=False)
+        if result.status == "unknown" and not limit.reached():
+            # 部分建筑满槽时缺少中间产物补给，整单贪心排程会卡在缺料处；
+            # 放宽为只排能执行的批次，避免把可用空位的制作一并退化为空计划。
+            partial = opt.list_schedule(problem, active=certified, priorities=priorities, limit=limit, partial=True)
+            if any(j is not None for j in partial.intervals):
+                result = partial
         if result.makespan is None or not any(j is not None for j in result.intervals):
-            return None, result.status
+            return None, result.status if result.status != "feasible" else "unknown"
         # The certified mix already excludes speculative producers. Refinement
         # changes only placement, never the quantities or the inventory proof.
         if not limit.reached():

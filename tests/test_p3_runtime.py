@@ -14,13 +14,13 @@ from garden_pilot import run_reports as reports
 from garden_pilot.build_manifest import module_bundle_entries
 from garden_pilot.diagnostics import collect_module_diagnostics
 from garden_pilot.dna.tasks import DnaDailyTask
-from garden_pilot.engine_scope import engine_scope, preparing_imports
+from garden_pilot.runtime.engine.scope import engine_scope, preparing_imports
 from garden_pilot.modules import REGISTRY
 from garden_pilot.modules.base import (
     BundleModule, DiagnosticModule, ExecutionModule, GameModule, PageModule, TaskCatalog,
 )
 from garden_pilot.run_timing import StepTiming, summarize
-from garden_pilot.headless_engine import HeadlessEngineSession, run_headless_task
+from garden_pilot.runtime.engine.headless import HeadlessEngineSession, run_headless_task
 
 
 class ModuleTests(unittest.TestCase):
@@ -147,7 +147,7 @@ class EngineTests(unittest.TestCase):
         log = Mock()
         with patch.object(bridge, "prepare_configs") as configs, \
                 patch.object(combat_runner, "_prepare_path") as prepare:
-            self.assertFalse(bridge.run_engine("daily", {}, log, stop))
+            self.assertFalse(bridge.run_engine("ww_daily", {}, log, stop))
             self.assertFalse(combat_runner.run_fishing_task(None, log, stop.is_set))
             result = combat_runner.run_volleyball_energy_task(None, log, stop.is_set)
             self.assertTrue(result["stopped"])
@@ -165,7 +165,7 @@ class EngineTests(unittest.TestCase):
         before = sys.path[:]
         with patch.object(bridge, "prepare_configs", side_effect=ValueError("config")):
             with self.assertRaisesRegex(ValueError, "config"):
-                bridge.run_engine("daily", {}, Mock(), threading.Event())
+                bridge.run_engine("ww_daily", {}, Mock(), threading.Event())
         self.assertEqual(sys.path, before)
 
     def test_startup_failure_restores_streams(self):
@@ -201,28 +201,91 @@ class EngineTests(unittest.TestCase):
                 if stage != "capture":
                     app.start_runtime.assert_not_called()
 
-    def test_deadline_and_normal_exit_each_quit_once(self):
+    def test_execution_deadline_and_normal_exit_each_quit_once(self):
+        from garden_pilot.runtime.engine.control import RunControl, StopReason
+
         for expired in (False, True):
             with self.subTest(expired=expired):
                 state = (sys.argv, sys.stdout, sys.stderr)
-                timeout = threading.Event()
                 app = Mock()
+                app.exit_event = threading.Event()
                 app.quit.side_effect = RuntimeError("quit")
                 session = HeadlessEngineSession({}, entry="test")
+                ticks = [0]
+                control = RunControl(lambda: False, max_seconds=1, clock=lambda: ticks[0])
+                causes = []
+
+                def run(_task):
+                    if expired:
+                        ticks[0] = 2
+                        self.assertTrue(app.exit_event.wait(2))
+
+                app.run_task.side_effect = run
                 with patch.dict(sys.modules, {"gpcore": SimpleNamespace(GPCore=lambda cfg: app)}):
                     try:
                         self.assertIs(session.open(), app)
                         self.assertEqual(sys.argv, ["test"])
-                        session.watch_deadline(lambda: False, 0 if expired else None, timeout.set)
-                        if expired:
-                            self.assertTrue(timeout.wait(2))
+                        reason = session.execute(object(), control, on_stop=causes.append)
                     finally:
                         session.close()
                     session.close()
-                self.assertEqual(timeout.is_set(), expired)
-                self.assertFalse(session._watcher.is_alive())
+                self.assertEqual(reason, StopReason.DEADLINE if expired else None)
+                self.assertEqual(causes, [StopReason.DEADLINE] if expired else [])
+                self.assertTrue(all(not thread.is_alive() for thread in session._threads))
                 app.quit.assert_called_once_with()
                 self.assertEqual((sys.argv, sys.stdout, sys.stderr), state)
+
+    def test_session_waits_for_engine_worker_before_returning_a_result(self):
+        from garden_pilot.runtime.engine.control import RunControl
+
+        exiting = threading.Event()
+        release = threading.Event()
+        done = threading.Event()
+        task_thread = threading.Thread(target=release.wait)
+        task_thread.start()
+        app = Mock()
+        app.exit_event = exiting
+        app.task_executor.thread = task_thread
+        app.run_task.side_effect = lambda _task: exiting.set()
+        session = HeadlessEngineSession({})
+        session.app = app
+
+        def execute():
+            try:
+                session.execute(object(), RunControl(lambda: False))
+            finally:
+                done.set()
+
+        execution = threading.Thread(target=execute)
+        execution.start()
+        try:
+            self.assertTrue(exiting.wait(1))
+            self.assertFalse(done.is_set())
+        finally:
+            release.set()
+            execution.join(2)
+            task_thread.join(2)
+            session.close()
+        self.assertTrue(done.is_set())
+
+    def test_capture_already_connected_can_start_without_a_scene(self):
+        from garden_pilot.runtime.engine.headless import _wait_capture_ready
+
+        executor = SimpleNamespace(connected=lambda: True, scene=None)
+        device = SimpleNamespace(capture_method=Mock(), refresh=Mock())
+        self.assertTrue(_wait_capture_ready(SimpleNamespace(task_executor=executor, device_manager=device),
+                                            lambda: False, timeout=0))
+        device.capture_method.get_frame.assert_called_once_with()
+        device.refresh.assert_not_called()
+
+        executor.scene = Mock()
+        self.assertTrue(_wait_capture_ready(SimpleNamespace(task_executor=executor, device_manager=device),
+                                            lambda: False, timeout=0))
+        executor.scene.set_game_capture_ready.assert_called_once_with(True)
+
+        executor.connected = lambda: False
+        self.assertFalse(_wait_capture_ready(SimpleNamespace(task_executor=executor, device_manager=device),
+                                             lambda: False, timeout=0))
 
 
 class TimingTests(unittest.TestCase):
@@ -241,7 +304,7 @@ class TimingTests(unittest.TestCase):
     def test_report_writes_readable_timings_without_capture(self):
         with patch.multiple(reports, REPORT_ROOT=self.root, HISTORY_PATH=self.root / "history.json",
                             _HISTORY_CACHE={"key": None, "entries": []}):
-            recorder = reports.RunReportRecorder("test", ["nte_routine"], ["nte"])
+            recorder = reports.RunReportRecorder("test", ["nte_daily"], ["nte"])
             recorder.start(capture=False)
             recorder.timing.enter("execution")
             recorder.finish("success")
@@ -255,7 +318,7 @@ class TimingTests(unittest.TestCase):
                             _HISTORY_CACHE={"key": None, "entries": []}), \
                 patch.object(reports, "append_runtime_log"), \
                 patch.object(StepTiming, "save", side_effect=OSError("disk")):
-            recorder = reports.RunReportRecorder("test", ["nte_routine"], ["nte"])
+            recorder = reports.RunReportRecorder("test", ["nte_daily"], ["nte"])
             recorder.start(capture=False)
             recorder.finish("success")
             self.assertTrue(recorder.report_path.is_file())

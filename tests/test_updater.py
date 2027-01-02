@@ -88,6 +88,23 @@ class UpdateProxySettingsTests(unittest.TestCase):
             path.write_text("not json", encoding="utf-8")
             self.assertEqual(updates.load_proxy(path), "")
 
+    def test_legacy_address_is_migrated_and_disabling_proxy_skips_environment(self):
+        from urllib.request import ProxyHandler
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            updates, "UPDATE_SETTINGS_PATH", Path(folder) / "updates.json"
+        ), patch.object(updates.urllib.request, "getproxies", return_value={"https": "http://system.proxy"}):
+            updates.UPDATE_SETTINGS_PATH.write_text('{"proxy":"legacy.proxy:8888"}', encoding="utf-8")
+            self.assertEqual(updates.load_download_proxy(), (updates.PROXY_CUSTOM, "http://legacy.proxy:8888"))
+            for mode, expected in (
+                (updates.PROXY_CUSTOM, ["http://legacy.proxy:8888"]),
+                (updates.PROXY_DIRECT, []),
+                (updates.PROXY_SYSTEM, ["http://system.proxy"]),
+            ):
+                updates.save_download_proxy(mode, "legacy.proxy:8888")
+                opener = updates.download_opener().__self__
+                self.assertEqual([h.proxies["https"] for h in opener.handlers if isinstance(h, ProxyHandler)], expected)
+
 
 class ReleaseParsingTests(unittest.TestCase):
     def test_parse_release_keeps_valid_assets_and_digest(self):
@@ -266,14 +283,14 @@ class DownloadAndExtractTests(unittest.TestCase):
             ],
         }
         stages = []
-        plan = updates.download_and_prepare(
-            release,
-            frozen=True,
-            progress=None,
-            stage=stages.append,
-            temp_dir=self.root,
-            opener=lambda request, timeout=10: _Reply(data),
-        )
+        def open_download(request, timeout=10):
+            return _Reply(data)
+
+        with patch.object(updates, "download_opener", return_value=open_download) as opener:
+            plan = updates.download_and_prepare(
+                release, frozen=True, stage=stages.append, temp_dir=self.root,
+            )
+        opener.assert_called_once_with()
         self.assertEqual(stages, ["download", "extract"])
         self.assertEqual(plan["mode"], "package")
         self.assertEqual(plan["version"], "9.9.9")

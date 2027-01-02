@@ -158,6 +158,75 @@ def battle_visible(frame, bar_threshold=0.55, red_threshold=1.0, detect_timer=Tr
     )
 
 
+# 目标完全在画面外时，屏幕左右两侧（约 0.10W / 0.90W、画面中部）会出现白色四角星方向指示：
+# 星体在 1080p 下约 32~41×22~24 像素，横向长尖角指向目标一侧，上下各有一颗 2~5 像素的小白点。
+# 2026-12-31 往厄残影 / 2026-12-26 委托每日运行报告帧实测：左侧中心 x≈182~192、右侧中心 x≈1718~1732，
+# y 在 476~634 之间。只在左右窄带内找星体并核对上下小点，避免把场景里的白色星光或界面文字当成指示。
+_INDICATOR_BANDS = ((140, 400, 245, 700), (1668, 400, 1775, 700))
+_INDICATOR_CENTER_X = ((165, 205), (1705, 1750))
+
+
+def _white_components(region):
+    b, g, r = cv2.split(region.astype(np.int16))
+    low = np.minimum(np.minimum(b, g), r)
+    high = np.maximum(np.maximum(b, g), r)
+    white = ((low > 170) & ((high - low) < 80)).astype(np.uint8)
+    count, labels, stats, _cents = cv2.connectedComponentsWithStats(white, 8)
+    comps = [
+        (index, int(x), int(y), int(w), int(h), int(area))
+        for index, (x, y, w, h, area) in enumerate(stats[1:], start=1)
+    ]
+    return labels, comps
+
+
+def _indicator_dot(comps, main_index, center_x, center_y, height, offset_low, offset_high) -> bool:
+    low, high = center_y + offset_low * height, center_y + offset_high * height
+    for index, x, y, w, h, area in comps:
+        if index == main_index:
+            continue
+        if not (2 <= area <= 45 and w <= 9 and h <= 9):
+            continue
+        if abs(x + w / 2.0 - center_x) <= 14 and low <= y + h / 2.0 <= high:
+            return True
+    return False
+
+
+def target_direction_indicator(frame) -> int | None:
+    """屏幕外目标的白色四角星方向指示：-1 目标在左侧、+1 在右侧、None 未出现。"""
+    if not valid_frame(frame):
+        return None
+    for (band_x0, band_y0, band_x1, band_y1), (cx0, cx1) in zip(_INDICATOR_BANDS, _INDICATOR_CENTER_X):
+        region = hud_crop(frame, band_x0, band_y0, band_x1, band_y1)
+        labels, comps = _white_components(region)
+        for index, x, y, w, h, area in comps:
+            if not (24 <= w <= 50 and 15 <= h <= 34):
+                continue
+            if not 1.1 <= w / max(1, h) <= 2.6:
+                continue
+            fill = area / (w * h)
+            if not 0.26 <= fill <= 0.55:
+                continue
+            center_x = band_x0 + x + w / 2.0
+            if not cx0 <= center_x <= cx1:
+                continue
+            component = labels[y : y + h, x : x + w] == index
+            axis = int(np.argmax(component.sum(axis=0)))
+            left_extent, right_extent = axis, w - 1 - axis
+            if right_extent >= left_extent + 6:
+                direction = 1
+            elif left_extent >= right_extent + 6:
+                direction = -1
+            else:
+                continue
+            center_y = y + h / 2.0
+            local_x = x + w / 2.0
+            if _indicator_dot(comps, index, local_x, center_y, h, -1.35, -0.55) and _indicator_dot(
+                comps, index, local_x, center_y, h, 0.55, 1.35
+            ):
+                return direction
+    return None
+
+
 def on_foot_attack_visible(frame):
     """步行普攻下方的鼠标图标。左键和底部为白色，右键为蓝色。"""
     if not valid_frame(frame):

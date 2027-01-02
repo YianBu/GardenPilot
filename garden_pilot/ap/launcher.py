@@ -36,6 +36,12 @@ MAIN_THRESHOLD = 0.80
 CONFIRM_THRESHOLD = 0.80
 # 更新提示正文区域（归一化坐标）：「需要更新…游戏资源」/「检测到更新内容…」。
 UPDATE_TEXT_REGION = (0.26, 0.44, 0.74, 0.57)
+# 进入游戏后可能弹出的「获得」奖励弹窗（标题 + 底部「点击下方空白处关闭」）。
+REWARD_TITLE_REGION = (0.42, 0.29, 0.58, 0.37)
+REWARD_HINT_REGION = (0.36, 0.71, 0.64, 0.80)
+REWARD_CLICK = (0.50, 0.85)
+REWARD_PROBE_INTERVAL = 2.0
+REWARD_CLICK_THROTTLE = 2.0
 UPDATE_PROBE_INTERVAL = 2.0
 UPDATE_CONFIRM_RETRY_INTERVAL = 5.0
 # 更新期间不套用普通启动的短超时；用户仍可随时停止。
@@ -171,6 +177,39 @@ def find_resource_update_prompt(
     if not is_resource_update_text(text):
         return None
     return center[0], center[1], text
+
+
+def _region_text(frame: np.ndarray, ocr, region: tuple[float, float, float, float]) -> str:
+    if frame is None or ocr is None:
+        return ""
+    try:
+        texts = ocr.texts(_crop_region(frame, region))
+    except Exception:
+        return ""
+    return "".join(str(text) for text in (texts or ()))
+
+
+def is_reward_overlay_text(title: str, hint: str) -> bool:
+    title = "".join(str(title or "").split())
+    hint = "".join(str(hint or "").split())
+    return "获得" in title and ("点击下方空白处关闭" in hint or ("空白处" in hint and "关闭" in hint))
+
+
+def find_reward_overlay(frame: np.ndarray, ocr) -> bool:
+    """检测「获得」奖励弹窗：标题正文与底部关闭提示双重核对，避免误点加载画面。"""
+    if frame is None or ocr is None:
+        return False
+    title = _region_text(frame, ocr, REWARD_TITLE_REGION)
+    if "获得" not in "".join(title.split()):
+        return False
+    return is_reward_overlay_text(title, _region_text(frame, ocr, REWARD_HINT_REGION))
+
+
+def _dismiss_reward_overlay(window: GameWindow, on_log: Callable[[str], None]) -> bool:
+    if _click_norm(window, REWARD_CLICK[0], REWARD_CLICK[1], on_log, down_time=0.05):
+        on_log("检测到「获得」奖励弹窗，已点击空白处关闭。")
+        return True
+    return False
 
 
 def _focus_window(window: GameWindow) -> bool:
@@ -336,6 +375,22 @@ def launch_ap(
     ocr_error_logged = False
     existing_unknown_since = time.monotonic() if already_running else None
     diag_saved = False
+    previous_thumb = None
+    last_reward_probe = 0.0
+    last_reward_click = 0.0
+
+    def ensure_ocr():
+        nonlocal ocr, ocr_error_logged
+        if ocr is None and not ocr_error_logged:
+            try:
+                from ..ocr import TextRecognizer
+
+                ocr = TextRecognizer()
+            except Exception as exc:  # noqa: BLE001 - OCR is optional for launch
+                ocr_error_logged = True
+                on_log(f"提示：文字识别不可用，无法自动识别游戏更新或奖励弹窗：{exc}")
+        return ocr
+
     while time.monotonic() < deadline:
         if stop_event.is_set():
             on_log("已停止启动蓝色星原。")
@@ -390,6 +445,19 @@ def launch_ap(
         if frame is None:
             stop_event.wait(0.4)
             continue
+        thumb = None
+        if isinstance(frame, np.ndarray) and frame.ndim == 3 and frame.size:
+            try:
+                thumb = cv2.resize(
+                    cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (64, 36), interpolation=cv2.INTER_AREA
+                )
+            except cv2.error:
+                thumb = None
+        still = (
+            thumb is not None and previous_thumb is not None
+            and float(cv2.absdiff(thumb, previous_thumb).mean()) < 1.5
+        )
+        previous_thumb = thumb
 
         # 每帧检查确认按钮，只有较慢的正文 OCR 需要限频。弹窗未核实时禁止点下层标题。
         confirm = _template_center(frame, CONFIRM_TEMPLATE, CONFIRM_THRESHOLD)
@@ -398,18 +466,8 @@ def launch_ap(
                 stop_event.wait(0.4)
                 continue
             last_update_probe = now
-            if ocr is None and not ocr_error_logged:
-                try:
-                    from ..ocr import TextRecognizer
-
-                    ocr = TextRecognizer()
-                except Exception as exc:  # noqa: BLE001 - OCR is optional for launch
-                    ocr_error_logged = True
-                    on_log(
-                        "提示：检测到确认按钮，但文字识别不可用，"
-                        f"无法自动确认游戏更新：{exc}"
-                    )
-            prompt = find_resource_update_prompt(frame, ocr) if ocr is not None else None
+            detector = ensure_ocr()
+            prompt = find_resource_update_prompt(frame, detector) if detector is not None else None
             if prompt is not None:
                 center_x, center_y, body_text = prompt
                 existing_unknown_since = None
@@ -459,6 +517,24 @@ def launch_ap(
                     on_log("蓝色星原进入尝试次数已达上限，仅等待主界面确认。")
             stop_event.wait(0.4)
             continue
+
+        # 进入游戏后可能弹出「获得」奖励弹窗挡住主界面：画面静止时限频 OCR 核对并点空白处关闭。
+        if (
+            still
+            and (already_running or title_seen or first_click is not None)
+            and now - last_reward_probe >= REWARD_PROBE_INTERVAL
+            and now - last_reward_click >= REWARD_CLICK_THROTTLE
+        ):
+            detector = ensure_ocr()
+            last_reward_probe = now
+            if detector is not None:
+                if find_reward_overlay(frame, detector):
+                    if not stop_event.is_set() and _dismiss_reward_overlay(window, on_log):
+                        last_reward_click = time.monotonic()
+                        existing_unknown_since = None
+                        previous_thumb = None
+                        stop_event.wait(0.4)
+                        continue
 
         if (
             existing_unknown_since is not None

@@ -13,7 +13,7 @@ import numpy as np
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from garden_pilot import child_session, run_reports
-from garden_pilot.engine_scope import engine_scope
+from garden_pilot.runtime.engine.scope import engine_scope
 from garden_pilot.evidence import EvidenceRecorder, WindowFrameSource
 from garden_pilot.failure_policy import classify_failure
 from garden_pilot.run_timing import StepTiming, summarize
@@ -168,7 +168,7 @@ class RecoveryTests(unittest.TestCase):
         manager.run_step.return_value = {"ok": False, "error": "子会话运行器连接已关闭"}
         errors = []
         with patch.object(child_session, "get_manager", return_value=manager):
-            self.assertFalse(child_session.run_engine_remote("daily", {}, Mock(), [], lambda: False,
+            self.assertFalse(child_session.run_engine_remote("ww_daily", {}, Mock(), [], lambda: False,
                                                             on_error=errors.append))
         self.assertEqual(errors, ["子会话运行器连接已关闭"])
 

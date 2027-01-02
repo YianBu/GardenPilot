@@ -26,6 +26,8 @@ DEFAULT_CLOSE_APPS: tuple[str, ...] = (
     "OneDrive.exe",
     "Discord.exe",
     "Telegram.exe",
+    "Magpie.exe",
+    "memreduct.exe",
 )
 
 DEFAULT_RESOLUTION: tuple[int, int] = (1920, 1080)
@@ -35,6 +37,7 @@ DEFAULTS: dict = {
     "elevate": True,
     "view_only": True,
     "close_on_exit": True,
+    "mute_audio": True,
     "close_apps": list(DEFAULT_CLOSE_APPS),
 }
 
@@ -46,12 +49,45 @@ def settings_path() -> Path:
     return Path(CONFIG_DIR) / "child_session.json"
 
 
+def normalize_close_apps(values) -> list[str]:
+    """规范化程序名：去空白与路径、补全 .exe、忽略大小写去重并保持顺序。"""
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in values or ():
+        name = str(raw).strip().strip('"').strip("'")
+        name = name.replace("/", "\\").rsplit("\\", 1)[-1].strip()
+        if not name:
+            continue
+        if "." not in name:
+            name += ".exe"
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(name)
+    return result
+
+
+def parse_close_apps(text) -> list[str]:
+    """解析设置页输入的逗号分隔程序名（兼容中英文逗号、顿号、分号与换行）。"""
+    raw = str(text or "")
+    for sep in ("，", "、", ";", "；", "\n", "\r"):
+        raw = raw.replace(sep, ",")
+    return normalize_close_apps(raw.split(","))
+
+
+def format_close_apps(values) -> str:
+    """把程序名列表格式化为设置页文本。"""
+    return ", ".join(normalize_close_apps(values))
+
+
 def _normalize(raw) -> dict:
     data = {
         "games": dict(DEFAULTS["games"]),
         "elevate": bool(DEFAULTS["elevate"]),
         "view_only": bool(DEFAULTS["view_only"]),
         "close_on_exit": bool(DEFAULTS["close_on_exit"]),
+        "mute_audio": bool(DEFAULTS["mute_audio"]),
         "close_apps": list(DEFAULTS["close_apps"]),
     }
     if not isinstance(raw, dict):
@@ -61,12 +97,12 @@ def _normalize(raw) -> dict:
         for key in CLIENT_GAMES:
             if key in raw_games:
                 data["games"][key] = bool(raw_games[key])
-    for key in ("elevate", "view_only", "close_on_exit"):
+    for key in ("elevate", "view_only", "close_on_exit", "mute_audio"):
         if key in raw:
             data[key] = bool(raw[key])
     raw_apps = raw.get("close_apps")
     if isinstance(raw_apps, (list, tuple)):
-        data["close_apps"] = [str(name).strip() for name in raw_apps if str(name).strip()]
+        data["close_apps"] = normalize_close_apps(raw_apps)
     return data
 
 
@@ -96,7 +132,7 @@ def checked_settings(target: Path) -> dict:
     games = raw.get("games")
     apps = raw.get("close_apps", [])
     if (not isinstance(games, dict) or any(type(v) is not bool for v in games.values())
-            or any(type(raw.get(k, False)) is not bool for k in ("elevate", "view_only", "close_on_exit"))
+            or any(type(raw.get(k, False)) is not bool for k in ("elevate", "view_only", "close_on_exit", "mute_audio"))
             or not isinstance(apps, list) or any(not isinstance(v, str) for v in apps)):
         raise SettingsError("子会话运行位置配置无效，请检查 child_session.json。")
     return _normalize(raw)
@@ -111,7 +147,7 @@ def save_settings(values: dict, path: str | Path | None = None) -> dict:
         if not isinstance(games, dict) or any(type(v) is not bool for v in games.values()):
             raise SettingsError("游戏运行位置应为布尔值。")
         data["games"].update({k: v for k, v in games.items() if k in CLIENT_GAMES})
-        for key in ("elevate", "view_only", "close_on_exit"):
+        for key in ("elevate", "view_only", "close_on_exit", "mute_audio"):
             if key in values:
                 if type(values[key]) is not bool:
                     raise SettingsError(f"{key} 应为布尔值。")

@@ -29,6 +29,7 @@ def check_ap_assets() -> None:
     assert not (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "home_order_task.py").exists()
     assert not (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "seed_shop_task.py").exists()
     assert (ENGINE_SOURCE_DIR / "tasks" / "onetime" / "weekly_task.py").is_file()
+    assert (ENGINE_SOURCE_DIR / "tasks" / "trigger" / "auto_combat_task.py").is_file()
     templates = ASSETS_DIR / "templates"
     for name in (
         "commission_star_check_1920x1080_990_1008.png",
@@ -80,10 +81,12 @@ def check_ap_settings() -> None:
     )
 
     assert DAILY_TASK_KEYS == (
-        "ap_home_daily",
+        "ap_weekly_wange",
         "ap_commission_daily",
+        "ap_home_daily",
         "ap_claim_daily",
         "ap_home_production",
+        "ap_weekly_crisis",
     )
     assert CORE_TASK_KEYS == ("ap_commission_daily",)
     assert EXTRA_TASK_KEYS == (
@@ -130,8 +133,8 @@ def check_ap_settings() -> None:
     assert defaults.home_sell is False
     assert defaults.home_sale_items == [str(item) for item in DEFAULT_SALE_ITEMS]
     assert defaults.home_sell_increased_only is True
-    assert defaults.home_timed_collect_sell is True
-    assert defaults.home_sell_lead_minutes == 30
+    assert not hasattr(defaults, "home_timed_collect_sell")
+    assert not hasattr(defaults, "home_sell_lead_minutes")
     assert defaults.commission_target == "银光闪闪"
     assert defaults.commission_boss_order == []
     assert defaults.commission_difficulty == 0
@@ -158,16 +161,30 @@ def check_ap_settings() -> None:
     assert crisis_limited_multipliers(datetime(2027, 1, 3, 23, 0)) == (3, 2)
     assert crisis_limited_multipliers(datetime(2027, 1, 4, 5, 1)) == (2, 3)
     assert crisis_limited_multipliers(datetime(2027, 1, 11, 5, 1)) == (3, 2)
+    assert defaults.weekly_wange_in_daily is True
+    assert defaults.weekly_wange_start_day == "周五"
     assert defaults.weekly_wange_target == "暗焰兽"
     assert defaults.weekly_wange_difficulty == 0
-    assert not hasattr(defaults, "weekly_wange_in_game_auto")
+    assert defaults.weekly_wange_in_game_auto is False
     assert defaults.weekly_wange_test_no_claim is False
+    assert defaults.weekly_crisis_in_daily is True
     assert defaults.weekly_crisis_target == "白费了阳光"
     assert defaults.weekly_crisis_limited_first == "拿它们热身"
     assert defaults.weekly_crisis_limited_second == "已确认目标"
-    assert not hasattr(defaults, "weekly_crisis_in_game_auto")
-    assert not hasattr(defaults, "commission_in_game_auto")
+    assert defaults.weekly_crisis_in_game_auto is False
+    assert defaults.commission_in_game_auto is False
     assert defaults.weekly_crisis_test_no_claim is False
+    # 杂项 · 自动战斗（战斗模块配置）默认值，与上游 AutoCombatTask 一致。
+    assert defaults.auto_combat_dodge is False
+    assert defaults.auto_combat_parry is False
+    assert defaults.auto_combat_detect_timer is True
+    assert defaults.auto_combat_sample_hz == 60
+    assert defaults.auto_combat_red_threshold == 100
+    assert defaults.auto_combat_bar_fill == 55
+    assert defaults.auto_combat_exit_red_threshold == 70
+    assert defaults.auto_combat_exit_bar_fill == 55
+    assert defaults.auto_combat_dodge_key == "lshift"
+    assert defaults.auto_combat_parry_key == "mouse_right"
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "ap.json"
         loaded = load_settings(path)
@@ -187,8 +204,6 @@ def check_ap_settings() -> None:
             home_sell=True,
             home_sale_items=["9001401", "9002605"],
             home_sell_increased_only=False,
-            home_timed_collect_sell=False,
-            home_sell_lead_minutes=45,
             commission_target="凋零的挽歌",
             commission_boss_order=["凋零的挽歌", "银光闪闪", "无惧之战砧", "凋零的挽歌"],
             commission_difficulty=6,
@@ -206,8 +221,7 @@ def check_ap_settings() -> None:
         assert loaded.home_craft is True
         assert loaded.home_craft_items == {"-18202002": 4, "-18203602": 0}
         assert loaded.home_sell is True and loaded.home_sale_items == ["9001401", "9002605"]
-        assert loaded.home_sell_increased_only is False and loaded.home_timed_collect_sell is False
-        assert loaded.home_sell_lead_minutes == 45
+        assert loaded.home_sell_increased_only is False
         assert loaded.commission_target == "凋零的挽歌"
         assert loaded.commission_boss_order == ["凋零的挽歌", "无惧之战砧"]
         assert loaded.commission_difficulty == 6
@@ -305,8 +319,6 @@ def check_ap_settings() -> None:
             ({"home_craft_items": {"-18202002": -1}}, "制作清单"),
             ({"home_sale_items": ["999"]}, "出售清单"),
             ({"home_sale_items": ["9001401", "9001401"]}, "出售清单"),
-            ({"home_sell_lead_minutes": 0}, "提前出售分钟数"),
-            ({"home_sell_lead_minutes": 1441}, "提前出售分钟数"),
         ):
             path.write_text(
                 _json.dumps({"daily_tasks": [], "extra_tasks": [], **raw}),
@@ -321,7 +333,8 @@ def check_ap_settings() -> None:
         path.write_text(
             _json.dumps(
                 {"daily_tasks": [], "extra_tasks": [],
-                 "home_craft_items": {"999": 1}, "home_sale_items": ["999"], "home_sell_lead_minutes": 0,
+                 "home_craft_items": {"999": 1}, "home_sale_items": ["999"],
+                 "home_timed_collect_sell": True, "home_sell_lead_minutes": 0,
                  "home_craft": True, "home_sell": True}
             ),
             encoding="utf-8",
@@ -330,25 +343,30 @@ def check_ap_settings() -> None:
         assert relaxed.home_craft is False and relaxed.home_sell is False
         assert relaxed.home_craft_items == {str(item): 0 for item in DEFAULT_CRAFT_ITEMS}
         assert relaxed.home_sale_items == [str(item) for item in DEFAULT_SALE_ITEMS]
-        assert relaxed.home_sell_lead_minutes == 30
         path.write_text('{"home_auto_buy_seeds": "false", "commission_target": "未知"}', encoding="utf-8")
         loaded = load_settings(path)
         assert loaded.home_auto_buy_seeds is False
         assert loaded.commission_target == ""
         path.write_text("not json", encoding="utf-8")
         assert load_settings(path) == defaults
-        # 旧版的游戏内自动战斗开关已移除：配置里残留的键读取时忽略。
+        # 游戏内自动战斗开关（上游原版混用语义）：默认关闭，配置中的真值按布尔读出。
         path.write_text(
             '{"commission_in_game_auto": true, "weekly_wange_in_game_auto": true, '
             '"weekly_crisis_in_game_auto": true}',
             encoding="utf-8",
         )
-        assert load_settings(path) == defaults
-        # 周常：往厄残影副本/难度与危机讨伐目标的读写与失效回落。
+        game_auto = load_settings(path)
+        assert game_auto.commission_in_game_auto is True
+        assert game_auto.weekly_wange_in_game_auto is True
+        assert game_auto.weekly_crisis_in_game_auto is True
+        # 周常：往厄残影副本/难度、每日开关与开始日、危机讨伐目标的读写与失效回落。
         weekly = ApSettings(
+            weekly_wange_in_daily=False,
+            weekly_wange_start_day="周一",
             weekly_wange_target="灾陨者",
             weekly_wange_difficulty=6,
             weekly_wange_test_no_claim=True,
+            weekly_crisis_in_daily=False,
             weekly_crisis_target="卷土重来",
             weekly_crisis_limited_first="限时本甲",
             weekly_crisis_limited_second=" 限时本乙 ",
@@ -357,21 +375,42 @@ def check_ap_settings() -> None:
         path.unlink()
         save_settings(weekly, path)
         loaded = load_settings(path, strict=True)
+        assert loaded.weekly_wange_in_daily is False
+        assert loaded.weekly_wange_start_day == "周一"
         assert loaded.weekly_wange_target == "灾陨者"
         assert loaded.weekly_wange_difficulty == 6
         assert loaded.weekly_wange_test_no_claim is True
+        assert loaded.weekly_crisis_in_daily is False
         assert loaded.weekly_crisis_target == "卷土重来"
         assert loaded.weekly_crisis_limited_first == "限时本甲"
         assert loaded.weekly_crisis_limited_second == "限时本乙"
         assert loaded.weekly_crisis_test_no_claim is True
         path.write_text(
             '{"weekly_wange_target": "不存在", "weekly_crisis_target": "银光闪闪", '
-            '"weekly_wange_difficulty": 0}',
+            '"weekly_wange_difficulty": 0, "weekly_wange_start_day": "周八"}',
             encoding="utf-8",
         )
         loaded = load_settings(path)
         assert loaded.weekly_wange_target == ""
         assert loaded.weekly_crisis_target == ""
+        assert loaded.weekly_wange_start_day == "周五"
+        # 旧配置没有新开关时按默认开启往厄残影与危机讨伐。
+        assert loaded.weekly_wange_in_daily is True and loaded.weekly_crisis_in_daily is True
+        # 往厄残影触发逻辑同异环异象巡礼：从每周开始日运行到周日，更早的日期跳过。
+        from garden_pilot.ap.settings import wange_runs_today
+
+        assert wange_runs_today("周五", 4) and wange_runs_today("周五", 6)
+        assert not wange_runs_today("周五", 3)
+        assert wange_runs_today("周一", 0)
+        assert wange_runs_today("", 0) and wange_runs_today("周八", 0)
+        from garden_pilot.ap.settings import daily_actions
+
+        assert daily_actions(
+            ["ap_weekly_wange", "ap_commission_daily", "ap_home_daily", "ap_weekly_crisis"]
+        ) == ["ap_weekly_wange", "ap_daily", "ap_home_daily", "ap_weekly_crisis"]
+        assert daily_actions(["ap_weekly_crisis", "ap_home_production"]) == [
+            "ap_home_production", "ap_weekly_crisis",
+        ]
         path.write_text('{"weekly_wange_difficulty": 7}', encoding="utf-8")
         assert load_settings(path).weekly_wange_difficulty == 0
         try:
@@ -380,6 +419,48 @@ def check_ap_settings() -> None:
             pass
         else:
             raise AssertionError("超范围往厄残影难度应报配置错误")
+        # 杂项 · 自动战斗设置读写、按键留空恢复默认与数值范围校验。
+        auto = ApSettings(
+            auto_combat_dodge=True,
+            auto_combat_parry=True,
+            auto_combat_detect_timer=False,
+            auto_combat_sample_hz=90,
+            auto_combat_red_threshold=120,
+            auto_combat_bar_fill=70,
+            auto_combat_exit_red_threshold=80,
+            auto_combat_exit_bar_fill=65,
+            auto_combat_dodge_key=" space ",
+            auto_combat_parry_key="",
+        )
+        path.unlink()
+        save_settings(auto, path)
+        loaded = load_settings(path, strict=True)
+        assert loaded.auto_combat_dodge is True and loaded.auto_combat_parry is True
+        assert loaded.auto_combat_detect_timer is False
+        assert loaded.auto_combat_sample_hz == 90
+        assert loaded.auto_combat_red_threshold == 120 and loaded.auto_combat_bar_fill == 70
+        assert loaded.auto_combat_exit_red_threshold == 80
+        assert loaded.auto_combat_exit_bar_fill == 65
+        assert loaded.auto_combat_dodge_key == "space"
+        assert loaded.auto_combat_parry_key == "mouse_right"
+        path.write_text(
+            '{"auto_combat_sample_hz": 500, "auto_combat_red_threshold": 10, '
+            '"auto_combat_bar_fill": 0, "auto_combat_exit_red_threshold": 1, '
+            '"auto_combat_exit_bar_fill": 101}',
+            encoding="utf-8",
+        )
+        relaxed_auto = load_settings(path)
+        assert relaxed_auto.auto_combat_sample_hz == 60
+        assert relaxed_auto.auto_combat_red_threshold == 100
+        assert relaxed_auto.auto_combat_bar_fill == 55
+        assert relaxed_auto.auto_combat_exit_red_threshold == 70
+        assert relaxed_auto.auto_combat_exit_bar_fill == 55
+        try:
+            load_settings(path, strict=True)
+        except SettingsError:
+            pass
+        else:
+            raise AssertionError("超范围自动战斗阈值应报配置错误")
 
 
 def check_ap_engine() -> None:
@@ -453,8 +534,6 @@ def check_ap_engine() -> None:
         home_sell=True,
         home_sale_items=["9001401", "9002605"],
         home_sell_increased_only=False,
-        home_timed_collect_sell=True,
-        home_sell_lead_minutes=45,
     )
     configs = runtime.task_configs(settings)
     daily = configs["DailyTask"]
@@ -473,8 +552,9 @@ def check_ap_engine() -> None:
     assert home["家园订单"] is True and home["提交普通订单"] is True
     assert home["刷新材料不足订单"] is True and home["使用元素石炉转换"] is True
     assert home["制作"] is True and home["出售"] is True
-    assert home["仅涨价时出售"] is False and home["定时收菜出售"] is True
-    assert home["提前出售分钟数"] == 45
+    # 制作出售只做不领，定时收菜出售固定关闭（不等待到行情刷新前的时间窗）。
+    assert home["仅涨价时出售"] is False and home["定时收菜出售"] is False
+    assert home["提前出售分钟数"] == 30
     assert home["制作清单"] == [{"item": -18202002, "reserve": 3}, {"item": -18203602, "reserve": 0}]
     assert home["出售清单"] == [{"item": 9001401}, {"item": 9002605}]
     assert not {"自动孵蛋", "闪亮奇珍", "自动添加种子"} & set(home)
@@ -484,7 +564,7 @@ def check_ap_engine() -> None:
     assert parsed.orders and parsed.ordinary and parsed.refresh_ordinary and parsed.kiln
     assert parsed.crafts == ((-18202002, 3), (-18203602, 0))
     assert parsed.policy == "always" and parsed.sale_items == (9001401, 9002605)
-    assert parsed.minutes_before_reset == 45
+    assert parsed.minutes_before_reset is None
     assert parsed.limits["红茄种子"] == 20 and parsed.limits["云棉种子"] == 1000
     production = configs["HomeProductionTask"]
     assert production["等待回访时关闭游戏"] is False and production["关闭游戏等待分钟数"] == 30
@@ -495,8 +575,15 @@ def check_ap_engine() -> None:
     assert default_home["制作"] is False and default_home["出售"] is False
     parsed_default = HomeSettings.read(default_home)
     assert parsed_default.policy is None and parsed_default.crafts == () and parsed_default.limits == {}
-    # 自动战斗固定由脚本完成；不提供游戏内自动战斗配置。
+    # 自动战斗默认由脚本完成（上游原版默认），通关后按 F1 交给游戏内托管领奖；
+    # 开启「使用游戏内自动战斗」后由游戏内 F1 托管全程完成。
     assert configs["CommissionDailyTask"]["使用游戏内自动战斗"] is False
+    assert (
+        runtime.task_configs(ApSettings(commission_in_game_auto=True))["CommissionDailyTask"][
+            "使用游戏内自动战斗"
+        ]
+        is True
+    )
     assert configs["CommissionDailyTask"]["委托难度"] == 0
     assert runtime.task_configs(ApSettings(commission_difficulty=6))["CommissionDailyTask"]["委托难度"] == 6
     assert configs["CommissionDailyTask"]["首领挑战顺序"] == []
@@ -553,44 +640,132 @@ def check_ap_engine() -> None:
         ApSettings(
             weekly_wange_target="双翼之舞",
             weekly_wange_difficulty=6,
+            weekly_wange_in_game_auto=True,
             weekly_wange_test_no_claim=True,
             weekly_crisis_target="太烫了，但我想吃",
             weekly_crisis_limited_first="限时本甲",
             weekly_crisis_limited_second="限时本乙",
+            weekly_crisis_in_game_auto=True,
             weekly_crisis_test_no_claim=True,
         ),
         test_mode=True,
     )
     assert custom_weekly["WeeklyWangeTask"]["选择副本"] == "双翼之舞"
     assert custom_weekly["WeeklyWangeTask"]["委托难度"] == 6
-    assert custom_weekly["WeeklyWangeTask"]["使用游戏内自动战斗"] is False
+    assert custom_weekly["WeeklyWangeTask"]["使用游戏内自动战斗"] is True
     assert custom_weekly["WeeklyWangeTask"]["测试模式（不消耗体力）"] is True
     assert custom_weekly["WeeklyWangeTask"]["测试模式（不领取奖励）"] is True
     assert custom_weekly["WeeklyCrisisTask"]["常驻目标"] == "太烫了，但我想吃"
     assert custom_weekly["WeeklyCrisisTask"]["限时目标一"] == "限时本甲"
     assert custom_weekly["WeeklyCrisisTask"]["限时目标二"] == "限时本乙"
+    assert custom_weekly["WeeklyCrisisTask"]["使用游戏内自动战斗"] is True
     assert custom_weekly["WeeklyCrisisTask"]["测试模式（不消耗道具）"] is True
     assert custom_weekly["WeeklyCrisisTask"]["测试模式（不领取奖励）"] is True
     assert configs["WeeklyWangeUnlockTask"] == {
         "使用游戏内自动战斗": False,
+        **runtime.auto_combat_config(ApSettings()),
         "Exit After Task": False,
     }
     assert runtime.task_configs(ApSettings())["WeeklyCrisisTask"]["使用游戏内自动战斗"] is False
     assert runtime.task_configs(ApSettings())["WeeklyWangeUnlockTask"]["使用游戏内自动战斗"] is False
+    assert (
+        runtime.task_configs(ApSettings(weekly_wange_in_game_auto=True))["WeeklyWangeUnlockTask"][
+            "使用游戏内自动战斗"
+        ]
+        is True
+    )
+    # 杂项 · 自动战斗：配置键映射到脚本战斗（委托每日 / 周常）的配置键，变更后同步到各任务。
+    auto_combat = runtime.auto_combat_config(ApSettings())
+    assert auto_combat == {
+        "自动战斗红光闪避": False,
+        "自动战斗黄光弹反": False,
+        "自动战斗闪光采样频率": 60,
+        "自动战斗红光闪避键": "lshift",
+        "自动战斗黄光弹反键": "mouse_right",
+        "自动战斗红条灵敏度": 100,
+        "自动战斗红条填充要求": 55,
+        "自动战斗倒计时检测": True,
+        "自动战斗脱战红条灵敏度": 70,
+        "自动战斗脱战红条填充要求": 55,
+    }
+    for class_name in (
+        "CommissionDailyTask",
+        "WeeklyWangeTask",
+        "WeeklyCrisisTask",
+        "WeeklyWangeUnlockTask",
+    ):
+        assert configs[class_name]["自动战斗红条灵敏度"] == 100, class_name
+        assert configs[class_name]["自动战斗脱战红条填充要求"] == 55, class_name
+    custom_auto_all = runtime.task_configs(
+        ApSettings(
+            auto_combat_dodge=True,
+            auto_combat_parry=True,
+            auto_combat_detect_timer=False,
+            auto_combat_sample_hz=90,
+            auto_combat_red_threshold=120,
+            auto_combat_bar_fill=70,
+            auto_combat_exit_red_threshold=80,
+            auto_combat_exit_bar_fill=65,
+            auto_combat_dodge_key="space",
+            auto_combat_parry_key="mouse_left",
+        )
+    )
+    for class_name in (
+        "CommissionDailyTask",
+        "WeeklyWangeTask",
+        "WeeklyCrisisTask",
+        "WeeklyWangeUnlockTask",
+    ):
+        custom_auto = custom_auto_all[class_name]
+        assert custom_auto["自动战斗红光闪避"] is True, class_name
+        assert custom_auto["自动战斗黄光弹反"] is True, class_name
+        assert custom_auto["自动战斗倒计时检测"] is False, class_name
+        assert custom_auto["自动战斗闪光采样频率"] == 90, class_name
+        assert custom_auto["自动战斗红光闪避键"] == "space", class_name
+        assert custom_auto["自动战斗黄光弹反键"] == "mouse_left", class_name
+        assert custom_auto["自动战斗红条灵敏度"] == 120, class_name
+        assert custom_auto["自动战斗红条填充要求"] == 70, class_name
+        assert custom_auto["自动战斗脱战红条灵敏度"] == 80, class_name
+        assert custom_auto["自动战斗脱战红条填充要求"] == 65, class_name
+    # 一次性任务配置按类名写入；未注册的 AutoCombatTask 不再是任务。
+    from types import SimpleNamespace
+
+    class _ProbeTask:
+        def __init__(self):
+            self.config = {"自动战斗红光闪避": False, "自动战斗红条灵敏度": 100}
+
+    onetime_probe = _ProbeTask()
+    fake_app = SimpleNamespace(
+        task_executor=SimpleNamespace(onetime_tasks=[onetime_probe], trigger_tasks=[])
+    )
+    engine_config.apply_task_config(fake_app, configs)
+    assert onetime_probe.config["自动战斗红光闪避"] is False
+    assert onetime_probe.config["自动战斗红条灵敏度"] == 100
+    engine_config.apply_task_config(
+        fake_app, {"_ProbeTask": custom_auto_all["CommissionDailyTask"]}
+    )
+    assert onetime_probe.config["自动战斗红条灵敏度"] == 120
     for values in configs.values():
         assert values["Exit After Task"] is False
 
-    # 脚本自动战斗沿用上游自动战斗的默认证据阈值，入场自动锁定目标，不提供配置。
+    # 脚本自动战斗按杂项页配置的入战 / 脱战证据阈值与闪光防御创建 Combat。
     from unittest.mock import patch
 
+    from garden_pilot.ap.engine.combat.flash_defense import FlashDefenseSettings
     from garden_pilot.ap.engine.tasks.onetime import commission_daily_task as commission_mod
 
-    assert (
-        commission_mod.AUTO_COMBAT_RED_THRESHOLD,
-        commission_mod.AUTO_COMBAT_EXIT_RED_THRESHOLD,
-        commission_mod.AUTO_COMBAT_BAR_FILL,
-        commission_mod.AUTO_COMBAT_DETECT_TIMER,
-    ) == (1.0, 0.7, 0.55, True)
+    assert commission_mod.AUTO_COMBAT_DEFAULTS == {
+        "自动战斗红光闪避": False,
+        "自动战斗黄光弹反": False,
+        "自动战斗闪光采样频率": 60,
+        "自动战斗红光闪避键": "lshift",
+        "自动战斗黄光弹反键": "mouse_right",
+        "自动战斗红条灵敏度": 100,
+        "自动战斗红条填充要求": 55,
+        "自动战斗脱战红条灵敏度": 70,
+        "自动战斗脱战红条填充要求": 55,
+        "自动战斗倒计时检测": True,
+    }
     seen = []
 
     def fake_battle_visible(frame, bar_threshold=0.55, red_threshold=1.0, detect_timer=True):
@@ -601,6 +776,7 @@ def check_ap_engine() -> None:
         frame = "frame-1"
 
     probe_task = object.__new__(ProbeTask)
+    probe_task.config = dict(commission_mod.AUTO_COMBAT_DEFAULTS)
     with patch.object(commission_mod, "Combat") as combat_cls, patch.object(
         commission_mod, "battle_visible", fake_battle_visible
     ):
@@ -610,10 +786,58 @@ def check_ap_engine() -> None:
         assert kwargs["auto_lock_by_default"] is True
         assert kwargs["battle_visible"]() is True
         assert kwargs["keep_battle_visible"]() is True
+        default_flash = kwargs["flash_settings"]()
+        assert isinstance(default_flash, FlashDefenseSettings)
+        assert default_flash.enabled is False
+        assert default_flash.sample_hz == 60
+        assert default_flash.dodge_key == "lshift" and default_flash.parry_key == "mouse_right"
     assert seen == [
         ("frame-1", 0.55, 1.0, True),
         ("frame-1", 0.55, 0.7, True),
     ]
+    # 杂项页配置覆盖证据阈值、倒计时检测与闪光防御参数。
+    seen.clear()
+    probe_task.config = dict(custom_auto_all["CommissionDailyTask"])
+    with patch.object(commission_mod, "Combat") as combat_cls, patch.object(
+        commission_mod, "battle_visible", fake_battle_visible
+    ):
+        combat_cls.return_value = "combat"
+        assert probe_task._new_auto_combat() == "combat"
+        kwargs = combat_cls.call_args.kwargs
+        assert kwargs["battle_visible"]() is True
+        assert kwargs["keep_battle_visible"]() is True
+        flash = kwargs["flash_settings"]()
+        assert flash.enabled is True and flash.dodge_enabled is True and flash.parry_enabled is True
+        assert flash.sample_hz == 90
+        assert flash.dodge_key == "space" and flash.parry_key == "mouse_left"
+    assert seen == [
+        ("frame-1", 0.70, 1.2, False),
+        ("frame-1", 0.65, 0.8, False),
+    ]
+    # 越界或类型错误的配置回落到默认值 / 边界值。
+    probe_task.config = {
+        "自动战斗红光闪避": "yes",
+        "自动战斗黄光弹反": 1,
+        "自动战斗闪光采样频率": 999,
+        "自动战斗红条灵敏度": 10,
+        "自动战斗红条填充要求": "x",
+        "自动战斗脱战红条灵敏度": 500,
+        "自动战斗脱战红条填充要求": 1,
+        "自动战斗红光闪避键": "  ",
+        "自动战斗黄光弹反键": "mouse_left",
+        "自动战斗倒计时检测": 0,
+    }
+    options = probe_task._auto_combat_options()
+    assert options["自动战斗红光闪避"] is False
+    assert options["自动战斗黄光弹反"] is True
+    assert options["自动战斗闪光采样频率"] == 120
+    assert options["自动战斗红条灵敏度"] == 50
+    assert options["自动战斗红条填充要求"] == 55
+    assert options["自动战斗脱战红条灵敏度"] == 200
+    assert options["自动战斗脱战红条填充要求"] == 30
+    assert options["自动战斗红光闪避键"] == "lshift"
+    assert options["自动战斗黄光弹反键"] == "mouse_left"
+    assert options["自动战斗倒计时检测"] is False
 
     # 所有种子库存上限都为 0 时自动买种子不启用。
     no_seed = runtime.task_configs(
@@ -628,9 +852,17 @@ def check_ap_page() -> None:
 
     from garden_pilot.ap import boss_rotation
     from garden_pilot.ap.settings import DEFAULT_HOME_CROP_RATIOS, DEFAULT_SALE_ITEMS, ApSettings
-    from garden_pilot.ap.ui import ApPage, daily as ap_daily_ui, home as ap_home_ui, weekly as ap_weekly_ui
+    from garden_pilot.ap.ui import (
+        ApPage,
+        daily as ap_daily_ui,
+        home as ap_home_ui,
+        misc as ap_misc_ui,
+        weekly as ap_weekly_ui,
+    )
+    from garden_pilot.ap.settings import WANGE_WEEKDAYS
     from garden_pilot.ap.ui.daily import ApDailyRunPage
     from garden_pilot.ap.ui.home import ApHomePage
+    from garden_pilot.ap.ui.misc import ApMiscPage
 
     app = _qt_app()
     saved: list[ApSettings] = []
@@ -646,6 +878,8 @@ def check_ap_page() -> None:
     original_weekly_save = ap_weekly_ui.save_settings
     original_home_load = ap_home_ui.load_settings
     original_home_save = ap_home_ui.save_settings
+    original_misc_load = ap_misc_ui.load_settings
+    original_misc_save = ap_misc_ui.save_settings
     original_store = boss_rotation.STORE_PATH
     temp_dir = tempfile.TemporaryDirectory()
     state_path = Path(temp_dir.name) / "ap_boss_rotation.json"
@@ -661,26 +895,63 @@ def check_ap_page() -> None:
         current["settings"] = new_settings
 
     ap_home_ui.save_settings = fake_home_save
+    ap_misc_ui.load_settings = lambda: current["settings"]
+    ap_misc_ui.save_settings = fake_save
     page = ApPage()
     try:
         assert [button.text() for button in page.tab_buttons] == [
             "日常任务",
             "周常任务",
             "家园",
+            "杂项",
         ]
         assert len(page.panels) == 3
-        assert page.daily is not page.panels[1]
         assert page.primary_board is page.daily
+        assert isinstance(page.misc, ApMiscPage)
+        assert not hasattr(page.misc, "run_requested") and not hasattr(page.misc, "selected_keys")
+        assert not hasattr(page.misc, "run_button")
+        from PySide6.QtWidgets import QPushButton as _QPushButton
+
+        assert page.misc.task_row.objectName() == "taskCard"
+        assert not any(
+            button.text() in ("运行任务", "停止") for button in page.misc.findChildren(_QPushButton)
+        )
+        page.show_tab(3)
+        assert page.current_board is None
+        page.show_tab(2)
+        assert page.current_board is page.home
+        page.show_tab(0)
+        assert page.current_board is page.daily
         assert page.daily.selected_keys() == [
+            "ap_weekly_wange",
             "ap_daily",
             "ap_home_daily",
             "ap_claim_daily",
             "ap_home_production",
+            "ap_weekly_crisis",
         ]
         assert isinstance(page.daily, ApDailyRunPage)
         assert isinstance(page.home, ApHomePage)
         assert page.home.selected_keys() == ["ap_home_daily"]
-        # 周常页：两个独立周常任务，默认选中往厄残影，可切换并保存设置。
+        # 每日任务页只提供两个同名勾选项；详细配置在「周常任务」页。
+        options = page.daily.options
+        assert options.wange_check.text() == "往厄残影" and options.wange_check.isChecked()
+        assert options.crisis_check.text() == "危机讨伐" and options.crisis_check.isChecked()
+        assert not hasattr(options, "wange_target_combo")
+        assert not hasattr(options, "crisis_target_combo")
+        options.wange_check.setChecked(False)
+        assert saved[-1].weekly_wange_in_daily is False
+        assert "ap_weekly_wange" not in options.selected_tasks()
+        options.wange_check.setChecked(True)
+        assert saved[-1].weekly_wange_in_daily is True
+        assert options.selected_tasks()[0] == "ap_weekly_wange"
+        options.crisis_check.setChecked(False)
+        assert saved[-1].weekly_crisis_in_daily is False
+        assert "ap_weekly_crisis" not in options.selected_tasks()
+        options.crisis_check.setChecked(True)
+        assert saved[-1].weekly_crisis_in_daily is True
+        assert options.selected_tasks()[-1] == "ap_weekly_crisis"
+        # 周常任务页：往厄残影 / 危机讨伐的详细配置（副本、难度、每周开始日、目标、限时本、自动战斗、测试选项）。
         assert page.weekly.selected_keys() == ["ap_weekly_wange"]
         assert set(page.weekly.rows) == {"ap_weekly_wange", "ap_weekly_crisis"}
         wange_options = page.weekly.wange_settings
@@ -689,13 +960,21 @@ def check_ap_page() -> None:
             "暗焰兽", "双翼之舞", "灾陨者",
         ]
         assert [wange_options.difficulty_combo.itemData(i) for i in range(7)] == [0, 1, 2, 3, 4, 5, 6]
+        assert [wange_options.start_day_combo.itemText(i) for i in range(7)] == list(WANGE_WEEKDAYS)
+        assert wange_options.start_day_combo.currentText() == "周五"
         wange_options.target_combo.setCurrentIndex(2)
         assert saved[-1].weekly_wange_target == "灾陨者"
         wange_options.difficulty_combo.setCurrentIndex(
             wange_options.difficulty_combo.findData(6)
         )
         assert saved[-1].weekly_wange_difficulty == 6
-        assert not hasattr(wange_options, "auto_check")
+        wange_options.start_day_combo.setCurrentText("周一")
+        assert saved[-1].weekly_wange_start_day == "周一"
+        assert not wange_options.auto_check.isChecked()
+        wange_options.auto_check.setChecked(True)
+        assert saved[-1].weekly_wange_in_game_auto is True
+        wange_options.auto_check.setChecked(False)
+        assert saved[-1].weekly_wange_in_game_auto is False
         assert not wange_options.no_claim_test_check.isChecked()
         wange_options.no_claim_test_check.setChecked(True)
         assert saved[-1].weekly_wange_test_no_claim is True
@@ -714,7 +993,11 @@ def check_ap_page() -> None:
         crisis_options.limited_second_edit.setText(" 限时本乙 ")
         assert saved[-1].weekly_crisis_limited_first == "限时本甲"
         assert saved[-1].weekly_crisis_limited_second == "限时本乙"
-        assert not hasattr(crisis_options, "auto_check")
+        assert not crisis_options.auto_check.isChecked()
+        crisis_options.auto_check.setChecked(True)
+        assert saved[-1].weekly_crisis_in_game_auto is True
+        crisis_options.auto_check.setChecked(False)
+        assert saved[-1].weekly_crisis_in_game_auto is False
         assert not crisis_options.no_claim_test_check.isChecked()
         crisis_options.no_claim_test_check.setChecked(True)
         assert saved[-1].weekly_crisis_test_no_claim is True
@@ -722,8 +1005,11 @@ def check_ap_page() -> None:
         assert saved[-1].weekly_crisis_test_no_claim is False
         page.weekly.select_task("ap_weekly_wange")
         assert page.weekly.selected_keys() == ["ap_weekly_wange"]
-        options = page.daily.options
-        assert not hasattr(options, "commission_auto")
+        assert not options.commission_auto.isChecked()
+        options.commission_auto.setChecked(True)
+        assert saved[-1].commission_in_game_auto is True
+        options.commission_auto.setChecked(False)
+        assert saved[-1].commission_in_game_auto is False
         assert page.daily.exit_after_check.isChecked()
         page.daily.exit_after_check.setChecked(False)
         assert saved[-1].exit_after_task is False
@@ -756,26 +1042,34 @@ def check_ap_page() -> None:
         assert "武备获取只有 I～V" in options.commission_difficulty_hint.text()
         assert options.boss_progress.text() == "尚未勾选首领关卡。"
         assert options.selected_tasks() == [
+            "ap_weekly_wange",
             "ap_commission_daily",
             "ap_home_daily",
             "ap_claim_daily",
             "ap_home_production",
+            "ap_weekly_crisis",
         ]
         assert "委托每日（基础材料 · 银光闪闪）" in options.summary_labels()
+        assert "往厄残影（灾陨者 · 难度 VI · 每周开始日 周一）" in options.summary_labels()
+        assert "危机讨伐（……本来想捡海草）" in options.summary_labels()
         options.commission_difficulty.setCurrentIndex(options.commission_difficulty.findData(6))
         assert saved[-1].commission_difficulty == 6
         assert "委托每日（基础材料 · 银光闪闪 · 难度 VI）" in options.summary_labels()
         # 附加任务按配置切换：取消后不再出现在运行键里。
         options.extra_checks["ap_home_production"].setChecked(False)
         assert options.selected_tasks() == [
+            "ap_weekly_wange",
             "ap_commission_daily",
             "ap_home_daily",
             "ap_claim_daily",
+            "ap_weekly_crisis",
         ]
         assert page.daily.selected_keys() == [
+            "ap_weekly_wange",
             "ap_daily",
             "ap_home_daily",
             "ap_claim_daily",
+            "ap_weekly_crisis",
         ]
         assert saved and saved[-1].extra_tasks == [
             "ap_home_daily",
@@ -847,14 +1141,23 @@ def check_ap_page() -> None:
         assert options.commission_detail.isHidden()
         assert saved[-1].commission_boss_order == ["凋零的挽歌", "无惧之战砧"]
         assert page.daily.selected_keys() == [
+            "ap_weekly_wange",
             "ap_home_daily",
             "ap_claim_daily",
             "ap_home_production",
+            "ap_weekly_crisis",
         ]
         options.commission_checks["daily_material"].setChecked(True)
         assert "ap_commission_daily" in options.selected_tasks()
         assert options.commission_combo.currentData() == "银光闪闪"
-        assert page.daily.selected_keys()[0] == "ap_daily"
+        assert page.daily.selected_keys() == [
+            "ap_weekly_wange",
+            "ap_daily",
+            "ap_home_daily",
+            "ap_claim_daily",
+            "ap_home_production",
+            "ap_weekly_crisis",
+        ]
         assert options.commission_difficulty.currentData() == 6
         assert options.commission_difficulty.count() == 7
         # 武备获取只有 I～V 五档：已选 VI 时保留并按 V 执行，可改选 I～V。
@@ -879,7 +1182,8 @@ def check_ap_page() -> None:
         assert options.commission_difficulty_box.isHidden()
         assert options.commission_combo.currentData() == "祖灵战歌"
         assert saved[-1].commission_difficulty == 5
-        assert options.selected_tasks()[0] == "ap_commission_daily"
+        assert options.selected_tasks()[0] == "ap_weekly_wange"
+        assert "ap_commission_daily" in options.selected_tasks()
         options.commission_checks["daily_material"].setChecked(True)
         assert not options.commission_difficulty_box.isHidden()
         assert options.commission_combo.currentData() == "银光闪闪"
@@ -898,7 +1202,8 @@ def check_ap_page() -> None:
         assert [key for key, _spin in home_page._craft_rows] == [-18202002, -18203602]
         assert home_page._sale_items == list(DEFAULT_SALE_ITEMS)
         assert home_page.order_refresh_row.isHidden()
-        assert home_page.sell_lead_spin.isEnabled()
+        assert not hasattr(home_page, "timed_collect_sell")
+        assert not hasattr(home_page, "sell_lead_spin")
         home_page.auto_buy_seeds.setChecked(True)
         home_page.seed_limits["红茄种子"].setValue(40)
         assert saved[-1].home_auto_buy_seeds is True and saved[-1].home_seed_limits["红茄种子"] == 40
@@ -908,11 +1213,9 @@ def check_ap_page() -> None:
         assert saved[-1].home_orders is True and saved[-1].order_submit_normal is True
         home_page.order_refresh_insufficient.setChecked(True)
         assert saved[-1].order_refresh_insufficient is True
-        home_page.timed_collect_sell.setChecked(False)
-        assert not home_page.sell_lead_spin.isEnabled()
-        home_page.timed_collect_sell.setChecked(True)
-        home_page.sell_lead_spin.setValue(20)
-        assert saved[-1].home_sell_lead_minutes == 20
+        home_page.sell_increased_only.setChecked(False)
+        assert saved[-1].home_sell_increased_only is False
+        home_page.sell_increased_only.setChecked(True)
         # 制作/出售清单：搜索选中后添加、预留份数、上移/删除。
         picker = home_page.craft_picker
         candidates = picker.items()
@@ -948,8 +1251,13 @@ def check_ap_page() -> None:
         assert home_page.selected_keys() == ["ap_home_production"]
         home_page._run_home_daily()
         assert home_page.selected_keys() == ["ap_home_daily"]
-        # 运行台状态映射：委托每日先收尾，附加任务依次推进，单个任务「已完成」不会提前结束整个流程。
+        # 运行台状态映射：往厄残影先收尾，委托每日与附加任务依次推进，危机讨伐最后，单个任务「已完成」不会提前结束整个流程。
         page.daily.set_running(True)
+        page.daily.set_status("蓝色星原-往厄残影")
+        assert page.daily._step_states.get("ap_weekly_wange") == "running"
+        page.daily.set_status("已完成")
+        assert page.daily._step_states.get("ap_weekly_wange") == "done"
+        assert page.daily._flow_finished is False
         page.daily.set_status("委托每日")
         assert page.daily._step_states.get("ap_commission_daily") == "running"
         page.daily.set_status("已完成")
@@ -963,16 +1271,58 @@ def check_ap_page() -> None:
         page.daily.set_status("制作出售")
         assert page.daily._step_states.get("ap_home_production") == "running"
         page.daily.set_status("已完成")
+        page.daily.set_status("蓝色星原-危机讨伐")
+        assert page.daily._step_states.get("ap_weekly_crisis") == "running"
+        page.daily.set_status("已完成")
         page.daily.set_running(False)
         page.daily.set_status("已完成")
+        assert page.daily._step_states.get("monthly") == "skipped"
         assert all(
-            state == "done" for state in page.daily._step_states.values()
+            state == "done" for key, state in page.daily._step_states.items()
+            if key != "monthly"
         )
         page.daily.append_log("测试日志")
         assert "测试日志" in page.daily.log_view.toPlainText()
         page.home.set_running(True)
         page.home.set_running(False)
-        page.weekly.set_status("空闲")
+        # 杂项页：仅战斗模块的自动战斗配置（不运行任务），选项与上游 AutoCombatTask 一致。
+        assert page.misc.game_key == "ap"
+        auto_options = page.misc.auto_combat_settings
+        assert not auto_options.dodge_check.isChecked()
+        assert not auto_options.parry_check.isChecked()
+        assert auto_options.timer_check.isChecked()
+        assert auto_options.sample_hz_spin.value() == 60
+        assert auto_options.red_threshold_spin.value() == 100
+        assert auto_options.bar_fill_spin.value() == 55
+        assert auto_options.exit_red_spin.value() == 70
+        assert auto_options.exit_bar_fill_spin.value() == 55
+        assert auto_options.sample_hz_spin.minimum() == 1 and auto_options.sample_hz_spin.maximum() == 120
+        assert auto_options.red_threshold_spin.minimum() == 50 and auto_options.red_threshold_spin.maximum() == 200
+        assert auto_options.bar_fill_spin.minimum() == 10 and auto_options.bar_fill_spin.maximum() == 100
+        assert auto_options.exit_red_spin.minimum() == 30 and auto_options.exit_red_spin.maximum() == 200
+        assert auto_options.exit_bar_fill_spin.minimum() == 30 and auto_options.exit_bar_fill_spin.maximum() == 100
+        assert auto_options.dodge_key_edit.text() == "lshift"
+        assert auto_options.parry_key_edit.text() == "mouse_right"
+        auto_options.dodge_check.setChecked(True)
+        assert saved[-1].auto_combat_dodge is True
+        auto_options.parry_check.setChecked(True)
+        assert saved[-1].auto_combat_parry is True
+        auto_options.timer_check.setChecked(False)
+        assert saved[-1].auto_combat_detect_timer is False
+        auto_options.sample_hz_spin.setValue(90)
+        auto_options.red_threshold_spin.setValue(120)
+        auto_options.bar_fill_spin.setValue(70)
+        auto_options.exit_red_spin.setValue(80)
+        auto_options.exit_bar_fill_spin.setValue(65)
+        assert saved[-1].auto_combat_sample_hz == 90
+        assert saved[-1].auto_combat_red_threshold == 120
+        assert saved[-1].auto_combat_bar_fill == 70
+        assert saved[-1].auto_combat_exit_red_threshold == 80
+        assert saved[-1].auto_combat_exit_bar_fill == 65
+        auto_options.dodge_key_edit.setText("space")
+        assert saved[-1].auto_combat_dodge_key == "space"
+        auto_options.parry_key_edit.setText("   ")
+        assert saved[-1].auto_combat_parry_key == "mouse_right"
     finally:
         ap_daily_ui.load_settings = original_load
         ap_daily_ui.save_settings = original_save
@@ -980,6 +1330,8 @@ def check_ap_page() -> None:
         ap_weekly_ui.save_settings = original_weekly_save
         ap_home_ui.load_settings = original_home_load
         ap_home_ui.save_settings = original_home_save
+        ap_misc_ui.load_settings = original_misc_load
+        ap_misc_ui.save_settings = original_misc_save
         boss_rotation.STORE_PATH = original_store
         page.deleteLater()
         app.processEvents()
@@ -1002,18 +1354,24 @@ def check_ap_module_specs() -> None:
         "ap_weekly_wange",
         "ap_weekly_crisis",
     ]
-    from garden_pilot.modules.ap import AP_WEEKLY_KEYS
+    from garden_pilot.modules.ap import AP_DAILY_KEYS
 
-    weekly_specs = [spec for spec in AP_TASKS if spec.key in AP_WEEKLY_KEYS]
+    weekly_specs = [spec for spec in AP_TASKS if spec.key in ("ap_weekly_wange", "ap_weekly_crisis")]
     assert [spec.key for spec in weekly_specs] == ["ap_weekly_wange", "ap_weekly_crisis"]
-    assert all(spec.weekly and spec.weekly_day is None and spec.group == "周常任务" for spec in weekly_specs)
+    assert all(
+        spec.weekly and spec.weekly_day is None and spec.group == "每日任务"
+        and spec.key in AP_DAILY_KEYS
+        for spec in weekly_specs
+    )
     assert module.daily_entry() == "ap_daily"
     assert module.daily_label() == "蓝色星原每日"
     assert module.daily_group_keys() == AP_DAILY_KEYS
-    # 周常独立任务不进入每日入口与计划模块。
+    # 往厄残影（每日目标，排最前）与危机讨伐（附加任务，排最后）随每日入口展开，不单独进入计划模块；
+    # 自动战斗只是战斗模块配置，不是任务。
     assert "ap_weekly_wange" not in [key for key, _name, _desc in module.schedule_modules()]
     assert "ap_weekly_crisis" not in [key for key, _name, _desc in module.schedule_modules()]
-    # 每日入口按配置展开附加任务（与异环一致）。
+    assert "ap_auto_combat" not in [spec.key for spec in AP_TASKS]
+    # 每日入口按配置展开：往厄残影最前，随后委托每日与附加任务（与异环一致），危机讨伐排最后。
     from garden_pilot.ap import settings as ap_settings_module
     from garden_pilot.ap.settings import ApSettings
 
@@ -1022,9 +1380,25 @@ def check_ap_module_specs() -> None:
         extra_tasks=["ap_home_daily", "ap_home_production"]
     )
     try:
-        assert module.daily_expansion("ap_daily") == ["ap_home_daily", "ap_home_production"]
+        assert module.daily_actions() == [
+            "ap_weekly_wange",
+            "ap_daily",
+            "ap_home_daily",
+            "ap_home_production",
+            "ap_weekly_crisis",
+        ]
+        assert module.daily_expansion("ap_daily") == [
+            "ap_weekly_wange",
+            "ap_home_daily",
+            "ap_home_production",
+            "ap_weekly_crisis",
+        ]
         assert module.daily_expansion("ap_home_daily") == []
         ap_settings_module.load_settings = lambda **kwargs: ApSettings(extra_tasks=[])
+        assert module.daily_expansion("ap_daily") == ["ap_weekly_wange", "ap_weekly_crisis"]
+        ap_settings_module.load_settings = lambda **kwargs: ApSettings(
+            extra_tasks=[], weekly_wange_in_daily=False, weekly_crisis_in_daily=False
+        )
         assert module.daily_expansion("ap_daily") == []
     finally:
         ap_settings_module.load_settings = original_loader
@@ -1078,16 +1452,40 @@ def check_ap_module_specs() -> None:
     assert page is not None and page.primary_board is page.daily
     page.primary_board.run_requested.emit(page.primary_board)
     assert host.calls == ["start"]
-    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务", "家园"]
+    assert [button.text() for button in page.tab_buttons] == ["日常任务", "周常任务", "家园", "杂项"]
+    assert len(page.panels) == 3
     assert module.board_for_keys(page, ["ap_home_daily"]) in page.panels
     assert module.board_for_keys(page, ["ap_daily"]) is page.panels[0]
+    # 单独运行周常任务时显示周常任务页；随每日流程（与附加任务一起）运行时显示每日页。
     assert module.board_for_keys(page, ["ap_weekly_wange"]) is page.panels[1]
     assert module.board_for_keys(page, ["ap_weekly_crisis"]) is page.panels[1]
-    # 每日展开后的附加任务一起执行时仍定位到每日页。
     assert module.board_for_keys(page, ["ap_daily", "ap_home_daily"]) is page.panels[0]
+    assert module.board_for_keys(page, ["ap_weekly_wange", "ap_home_daily"]) is page.panels[0]
     assert module.board_for_keys(page, ["ap_home_production"]) is page.panels[2]
     assert module.board_for_keys(page, ["ap_home_daily"]) is page.panels[2]
     assert module.board_for_keys(page, ["ap_shiny_treasure"]) is page.panels[2]
+    # 快捷键：停在每日页启动每日任务；停在杂项配置页只提示、不启动任务。
+    hotkey_events: list[str] = []
+
+    class _HotkeyWindow:
+        def _current_board(self):
+            return page.current_board
+
+        def _hotkey_start_board(self, board) -> None:
+            hotkey_events.append("start:" + ("daily" if board is page.daily else "other"))
+
+        def append_log(self, message: str, *_args) -> None:
+            hotkey_events.append(message)
+
+    hotkey_host = _HotkeyWindow()
+    page.show_tab(0)
+    module.start_hotkey(hotkey_host, page)
+    assert hotkey_events == ["start:daily"], hotkey_events
+    hotkey_events.clear()
+    page.show_tab(page.stack.indexOf(page.misc))
+    assert page.current_board is None
+    module.start_hotkey(hotkey_host, page)
+    assert len(hotkey_events) == 1 and "杂项页仅用于自动战斗配置" in hotkey_events[0], hotkey_events
     _qt_app().processEvents()
     page.deleteLater()
 
@@ -1290,6 +1688,7 @@ def check_ap_home_claim_only_and_background() -> None:
     import win32con
 
     import garden_pilot.ap.engine.interaction.game_interaction as gi
+    from gpcore.device.interaction_methods import post_message
 
     cursor = [(5, 5)]
     events = []
@@ -1297,6 +1696,8 @@ def check_ap_home_claim_only_and_background() -> None:
     class _Window:
         hwnd = 0x1234
         top_hwnd = 0
+        hwnds = ()
+        _identity = (1, 2)
 
         def get_top_window_cords(self, x, y):
             return x, y
@@ -1309,14 +1710,16 @@ def check_ap_home_claim_only_and_background() -> None:
     interaction.input_lock = threading.RLock()
     interaction.try_activate = lambda force=False: None
     interaction.post = lambda message, wParam, lParam, hwnd=None: events.append(("post", message, lParam))
-    real_get, real_set = gi.win32api.GetCursorPos, gi.win32api.SetCursorPos
-    real_c2s = gi.win32gui.ClientToScreen
-    real_s2c = gi.win32gui.ScreenToClient
-    try:
-        gi.win32api.GetCursorPos = lambda: cursor[0]
-        gi.win32api.SetCursorPos = lambda point: (cursor.__setitem__(0, tuple(point)), events.append(("cursor", tuple(point))))
-        gi.win32gui.ClientToScreen = lambda hwnd, point: (100 + point[0], 200 + point[1])
-        gi.win32gui.ScreenToClient = lambda hwnd, point: (point[0] - 100, point[1] - 200)
+    def set_cursor(point):
+        cursor[0] = tuple(point)
+        events.append(("cursor", tuple(point)))
+
+    with (patch.object(post_message, "window_owner",
+                       side_effect=lambda hwnd: _Window._identity if hwnd == _Window.hwnd else None),
+          patch.object(gi.win32api, "GetCursorPos", side_effect=lambda: cursor[0]),
+          patch.object(gi.win32api, "SetCursorPos", side_effect=set_cursor),
+          patch.object(gi.win32gui, "ClientToScreen", side_effect=lambda hwnd, p: (100 + p[0], 200 + p[1])),
+          patch.object(gi.win32gui, "ScreenToClient", side_effect=lambda hwnd, p: (p[0] - 100, p[1] - 200))):
         interaction._move_cursor_to(30, 40)
         assert events[-1] == ("cursor", (130, 240)) and cursor[0] == (130, 240)
         assert interaction._restore_position == (5, 5)
@@ -1368,10 +1771,6 @@ def check_ap_home_claim_only_and_background() -> None:
             win32con.WM_LBUTTONUP,
         ], events
         assert len({event[2] for event in events}) == 1, events
-    finally:
-        gi.win32api.GetCursorPos, gi.win32api.SetCursorPos = real_get, real_set
-        gi.win32gui.ClientToScreen = real_c2s
-        gi.win32gui.ScreenToClient = real_s2c
 
 
 def check_ap_update_prompt() -> None:

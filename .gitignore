@@ -5,6 +5,7 @@ build/
 dist/
 cache/
 config/
+game_packs/
 garden_pilot/nte/app_home/configs/
 garden_pilot/nte/app_home/custom_chars/
 garden_pilot/nte/app_home/mid_lib/

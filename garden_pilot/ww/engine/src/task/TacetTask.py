@@ -60,12 +60,15 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
         self.farm_tacet()
 
     def farm_tacet(self, daily=False, used_stamina=0, config=None, max_recovery_retries=3,
-                   open_entry=None, enter_tacet=None):
+                   open_entry=None, enter_tacet=None, entry_page_open=False):
         """Farm Tacet Suppression until stamina runs out.
 
         open_entry/enter_tacet let other tasks reuse this loop from another page:
         open_entry() must show the stamina bar, enter_tacet() must open the team screen.
         Both default to the F2 Tacet list selected by config.
+        entry_page_open means the caller already left open_entry's page on screen for
+        the first check (CultivationTask just located the row there); recovery
+        re-entries still call open_entry().
         """
         if config is None:
             config = self.config
@@ -78,6 +81,7 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
         recovery_retries = 0
         phase = tacet_phase.get()
         self.realm_entry_at_heal_point = False
+        entry_page_ready = bool(entry_page_open and open_entry is not None)
         while True:
             phase("副本入口与波片核对")
             self.sleep(1)
@@ -86,6 +90,13 @@ class TacetTask(WWOneTimeTask, BaseCombatTask):
                 current, back_up, total = self.get_stamina()
                 if current == -1:
                     self.click_relative(0.04, 0.4, after_sleep=1)
+                    current, back_up, total = self.get_stamina()
+            elif entry_page_ready:
+                # 培养目标页刚定位到无音区行，页面已显示波片栏，不必关书重开。
+                entry_page_ready = False
+                current, back_up, total = self.get_stamina()
+                if current == -1:
+                    open_entry()
                     current, back_up, total = self.get_stamina()
             else:
                 open_entry()

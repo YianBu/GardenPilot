@@ -18,10 +18,14 @@ class DefaultScheduler(BaseScheduler):
     policy = CombatPolicy(auto_break_shield=True)
     # 每剩 1 秒切人冷却扣除的优先级分数（处于 [40, 100] 平坦最优区间，既避免白等冷却又保留高优破防抢占）。
     SWITCH_COOLDOWN_PENALTY = 60.0
+    # 连续切人超时达到上限后，本场不再尝试切人，由当前在场角色继续输出。
+    MAX_CONSECUTIVE_SWITCH_FAILURES = 2
 
     def __init__(self, combat: Combat) -> None:
         super().__init__(combat)
         self._opening = True
+        self._switch_failures = 0
+        self._switching_blocked = False
 
     def run(self) -> None:
         previous = self.combat.frame_action
@@ -41,9 +45,9 @@ class DefaultScheduler(BaseScheduler):
         if self._opening:
             self._opening = False
             opener = self.choose_opener(current)
-            if opener is not current:
-                combat.switch_to(opener)
+            if opener is not current and self._try_switch(opener):
                 return
+            # 开局切人失败：不再中断整场战斗，回退为当前在场角色直接行动。
         if combat.flash_monitor is None or not current.preempt_on_parry:
             current.perform()
         else:
@@ -59,7 +63,35 @@ class DefaultScheduler(BaseScheduler):
             if not current.should_stay_on_field():
                 combat.sleep(0.1)
         else:
-            combat.switch_to(target)
+            self._try_switch(target)
+
+    def _try_switch(self, target: BaseChar) -> bool:
+        """切人超时（HUD 始终未确认目标）时保留当前在场角色继续输出，不结束整场战斗。
+
+        连续失败达到 ``MAX_CONSECUTIVE_SWITCH_FAILURES`` 后本场不再尝试切人，
+        避免每回合都等一个切人超时；成功一次即清零计数。
+        """
+        from garden_pilot.ap.engine.combat.combat import SwitchTimeoutException
+
+        if self._switching_blocked:
+            return False
+        try:
+            self.combat.switch_to(target)
+        except SwitchTimeoutException as exc:
+            self._switch_failures += 1
+            logger = getattr(self.combat.task, "logger", None)
+            if logger is not None:
+                logger.warning(
+                    f"切人未确认（{self._switch_failures}/{self.MAX_CONSECUTIVE_SWITCH_FAILURES}）：{exc}；"
+                    "由当前在场角色继续战斗。"
+                )
+            if self._switch_failures >= self.MAX_CONSECUTIVE_SWITCH_FAILURES:
+                self._switching_blocked = True
+                if logger is not None:
+                    logger.warning("连续切人失败，本场不再切换角色，由当前在场角色继续输出。")
+            return False
+        self._switch_failures = 0
+        return True
 
     def choose_opener(self, current: BaseChar) -> BaseChar:
         """只在本场第一次行动前选首发；固定配队可直接返回 require_char() 的结果。"""

@@ -11,6 +11,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from ..game_packs import managed
+from ..paths import APP_DIR, CONFIG_DIR
+
 
 COMBAT_ASSETS = Path(__file__).resolve().parent / "combat_assets"
 
@@ -18,7 +21,7 @@ COMBAT_ASSETS = Path(__file__).resolve().parent / "combat_assets"
 def nte_home() -> Path:
     """Return the folder that holds ``assets``, ``i18n`` and ``custom_chars``."""
     local_home = Path(__file__).resolve().parent / "app_home"
-    if getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False) and not managed():
         writable = Path(sys.executable).resolve().parent / "nte_assets"
         if writable.is_dir():
             return writable
@@ -28,6 +31,10 @@ def nte_home() -> Path:
 
 def nte_asset(*parts: str) -> Path:
     """Return a path inside the NTE asset home."""
+    if managed() and parts and parts[0] in {"custom_chars", "configs", "mid_lib"}:
+        legacy = APP_DIR / "nte_assets"
+        home = legacy if legacy.is_dir() else CONFIG_DIR / "nte_profile"
+        return home.joinpath(*parts)
     return nte_home().joinpath(*parts)
 
 
@@ -35,11 +42,11 @@ def ensure_nte_home() -> Path:
     """Create the writable parts of the NTE home before the engine starts."""
     home = nte_home()
     for folder in (
-        home / "custom_chars",
-        home / "custom_chars" / "features",
-        home / "custom_chars" / "external_chars",
-        home / "configs",
-        home / "mid_lib",
+        nte_asset("custom_chars"),
+        nte_asset("custom_chars", "features"),
+        nte_asset("custom_chars", "external_chars"),
+        nte_asset("configs"),
+        nte_asset("mid_lib"),
     ):
         try:
             folder.mkdir(parents=True, exist_ok=True)

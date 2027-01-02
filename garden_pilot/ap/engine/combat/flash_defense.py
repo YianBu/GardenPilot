@@ -33,6 +33,9 @@ DEFAULT_FLASH_SAMPLE_HZ = 60
 MAX_FLASH_SAMPLE_HZ = 120
 FLASH_TAP_DURATION = 0.08
 FLASH_INPUT_TIMEOUT = 0.25
+# 主线程正在发普通攻击/技能时输入锁被短暂占用，监控线程最多等一小段让当前输入结束，
+# 避免输入锁非阻塞获取失败后要等下一个采样周期才重试。
+FLASH_INPUT_LOCK_TIMEOUT = 0.12
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,9 @@ class CombatFlashDefense:
             if button is None:
                 return self._send_flash_key(key, wait)
             if isinstance(interaction, GameInteraction):
+                tap = getattr(interaction, "tap_gameplay_button", None)
+                if callable(tap):
+                    return tap(button, FLASH_TAP_DURATION, wait)
                 if interaction.mouse_down(key=button, activate=False) is False:
                     return False
                 try:
@@ -160,7 +166,9 @@ class CombatFlashDefense:
 
     def _execute_flash_defense(self, color: str, *, monitor: FlashDefenseMonitor | None = None) -> bool:
         input_lock = self.combat.input_lock
-        if not input_lock.acquire(blocking=monitor is None):
+        if monitor is None:
+            input_lock.acquire()
+        elif not input_lock.acquire(timeout=FLASH_INPUT_LOCK_TIMEOUT):
             return False
         try:
             if not self._is_current_monitor(monitor):
@@ -173,7 +181,13 @@ class CombatFlashDefense:
                 self.task.log_warning(str(error))
                 return False
             source_index = self.combat.state.current_index
-            if not self._is_current_monitor(monitor) or not self._send_flash_input(key, monitor):
+            if not self._is_current_monitor(monitor):
+                return False
+            if not self._send_flash_input(key, monitor):
+                now = self.task.active_time()
+                if now >= getattr(self, "_next_fail_log_at", 0.0):
+                    self._next_fail_log_at = now + 5.0
+                    self.task.log_warning(f"闪光防御未发出：{color}/{key}（窗口不在前台或输入失败）")
                 return False
             try:
                 with self.combat.flash_monitor_lock:

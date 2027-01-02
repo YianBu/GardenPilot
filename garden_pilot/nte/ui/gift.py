@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 from ...capture import create_capture
 from ...features import TemplateSet
 from ...games import get_game
-from ...paths import TEMPLATE_DIR
+from ...game_packs import template_folder
 from ...ui_common import TaskLogPanel, append_log_line, frame_to_pixmap, repolish
 from ...ui_theme import ACCENT, BORDER, FAILED, SURFACE, set_themed_style
 from ...window import find_game_window
@@ -578,7 +578,7 @@ class GiftEditorWidget(QWidget):
             try:
                 from ...features import get_template_set
 
-                self._gift_templates = get_template_set(TEMPLATE_DIR / "nte", screen=(1920, 1080))
+                self._gift_templates = get_template_set(template_folder("nte"), screen=(1920, 1080))
             except Exception:
                 self._gift_templates = False
         if not self._gift_templates or "unlimit_gift" not in self._gift_templates:

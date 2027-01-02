@@ -5,6 +5,47 @@ TITLE_ENTRY_CENTER = (960, 660)
 TITLE_LOAD_TIMEOUT = 120.0
 YOUNG_PROCESS = 120  # 进程启动不到这么多秒时，认不出的画面按加载处理
 TITLE_BUTTON_TEXT = ('公告', '设置', '登出', '退出', '修复', '注销')
+UPDATE_DONE_TEXTS = ('更新已完成', '更新完成', '更新完毕', '更新完畢')
+UPDATE_RESTART_TEXTS = ('重新启动', '重新啟動', '重新开始游戏', '重新開始遊戲')
+UPDATE_CONFIRM_TEXTS = ('确认', '確認', '确定', '確定', 'Confirm', 'OK')
+UPDATE_BODY_REGION = (360, 280, 1560, 700)
+UPDATE_BUTTON_REGION = (700, 560, 1220, 820)
+
+
+def _text_rect(box):
+    name = getattr(box, 'name', None)
+    if not isinstance(name, str):
+        return '', None
+    try:
+        x, y, width, height = (float(getattr(box, key)) for key in ('x', 'y', 'width', 'height'))
+    except (AttributeError, TypeError, ValueError):
+        return '', None
+    if width <= 0 or height <= 0:
+        return '', None
+    return ''.join(name.split()), (x, y, x + width, y + height)
+
+
+def update_restart_target(boxes):
+    """客户端「更新已完成，请重新启动游戏」提示的确认按钮中心；未核对时返回 None。"""
+    done = restart = False
+    buttons = []
+    for box in boxes or ():
+        text, rect = _text_rect(box)
+        if not text or rect is None:
+            continue
+        cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+        left, top, right, bottom = UPDATE_BODY_REGION
+        if left <= cx <= right and top <= cy <= bottom:
+            if any(word in text for word in UPDATE_DONE_TEXTS):
+                done = True
+            if any(word in text for word in UPDATE_RESTART_TEXTS) or 'restart' in text.casefold():
+                restart = True
+        bx1, by1, bx2, by2 = UPDATE_BUTTON_REGION
+        if bx1 <= cx <= bx2 and by1 <= cy <= by2 and text.strip('。.：:') in UPDATE_CONFIRM_TEXTS:
+            buttons.append((cx, cy))
+    if not (done and restart) or len(buttons) != 1:
+        return None
+    return round(buttons[0][0]), round(buttons[0][1])
 
 
 def title_screen(frame, task):

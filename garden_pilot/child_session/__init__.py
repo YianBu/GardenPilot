@@ -17,13 +17,17 @@ from dataclasses import dataclass, field
 
 from .config import (
     CLIENT_GAMES,
+    DEFAULT_CLOSE_APPS,
     DEFAULTS,
     dispatch_games,
     enabled_for,
     enabled_for_keys,
     enabled_games,
+    format_close_apps,
     games_enabled,
     load_settings,
+    normalize_close_apps,
+    parse_close_apps,
     save_settings,
     settings_path,
 )
@@ -188,7 +192,7 @@ def run_engine_remote(mode, settings, on_log, results, stop_requested, *, locati
     final = resolve_completion(
         "success" if payload.get("ok") else "failed", rows,
         failures=payload.get("failures"),
-        error=payload.get("error") or ("缺少每日任务结果" if mode == "daily" and not rows else ""),
+        error=payload.get("error") or ("缺少每日任务结果" if mode == "ww_daily" and not rows else ""),
     )
     if final.error:
         if on_error:

@@ -1235,9 +1235,15 @@ class BaseWWTask(BaseTask):
 
         # Function to check if a component forms a ring
 
+    def _monthly_card_text_target(self):
+        """新版「月相观测卡」等月卡弹窗的美术与旧模板不同，按底部领取提示文字兜底识别。"""
+        texts = self.ocr(box=self.box_of_screen(0.25, 0.72, 0.75, 0.95), log=False)
+        return self.find_boxes(texts, match=re.compile(r'月相观测卡|点击领取(?:今日)?(?:小)?月卡')) or None
+
     def find_monthly_card(self):
         # Mail screens can match this template at scores up to 0.72.
-        return self.find_one('monthly_card', threshold=0.75, horizontal_variance=0.05, vertical_variance=0.05)
+        found = self.find_one('monthly_card', threshold=0.75, horizontal_variance=0.05, vertical_variance=0.05)
+        return found if found is not None else self._monthly_card_text_target()
 
     def handle_monthly_card(self):
         monthly_card = self.find_monthly_card()

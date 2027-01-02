@@ -1,6 +1,6 @@
 """统一执行器：把任务线程、完整引擎与游戏启动器包装成同一种步骤执行者。
 
-对窗口与编排控制器（单次运行 / 自动序列 / 并行轨道）而言，一个步骤的执行者只有
+对窗口与编排控制器（单次运行 / 自动序列）而言，一个步骤的执行者只有
 一种接口：
 
 - ``start()`` / ``stop()`` 控制后台线程或引擎，``shutdown()`` 在退出时等待线程结束；
@@ -14,8 +14,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from threading import Event
+
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 
+from ..paths import LOG_DIR
 from . import plan as orch_plan
 from .dispatch import WorkerRequest
 from .executor import Worker
@@ -99,6 +103,41 @@ class StepExecutor(QObject):
     # ----------------------------------------------------------- control
     def start(self) -> None:
         raise NotImplementedError
+
+    def _start_worker(self, worker, on_finished, *, on_log=None):
+        """Every Qt execution path owns and releases its worker the same way."""
+        thread = QThread(self.owner)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.log.connect(on_log or self._relay_log, Qt.QueuedConnection)
+        for name, relay in (("status", self._relay_status), ("preview", self._relay_preview),
+                            ("failed", self._relay_failed)):
+            signal = getattr(worker, name, None)
+            if signal is not None:
+                signal.connect(relay, Qt.QueuedConnection)
+        worker.finished.connect(on_finished, Qt.QueuedConnection)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_thread_finished)
+        self.thread = thread
+        self.worker = worker
+        thread.start()
+
+    @Slot(str)
+    def _relay_log(self, message: str) -> None:
+        self.log.emit(message)
+
+    @Slot(str)
+    def _relay_status(self, message: str) -> None:
+        self.status.emit(message)
+
+    @Slot(object)
+    def _relay_preview(self, frame) -> None:
+        self.preview.emit(frame)
+
+    @Slot(str)
+    def _relay_failed(self, message: str) -> None:
+        self.failed.emit(message)
 
     def stop(self) -> None:
         self._stop_requested = True
@@ -186,7 +225,6 @@ class WorkerStepExecutor(StepExecutor):
         return bool(worker is not None and getattr(worker, "stop_requested", False))
 
     def start(self) -> None:
-        thread = QThread(self.owner)
         from .. import child_session
 
         remote = self.location.remote if self.location else child_session.enabled_for_keys(self.task_keys)
@@ -198,8 +236,6 @@ class WorkerStepExecutor(StepExecutor):
             )
         else:
             worker = Worker(self.task_keys, self.use_ocr, self.foreground)
-        self.thread = thread
-        self.worker = worker
         worker.location = self.location
         worker.results = self.results
         worker.following_client = self.following_client
@@ -210,33 +246,7 @@ class WorkerStepExecutor(StepExecutor):
             from ..weekly import week_key
 
             worker.week = week_key(datetime.fromisoformat(started_at))
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.log.connect(self._relay_log, Qt.QueuedConnection)
-        worker.status.connect(self._relay_status, Qt.QueuedConnection)
-        worker.preview.connect(self._relay_preview, Qt.QueuedConnection)
-        worker.failed.connect(self._relay_failed, Qt.QueuedConnection)
-        worker.finished.connect(self._relay_finished, Qt.QueuedConnection)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._on_thread_finished)
-        thread.start()
-
-    @Slot(str)
-    def _relay_log(self, message: str) -> None:
-        self.log.emit(message)
-
-    @Slot(str)
-    def _relay_status(self, message: str) -> None:
-        self.status.emit(message)
-
-    @Slot(object)
-    def _relay_preview(self, frame) -> None:
-        self.preview.emit(frame)
-
-    @Slot(str)
-    def _relay_failed(self, message: str) -> None:
-        self.failed.emit(message)
+        self._start_worker(worker, self._relay_finished)
 
     @Slot()
     def _relay_finished(self) -> None:
@@ -253,14 +263,45 @@ class WorkerStepExecutor(StepExecutor):
         self._stop_requested = final.outcome == "stopped"
         self.finished.emit()
 
-    def stop(self) -> None:
-        self._stop_requested = True
-        worker = self.worker
-        if worker is not None:
+class LaunchWorker(QObject):
+    """Run a module's launcher and report success only after its readiness check."""
+
+    log = Signal(str)
+    finished = Signal(bool)
+    game_name = ""
+    log_filename = ""
+
+    def __init__(self):
+        super().__init__()
+        self.stop_event = Event()
+        self.error = ""
+
+    def stop(self):
+        self.stop_event.set()
+
+    def _emit(self, message):
+        self.log.emit(message)
+        if self.log_filename:
             try:
-                worker.stop()
-            except Exception:
+                LOG_DIR.mkdir(parents=True, exist_ok=True)
+                with (LOG_DIR / self.log_filename).open("a", encoding="utf-8") as handle:
+                    handle.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+            except OSError:
                 pass
+
+    def launch(self):
+        raise NotImplementedError
+
+    @Slot()
+    def run(self):
+        ready = False
+        try:
+            if not self.stop_event.is_set():
+                ready = bool(self.launch())
+        except Exception as exc:
+            self.error = f"{self.game_name}启动失败：{exc}"
+            self._emit(self.error)
+        self.finished.emit(ready and not self.stop_event.is_set())
 
 
 class LauncherStepExecutor(StepExecutor):
@@ -279,22 +320,7 @@ class LauncherStepExecutor(StepExecutor):
         return self.worker_type()
 
     def start(self) -> None:
-        thread = QThread(self.owner)
-        worker = self._create_worker()
-        self.thread = thread
-        self.worker = worker
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.log.connect(self._on_worker_log, Qt.QueuedConnection)
-        worker.finished.connect(self._on_worker_finished, Qt.QueuedConnection)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._on_thread_finished)
-        thread.start()
-
-    @Slot(str)
-    def _on_worker_log(self, message: str) -> None:
-        self.log.emit(message)
+        self._start_worker(self._create_worker(), self._on_worker_finished)
 
     @Slot(bool)
     def _on_worker_finished(self, ok: bool) -> None:

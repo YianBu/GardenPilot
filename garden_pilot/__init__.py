@@ -7,6 +7,10 @@ assets/THIRD_PARTY_LICENSE.txt.
 
 from __future__ import annotations
 
+from .game_packs import enable_imports
+
+enable_imports()
+
 __all__ = ["TemplateSet", "GardenRunner"]
 
 

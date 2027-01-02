@@ -1,25 +1,16 @@
-import pydirectinput
+"""Send window messages only while the selected game is in front."""
+from .genshin import GenshinInteraction
 
-from gpcore.device.capture_methods.base import BaseCaptureMethod
-from gpcore.device.interaction_methods.genshin import GenshinInteraction
-from gpcore.util.logger import Logger
-from gpcore.util.process import is_admin
-
-logger = Logger.get_logger(__name__)
 
 class ForegroundPostMessageInteraction(GenshinInteraction):
-    def __init__(self, capture: BaseCaptureMethod, hwnd_window):
-        super().__init__(capture, hwnd_window)
-        pydirectinput.FAILSAFE = False
-        self.check_clickable = True
-        if not is_admin():
-            logger.error(f"You must be an admin to use Win32Interaction")
+    check_clickable = True
 
     def clickable(self):
-        if self.check_clickable:
-            return self.hwnd_window.is_foreground()
-        else:
-            return True
+        return super().should_capture() and (not self.check_clickable or self.hwnd_window.is_foreground())
+
+    def _valid_target(self, target, *, ready=True):
+        valid = super()._valid_target(target, ready=ready)
+        return valid and (not ready or not self.check_clickable or self.hwnd_window.is_foreground())
 
     def should_capture(self):
         return self.clickable()

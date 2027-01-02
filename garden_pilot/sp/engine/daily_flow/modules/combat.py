@@ -878,6 +878,21 @@ def send_action(native, flag, guard, *, on_attempt=None):
     hold_keys(_controller(native, guard, on_attempt), (key,), seconds, guard)
 
 
+# GardenPilot 慢帧容错：普攻靠每张新帧给按住续期。帧距超过 KEYS['attack'] 的 0.10 秒时（01-02 实机 0.34 秒），
+# 旧续期会在下一帧到来前到期松键，普攻被切成断续、角色看着像站桩。按实测帧距放宽续期窗口，封顶 1 秒：
+# 帧距 ≤0.10 秒仍是原值；0.34 秒帧距续期约 0.54 秒；确认中断后计时器最多再按 1 秒即自动松键。
+HOLD_SLOW_FACTOR = 1.6
+HOLD_MAX = 1.
+
+
+def attack_hold_seconds(spacing):
+    """普攻续期窗口（秒）：起步 0.10 秒；帧距更慢时按 1.6 倍帧距放宽，最多 HOLD_MAX。"""
+    base = KEYS['attack'][1]
+    if spacing <= base:
+        return base
+    return min(HOLD_MAX, spacing*HOLD_SLOW_FACTOR)
+
+
 class AttackHold:
     """仅在新帧持续确认普攻时延长按住时间。失去新帧时由独立计时器松键。"""
     def __init__(self, timer_factory=Timer):
@@ -1078,11 +1093,16 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
     attack_hold = AttackHold()
     previous_frame = recognition_start = None
+    capture_wait = 0.
+    source_stamp = last_source_stamp = None
 
     def capture():
-        nonlocal previous_frame, recognition_start
+        nonlocal previous_frame, recognition_start, capture_wait, source_stamp
+        began = monotonic()
         raw = task.next_frame()
         recognition_start = monotonic()
+        capture_wait = recognition_start - began
+        source_stamp = getattr(task.executor.method, 'frame_timestamp', None)
         if raw is not None and raw is previous_frame:
             raise RuntimeError('重复的画面对象，停止输入')
         previous_frame = raw
@@ -1144,12 +1164,23 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             guard()
             now = monotonic()
             spacing = now - last_frame if last_frame is not None else 0
+            source_gap = None
+            if (last_frame is not None and isinstance(source_stamp, (int, float))
+                    and isinstance(last_source_stamp, (int, float)) and source_stamp > last_source_stamp):
+                source_gap = source_stamp - last_source_stamp
             last_frame = now
+            last_source_stamp = source_stamp
             slow_frames = slow_frames + 1 if state['page'] == 'combat' and spacing > PROMPT_PAIR else 0
             if slow_frames == SLOW_FRAMES and not slow_shown:
                 slow_shown = True
+                held_note = ('普攻续期已按慢帧放宽' if attack_hold_seconds(spacing) > spacing else '普攻会断续')
                 task.info_set('取帧过慢', f'两帧相隔约 {spacing:.2f} 秒，格挡和闪避会偏慢；' + (
-                    f'超过 {frame_limit} 秒时{rules.place}不出招' if handoff else '普攻会断续'))
+                    f'超过 {frame_limit} 秒时{rules.place}不出招' if handoff else held_note))
+                location = '子会话' if getattr(native, 'is_child_session', False) is True else '主桌面'
+                source = '' if source_gap is None else f'，相邻已取帧的源时间差 {source_gap*1000:.0f} ms'
+                task.info_set('战斗取帧诊断', f'{location}，循环间隔 {spacing*1000:.0f} ms，'
+                              f'取帧等待 {capture_wait*1000:.0f} ms，'
+                              f'取帧返回至识别完成 {(now-recognition_start)*1000:.0f} ms{source}')
             if handoff and state['page'] == 'combat' and now - recognition_start > frame_limit:
                 # OCR 冷启动或阻塞期间画面已过期。松键，重新等待相邻新帧。
                 attack_hold.stop()
@@ -1287,7 +1318,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         if person is not None and person.take_click():
                             attack_hold.stop()
                         attack_hold.button = button
-                        attack_hold.seconds = action.hold if custom else KEYS['attack'][1]
+                        attack_hold.seconds = action.hold if custom else attack_hold_seconds(spacing)
                         started = attack_hold.start(native, guard)
                     else:
                         send_action(native, action, guard, on_attempt=attempted)

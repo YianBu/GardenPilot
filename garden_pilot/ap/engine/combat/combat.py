@@ -927,7 +927,11 @@ class Combat:
             if post_action is not None:
                 post_action(target)
             return target
-        self.raise_not_in_combat(f"failed switch chars {current} -> {target}", error_type=SwitchTimeoutException)
+        # 切人超时只报告本次切人失败，不在这里结束整场战斗：是否继续由调度器决定
+        # （DefaultScheduler 会退回当前在场角色继续行动，避免零输出反复重进）。
+        message = f"failed switch chars {current} -> {target} (hud={self.get_current_char() or '?'})"
+        self.task.logger.info(message)
+        raise SwitchTimeoutException(message)
 
     def wait_combat(self, time_out: float = 10.0, raise_if_not_found: bool = True) -> bool:
         for _ in self.task.loop(time_out=time_out, raise_if_time_out=False):

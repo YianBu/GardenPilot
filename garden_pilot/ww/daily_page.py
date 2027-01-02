@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -154,7 +153,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
     """鸣潮（WW）· 每日任务完整流程页。"""
 
     run_requested = Signal()
-    fusion_requested = Signal()
     stop_requested = Signal()
     progress_game = "wuthering"
     daily_live_steps = ("launch", "login", "monthly")
@@ -436,9 +434,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_button.clicked.connect(lambda: self.run_requested.emit())
         action_layout.addWidget(self.run_button)
-        self.fusion_button = QPushButton("手动标准融合…")
-        self.fusion_button.clicked.connect(self._confirm_fusion)
-        action_layout.addWidget(self.fusion_button)
         self.stop_button = QPushButton("停止")
         self.stop_button.setObjectName("stop")
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -526,28 +521,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
             if button.isChecked():
                 return value
         return FARM_CULTIVATION
-
-    def _confirm_fusion(self):
-        if self._running:
-            return
-        dialog = QMessageBox(self)
-        dialog.setIcon(QMessageBox.Icon.Warning)
-        dialog.setWindowTitle("鸣潮 · 手动标准融合")
-        dialog.setText("融合会永久消耗未锁定的声骸，包括没有标为弃置的声骸。")
-        dialog.setInformativeText("仅支持简体中文客户端。请先进入大世界并锁定所有要保留的声骸。"
-                                  "本次将连续融合到剩余材料不足 5 件，结束后停留在标准融合页。")
-        check = QCheckBox("我已锁定要保留的声骸，确认本次融合")
-        dialog.setCheckBox(check)
-        cancel = dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        start = dialog.addButton("开始融合", QMessageBox.ButtonRole.AcceptRole)
-        start.setEnabled(False)
-        check.toggled.connect(start.setEnabled)
-        dialog.setDefaultButton(cancel)
-        dialog.exec()
-        confirmed = dialog.clickedButton() is start and check.isChecked()
-        dialog.deleteLater()
-        if confirmed and not self._running:
-            self.fusion_requested.emit()
 
     def _on_config_changed(self, *_args) -> None:
         save_settings(self.settings())
@@ -645,7 +618,9 @@ class WwDailyPage(DailyFlowMixin, QWidget):
         for key in keys:
             state = self._step_states.get(key, "pending")
             detail = ""
-            if key == "farm":
+            if state == "skipped":
+                detail = self.optional_skip_detail
+            elif key == "farm":
                 if state == "pending":
                     detail = self._farm_summary()
                 elif state == "running":
@@ -697,12 +672,6 @@ class WwDailyPage(DailyFlowMixin, QWidget):
     def set_running(self, running: bool) -> None:
         """由 GardenWindow 在每日引擎启动 / 结束时调用。"""
         running = bool(running)
-        self.fusion_button.setEnabled(not running)
-        if getattr(self, "_manual_fusion", False):
-            self._running = running
-            self._flow_started = False
-            self.edit_button.setEnabled(not running)
-            return
         if running:
             if self._editing:
                 self._toggle_editor()

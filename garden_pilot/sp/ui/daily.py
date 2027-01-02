@@ -55,20 +55,28 @@ _TONE_COLORS = {
     "failed": "#9F1C1C",
     "stopped": "#A8A293",
 }
+_STEP_LABELS = {
+    "launch": "游戏启动",
+    "login": "大世界",
+    "monthly": "月卡",
+    "sp_weekly_review": "重案回顾",
+    "sp_roam": "城中漫游",
+    "sp_hotel": "旅馆",
+}
 _STEP_DETAILS = {
-    "sp_weekly_review": (
-        "重案回顾（每周最多 3 次 · 每次 60 精力）：培养目标列表里有重案回顾行优先打该行副本，"
-        "否则打所选副本；本周次数打完即标记完成、每日跳过"
-    ),
-    "sp_training": "培养目标 / 所选分类副本（体力刷本）：按实时精力自动选择倍率并领取",
-    "sp_estate": "进入城中动向 → 地产，按核验流程领取普通收益",
-    "sp_mail": "打开邮件只在「领取全部」按钮核验通过后领取一次",
-    "sp_roam": "读取城中漫游任务行与足迹档位，领取已完成项目",
-    "sp_detective": "进入侦探行令 → 纪事 / 行录，按核验条件一键收取",
-    "sp_reputation": "主菜单 → 履迹，领取可领的免费声望奖励",
-    "sp_achievement": "主菜单第二页 → 成就总览，全部领取免费成就奖励",
-    "sp_coffee": "咖啡工坊：按订单制作并按当前关标价自动领取空闲行程奖励",
-    "sp_hotel": "希尔伯特旅馆：旅馆模式为周常 / 周常+日常时替代每日主任务（达标前每天一轮完整旅馆，按实时精力领奖）",
+    "launch": "正在启动游戏并等待登录…",
+    "login": "等待进入大世界",
+    "monthly": "发现月卡提示时自动领取",
+    "sp_weekly_review": "按培养目标或所选副本完成重案回顾",
+    "sp_training": "按培养目标或所选分类刷取体力副本",
+    "sp_estate": "进入城中动向 → 地产领取收益",
+    "sp_mail": "打开邮件并领取附件",
+    "sp_roam": "领取城中漫游任务与足迹奖励",
+    "sp_detective": "进入侦探行令收取纪事 / 行录奖励",
+    "sp_reputation": "领取可领的免费声望奖励",
+    "sp_achievement": "领取免费成就奖励",
+    "sp_coffee": "按订单制作并领取空闲行程奖励",
+    "sp_hotel": "按所选层级与难度刷取旅馆",
 }
 
 
@@ -435,6 +443,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
     stop_requested = Signal(object)
     snapshot_requested = Signal(object)
     progress_game = "sp"
+    daily_live_steps = ("launch", "login", "monthly")
+    _MONTHLY_LOG_MARKERS = ("领取月卡", "关闭月卡弹窗")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -513,7 +523,7 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         flow_layout.addSpacing(12)
         self._flow_layout = flow_layout
         self._first_row = flow_layout.count()
-        for key in (*DAILY_TASK_KEYS, *FREE_REWARD_KEYS, *WEEKLY_TASK_KEYS):
+        for key in ("launch", "login", "monthly", *DAILY_TASK_KEYS, *FREE_REWARD_KEYS, *WEEKLY_TASK_KEYS):
             row = StepRow()
             flow_layout.addWidget(row)
             self._step_widgets[key] = row
@@ -661,7 +671,9 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
 
     def _load_flow(self) -> None:
         self._outcome_details = {}
-        keys = [self.result_keys.get(key, key) for key in self.selected_keys()]
+        keys = ["launch", "login", "monthly"] + [
+            self.result_keys.get(key, key) for key in self.selected_keys()
+        ]
         self._run_step_keys = keys
         self._step_states = self._restore_daily_states(keys)
         # 编号、进度条和实际控件顺序必须一致，包括旅馆接管与足迹补满。
@@ -686,6 +698,27 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.flow_hint.setText(hint + "已完成的步骤会自动跳过。")
 
     # ------------------------------------------------------------ 执行流程
+    def _step_label(self, key: str) -> str:
+        return _STEP_LABELS.get(key, DAILY_TASK_LABELS.get(key, key))
+
+    def _target_summary(self, key: str) -> str:
+        """目标步骤当前选择的配置，空闲时与进行中显示在步骤下方（同鸣潮「体力副本」）。"""
+        opts = self.options
+        if key == "sp_weekly_review":
+            if opts.weekly_review_check.isChecked():
+                return str(opts.weekly_review_dungeon.currentData() or WEEKLY_REVIEW_DUNGEONS[0])
+            if opts.training_by_goal.isChecked():
+                return "按培养目标"
+            return ""
+        if key == "sp_training":
+            category = opts._selected_category()
+            dungeon = opts.training_dungeon.currentData() or TRAINING_DUNGEON_PLACEHOLDER
+            if opts.training_by_goal.isChecked():
+                return f"培养目标 · 回退 {category}" if category else "培养目标"
+            if category:
+                return f"{category} · {dungeon}"
+        return ""
+
     def _reset_flow_to_config(self) -> None:
         self._flow_started = False
         self._flow_finished = False
@@ -699,16 +732,17 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         for key in keys:
             state = self._step_states.get(key, "pending")
             detail = self._outcome_details.get(key, "")
-            if state == "running":
-                detail = (
-                    self._live_detail
-                    if key == self._current_step and self._live_detail
-                    else _STEP_DETAILS.get(key, "进行中…")
-                )
+            summary = self._target_summary(key)
+            if state == "skipped":
+                detail = self.optional_skip_detail
+            elif state == "running":
+                detail = "正在刷取：" + summary if summary else _STEP_DETAILS.get(key, "")
+            elif state == "pending" and not detail and summary:
+                detail = summary
             elif not detail and state in ("failed", "stopped"):
                 detail = "执行失败" if state == "failed" else "已停止"
             self._step_widgets[key].update_step(
-                DAILY_TASK_LABELS.get(key, key), state, detail
+                self._step_label(key), state, detail
             )
         self._refresh_timeline()
 
@@ -754,6 +788,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         "侦探行令": "sp_detective",
         "声望奖励": "sp_reputation",
         "成就奖励": "sp_achievement",
+        "重案回顾（每周）": "sp_weekly_review",
+        "自动重案回顾": "sp_weekly_review",
     }
     _LABEL_TO_KEY = {label: key for key, label in DAILY_TASK_LABELS.items()}
     _LABEL_TO_KEY.update({
@@ -773,6 +809,8 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
         self.status_label.setToolTip(text)
         tone = status_tone(text)
         self._apply_tone(tone)
+        if text == "启动完成" and self._complete_launch():
+            return
         if not self._running:
             if tone == "done":
                 self._finish_steps("done")
@@ -783,21 +821,21 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             return
         if text in self._LABEL_TO_KEY:
             # 附加任务 / 周常任务以自身名称作为步骤状态，推进到对应步骤。
-            self._advance_to(self._LABEL_TO_KEY[text])
+            self._advance_to_step(self._LABEL_TO_KEY[text])
+            return
+        if text == "启动引擎":
+            # 「启动引擎」表示进入登录 / 进入大世界阶段。
+            self._advance_to("login")
             return
         if text.startswith("当前模块："):
             title = text[len("当前模块：") :].strip()
             if title.startswith("历练"):
-                self._advance_to("sp_training")
-                self._live_detail = title
-                self._render_flow()
+                self._advance_to_step("sp_training")
                 return
-            key = self._TITLE_TO_KEY.get(title)
+            key = self._TITLE_TO_KEY.get(title) or self._LABEL_TO_KEY.get(title)
             if key is not None:
-                self._advance_to(key)
-                self._live_detail = title
-                self._render_flow()
-                return
+                self._advance_to_step(key)
+            return
         if text in ("已完成", "完成"):
             # 每个独立任务结束都会报「已完成」，只收尾当前步骤，
             # 等整个任务队列结束后再由 set_running(False) 后的状态统一收尾。
@@ -806,14 +844,11 @@ class SpDailyRunPage(DailyFlowMixin, QWidget):
             self._fail_current()
         elif tone == "stopped":
             return
-        elif "启动引擎" in text:
-            return
-        else:
-            self._live_detail = text
-            self._render_flow()
 
     def append_log(self, message: str) -> None:
         append_log_line(self.log_view, message)
+        if any(marker in str(message) for marker in self._MONTHLY_LOG_MARKERS):
+            self._advance_to("monthly")
 
     def show_frame(self, frame) -> None:
         self.last_frame = frame

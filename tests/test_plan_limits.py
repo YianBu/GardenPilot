@@ -17,7 +17,7 @@ class TestPlanLimits(unittest.TestCase):
         self.win = Mock()
         self.win._auto_sequence_active = True
         self.win._background_run_active = True
-        self.win._parallel_run = None
+
         self.win._schedule_queue = []
         self.win._child_session_logoff_pending = False
         self.win._pending_closes = 0
@@ -27,7 +27,6 @@ class TestPlanLimits(unittest.TestCase):
         self.win._step = Mock()
         self.win.report_recorder = Mock()
         self.win._abort_auto_sequence = Mock()
-        self.win._abort_parallel_run = Mock()
         self.win._append_schedule_log = Mock()
         self.win._request_quit = Mock()
         self.win._logoff_child_session_after_plan = Mock()
@@ -63,7 +62,6 @@ class TestPlanLimits(unittest.TestCase):
         )
         self.win._step.stop.assert_called_once_with()
         self.win._abort_auto_sequence.assert_not_called()
-        self.win._abort_parallel_run.assert_not_called()
 
     def test_expire_twice_is_idempotent_stops_once(self):
         runner = self.limits
@@ -81,27 +79,6 @@ class TestPlanLimits(unittest.TestCase):
         self.limits.expire()
 
         self.win._abort_auto_sequence.assert_called_once_with(mark_done=False)
-
-    def test_expire_records_parallel_lanes_and_aborts_parallel_run(self):
-        lane1 = Mock()
-        lane1.recorder = Mock()
-        lane2 = Mock()
-        lane2.recorder = None
-        lane3 = Mock()
-        lane3.recorder = Mock()
-        lane3.recorder.add_issue.side_effect = RuntimeError("boom")
-        self.win._parallel_run = Mock()
-        self.win._parallel_run.aborted = False
-        self.win._parallel_run.lanes = {"a": lane1, "b": lane2, "c": lane3}
-
-        self.limits.expire()
-
-        self.win.report_recorder.add_issue.assert_called_once()
-        lane1.recorder.add_issue.assert_called_once()
-        lane3.recorder.add_issue.assert_called_once()
-        self.win._abort_parallel_run.assert_called_once_with(mark_done=False)
-        self.win._step.stop.assert_not_called()
-        self.win._abort_auto_sequence.assert_not_called()
 
     def test_cancel_stops_timer_clears_self_and_future_expire_is_noop(self):
         self.limits.arm()
@@ -261,6 +238,25 @@ class TestPlanLimits(unittest.TestCase):
             self.limits._try_quit()
         self.win._request_quit.assert_not_called()
         self.win._pump_schedule_queue.assert_called_once()
+
+    def test_try_logoff_retries_while_run_active_then_logs_off(self):
+        self.win._any_run_active.return_value = True
+        self.limits._try_logoff()
+        self.win._logoff_child_session_after_plan.assert_not_called()
+        self.assertFalse(self.win._child_session_logoff_pending)
+        self.qt.singleShot.assert_called_once()
+        delay, callback = self.qt.singleShot.call_args.args
+        self.assertEqual(delay, PlanLimits.LOGOFF_RETRY_MS)
+        self.win._any_run_active.return_value = False
+        callback()
+        self.win._logoff_child_session_after_plan.assert_called_once_with()
+
+    def test_try_logoff_marks_pending_after_retry_limit(self):
+        self.win._any_run_active.return_value = True
+        self.limits._try_logoff(PlanLimits.LOGOFF_RETRY_LIMIT)
+        self.assertTrue(self.win._child_session_logoff_pending)
+        self.win._logoff_child_session_after_plan.assert_not_called()
+        self.win._append_schedule_log.assert_called_once()
 
     def test_try_logoff_defers_when_queue_or_deferred_work_pending(self):
         self.win._schedule_queue = [object()]

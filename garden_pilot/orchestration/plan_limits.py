@@ -55,28 +55,18 @@ class PlanLimits:
             self.win._plan_limits = None
 
     def _record_timeout(self, message):
-        win = self.win
-        recorders = [win.report_recorder]
-        prun = win._parallel_run
-        if prun is not None:
-            for lane in list(prun.lanes.values()):
-                if lane.recorder is not None:
-                    recorders.append(lane.recorder)
-        for r in recorders:
-            if r is not None:
-                try:
-                    r.add_issue("计划超时", message)
-                except Exception:
-                    pass
+        recorder = self.win.report_recorder
+        if recorder is not None:
+            try:
+                recorder.add_issue("计划超时", message)
+            except Exception:  # noqa: BLE001
+                pass
 
     def expire(self):
         win = self.win
         if not self._is_current() or self.timed_out:
             return
         if not win._auto_sequence_active or not win._background_run_active:
-            return
-        prun = win._parallel_run
-        if prun is not None and prun.aborted:
             return
         self.timed_out = True
         win._child_session_logoff_pending = False
@@ -86,9 +76,7 @@ class PlanLimits:
         win._auto_error = "计划“%s”超时（%d 小时）" % (name, self.timeout_hours)
         win._append_schedule_log("计划超时：%s（%d 小时）" % (name, self.timeout_hours))
         self._record_timeout(message)
-        if prun is not None:
-            win._abort_parallel_run(mark_done=False)
-        elif win._step is not None:
+        if win._step is not None:
             win._step.stop()
         else:
             win._abort_auto_sequence(mark_done=False)
@@ -124,16 +112,36 @@ class PlanLimits:
         self.cancel()
         return False
 
-    def _try_logoff(self):
+    LOGOFF_RETRY_MS = 500
+    LOGOFF_RETRY_LIMIT = 40
+
+    def _try_logoff(self, attempt: int = 0):
         win = self.win
-        if self._run is not None and getattr(win.sequence, "run", None) is not self._run:
-            return
-        if win._any_run_active():
-            return
-        if win._schedule_queue or _deferred_work_pending():
-            win._child_session_logoff_pending = True
-            return
-        win._logoff_child_session_after_plan()
+        try:
+            current = getattr(getattr(win, "sequence", None), "run", None)
+            if self._run is not None and current is not self._run and win._any_run_active():
+                # 新计划已接管：交给下一个计划的收尾或队列空闲后的冲刷来注销。
+                win._child_session_logoff_pending = True
+                return
+            if win._any_run_active():
+                # 收尾回调与执行器关闭可能有先后：短时间轮询，不能静默放弃。
+                if attempt < self.LOGOFF_RETRY_LIMIT:
+                    QTimer.singleShot(self.LOGOFF_RETRY_MS,
+                                      lambda: self._try_logoff(attempt + 1))
+                else:
+                    win._child_session_logoff_pending = True
+                    win._append_schedule_log("任务仍在运行，子会话将在空闲后注销。")
+                return
+            if win._schedule_queue or _deferred_work_pending():
+                win._child_session_logoff_pending = True
+                return
+            win._child_session_logoff_pending = False
+            win._logoff_child_session_after_plan()
+        except Exception as exc:  # noqa: BLE001 - 注销失败要留痕，不能静默丢失
+            try:
+                win._append_schedule_log(f"注销子会话失败：{exc}")
+            except Exception:
+                pass
 
     def _try_quit(self):
         win = self.win

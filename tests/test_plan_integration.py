@@ -6,9 +6,7 @@ from garden_pilot.child_session.executors import ChildLaunchExecutor
 from garden_pilot.plans import Plan
 from garden_pilot.run_timing import StepTiming
 from garden_pilot.orchestration.sequence import AutoSequence
-from garden_pilot.orchestration.lanes import ParallelLanes
 from garden_pilot.orchestration.serial import Phase, SerialRun
-from garden_pilot.orchestration.state import AutoLaneState, ParallelAutoRun
 from garden_pilot.orchestration.steps import LauncherStepExecutor, WorkerStepExecutor
 from garden_pilot.ww.runtime import WwEngineExecutor
 
@@ -21,7 +19,7 @@ class TestPlanIntegration(unittest.TestCase):
         win._auto_waiting = False
         win._plan_limits = None
         win._auto_sequence_active = win._background_run_active = False
-        win._parallel_run = win._test_thread = win.worker = None
+        win._test_thread = win.worker = None
         win.ww_engine_worker = win.nte_launch_worker = None
         win._pending_closes = 0
         win._auto_release_pending = False
@@ -30,11 +28,11 @@ class TestPlanIntegration(unittest.TestCase):
         win._begin_auto_sequence.side_effect = win.sequence.begin_sequence
         return win
 
-    def test_busy_host_blocks_both_background_entries_before_lock(self):
+    def test_busy_host_blocks_background_entry_before_lock(self):
         for name, value in (
             ("_step", Mock(worker=None)), ("_pending_closes", 1),
             ("_auto_release_pending", True), ("_auto_waiting", True),
-            ("_test_thread", object()), ("_parallel_run", object()),
+            ("_test_thread", object()),
             ("_auto_sequence_active", True), ("_background_run_active", True),
         ):
             with self.subTest(name=name):
@@ -42,8 +40,7 @@ class TestPlanIntegration(unittest.TestCase):
                 self.assertFalse(win._any_run_active())
                 setattr(win, name, value)
                 self.assertTrue(win._any_run_active())
-                self.assertFalse(win.sequence.start_background_plan(["daily"], "A"))
-                self.assertFalse(ParallelLanes(win).start_background_plan(["daily"], "A", [], ["daily"]))
+                self.assertFalse(win.sequence.start_background_plan(["ww_daily"], "A"))
                 win._try_auto_lock.assert_not_called()
                 win._begin_auto_sequence.assert_not_called()
 
@@ -57,7 +54,7 @@ class TestPlanIntegration(unittest.TestCase):
         win._schedule_auto_advance.side_effect = seq.schedule_advance
         win._auto_advance_when_idle.side_effect = seq.advance_when_idle
         win._run_next_auto_plan.side_effect = seq.run_next_inner
-        run = seq.run = SerialRun(("daily",), [("engine", ["daily"])], "2026-12-27 06:00:00")
+        run = seq.run = SerialRun(("ww_daily",), [("engine", ["ww_daily"])], "2026-12-27 06:00:00")
         with patch("garden_pilot.orchestration.sequence.QTimer.singleShot") as later:
             seq.run_next_inner()
             self.assertEqual(run.phase, Phase.DRAINING)
@@ -77,7 +74,7 @@ class TestPlanIntegration(unittest.TestCase):
     def test_duplicate_dispatch_does_not_drain_running_step(self):
         win = self._make_start_win()
         win._auto_sequence_active = True
-        run = win.sequence.run = SerialRun(("daily",), [("engine", ["daily"])], "2026-12-27 06:00:00")
+        run = win.sequence.run = SerialRun(("ww_daily",), [("engine", ["ww_daily"])], "2026-12-27 06:00:00")
         run.take()
         self.assertTrue(run.launch())
         token = run.token
@@ -106,7 +103,7 @@ class TestPlanIntegration(unittest.TestCase):
         win._run_location = Mock(remote=True)
         win._auto_sequence_active = True
         with patch("garden_pilot.child_session.launch_executor", side_effect=ImportError("resolve_completion")):
-            self.assertTrue(GardenWindow._start_launch_step(win, Mock(), ["nte_routine"], "nte"))
+            self.assertTrue(GardenWindow._start_launch_step(win, Mock(), ["nte_daily"], "nte"))
         win._report_start_failure.assert_called_once()
         win._auto_plan_step_finished.assert_called_once()
         win._start_executor.assert_not_called()
@@ -213,7 +210,7 @@ class TestPlanIntegration(unittest.TestCase):
 
     def test_executors_retain_worker_until_thread_cleanup_completes(self):
         for step in (LauncherStepExecutor(["garden"]), ChildLaunchExecutor(None, "wuthering", ["garden"]),
-                     WorkerStepExecutor(None, ["garden"], False, False), WwEngineExecutor(None, "daily", {})):
+                     WorkerStepExecutor(None, ["garden"], False, False), WwEngineExecutor(None, "ww_daily", {})):
             with self.subTest(kind=type(step)), patch("garden_pilot.orchestration.steps.QTimer") as timer:
                 thread = step.thread = Mock()
                 worker = step.worker = Mock()
@@ -286,7 +283,7 @@ class TestPlanIntegration(unittest.TestCase):
         for executor, worker, factory, slot in (
             (WorkerStepExecutor(window, ["garden"], False, False), Worker(),
              "garden_pilot.orchestration.steps.Worker", window._on_worker_finished),
-            (WwEngineExecutor(window, "daily", {}), Engine(),
+            (WwEngineExecutor(window, "ww_daily", {}), Engine(),
              "garden_pilot.ww.runtime.WwEngineWorker", window._on_engine_step_finished),
         ):
             events = []
@@ -314,8 +311,8 @@ class TestPlanIntegration(unittest.TestCase):
             self.assertEqual(executor.timing.milliseconds(), {"execution": 2000})
 
     def test_engine_first_result_wins_and_previous_sender_is_ignored(self):
-        old = WwEngineExecutor(None, "daily", {})
-        step = WwEngineExecutor(None, "daily", {})
+        old = WwEngineExecutor(None, "ww_daily", {})
+        step = WwEngineExecutor(None, "ww_daily", {})
         win = self._make_start_win()
         win._step = step
         win._accept_step_signal.side_effect = lambda **kw: GardenWindow._accept_step_signal(win, **kw)
@@ -335,7 +332,7 @@ class TestPlanIntegration(unittest.TestCase):
     def test_old_report_waiting_for_close_cannot_advance_new_run(self):
         win = self._make_start_win()
         win._auto_sequence_active = True
-        keys = ["daily"]
+        keys = ["ww_daily"]
         seq = win.sequence
         seq.begin_run(keys, [("engine", keys)], "old")
         seq.continue_after_worker = Mock()
@@ -382,43 +379,14 @@ class TestPlanIntegration(unittest.TestCase):
         win._report_start_failure.assert_not_called()
         board.set_status.assert_called_with("已停止")
 
-    def test_legacy_launcher_waits_for_close_and_honors_abort(self):
-        for stop in (False, True):
-            with self.subTest(stop=stop), patch("garden_pilot.orchestration.lanes.QTimer"), \
-                    patch("garden_pilot.orchestration.lanes.append_runtime_log"):
-                win = self._make_start_win()
-                lanes = ParallelLanes(win)
-                lanes.start_lane_executor = Mock()
-                lane = AutoLaneState("client", "客户端", ["garden"], [("worker", ["garden"])])
-                win._parallel_run = ParallelAutoRun("A", "", lane.task_keys, [lane])
-                step = LauncherStepExecutor(lane.task_keys)
-                step.game_key = "wuthering"
-                callbacks = win._lane_callbacks.return_value
-                callbacks.step_finished = lambda: lanes.on_executor_finished("client")
-                callbacks.step_closed = lambda ex: lanes.on_executor_closed("client", ex)
-                lanes._attach_lane_executor(lane, step)
-                step._on_worker_finished(True)
-                lanes.start_lane_executor.assert_not_called()
-                if stop:
-                    lanes.abort_run(mark_done=False)
-                    self.assertTrue(step.stop_requested)
-                step.closed.emit(step)
-                step.closed.emit(step)
-                self.assertIsNone(lane.executor)
-                if stop:
-                    self.assertTrue(win._parallel_run.aborted)
-                    lanes.start_lane_executor.assert_not_called()
-                else:
-                    lanes.start_lane_executor.assert_called_once_with("client", ["garden"], "worker", False)
-
     def test_start_background_plan_arms_timer_and_passes_exit_options(self):
-        plan = Plan("p", "A", "12:00", ["daily"], timeout_hours=2, exit_after=True)
+        plan = Plan("p", "A", "12:00", ["ww_daily"], timeout_hours=2, exit_after=True)
         win = self._make_start_win()
         with patch("garden_pilot.orchestration.plan_limits.QTimer") as qtimer_cls:
-            GardenWindow._start_background_plan(win, ["daily"], "A", marker="p", plan=plan)
+            GardenWindow._start_background_plan(win, ["ww_daily"], "A", marker="p", plan=plan)
 
         win.sequence.start_background_plan.assert_called_once_with(
-            ["daily"], "A", marker="p", retry_daily=False
+            ["ww_daily"], "A", marker="p", retry_daily=False
         )
         qtimer_cls.assert_called_once()
         timer = qtimer_cls.return_value
@@ -431,10 +399,10 @@ class TestPlanIntegration(unittest.TestCase):
         self.assertFalse(win._plan_limits.logoff_child_session)
 
     def test_start_background_plan_keeps_logoff_option(self):
-        plan = Plan("p", "A", "12:00", ["daily"], logoff_child_session=True)
+        plan = Plan("p", "A", "12:00", ["ww_daily"], logoff_child_session=True)
         win = self._make_start_win()
         with patch("garden_pilot.orchestration.plan_limits.QTimer"):
-            GardenWindow._start_background_plan(win, ["daily"], "A", marker="p", plan=plan)
+            GardenWindow._start_background_plan(win, ["ww_daily"], "A", marker="p", plan=plan)
 
         self.assertTrue(win._plan_limits.logoff_child_session)
         self.assertFalse(win._plan_limits.exit_after)
@@ -468,11 +436,11 @@ class TestPlanIntegration(unittest.TestCase):
         win._append_schedule_log.assert_called_once_with("已关闭并注销子会话。")
 
     def test_start_background_plan_no_arm_when_sequence_refuses(self):
-        plan = Plan("p", "A", "12:00", ["daily"], timeout_hours=2, exit_after=True)
+        plan = Plan("p", "A", "12:00", ["ww_daily"], timeout_hours=2, exit_after=True)
         win = self._make_start_win()
         win.sequence.start_background_plan.return_value = False
         with patch("garden_pilot.orchestration.plan_limits.QTimer") as qtimer_cls:
-            GardenWindow._start_background_plan(win, ["daily"], "A", marker="p", plan=plan)
+            GardenWindow._start_background_plan(win, ["ww_daily"], "A", marker="p", plan=plan)
 
         qtimer_cls.assert_not_called()
         self.assertIsNone(win._plan_limits)
@@ -483,7 +451,7 @@ class TestPlanIntegration(unittest.TestCase):
         win._plan_limits = Mock(timed_out=True, cancel=Mock())
         win._schedule_queue = [1]
         win._auto_run_failed = True
-        win.auto_keys = ["daily"]
+        win.auto_keys = ["ww_daily"]
         win._mark_plan_done = Mock()
 
         seq = AutoSequence(win)
@@ -495,24 +463,6 @@ class TestPlanIntegration(unittest.TestCase):
         win._mark_plan_done.assert_not_called()
         win._plan_limits.cancel.assert_called()
         self.assertEqual(win._schedule_queue, [1])
-
-    def test_parallel_lanes_finalize_abort_on_timeout(self):
-        win = Mock()
-        win._plan_limits = Mock(timed_out=True, cancel=Mock())
-        win._parallel_run = Mock(finalized=False)
-        win._schedule_queue = [1]
-
-        with patch("garden_pilot.orchestration.lanes.QTimer"):
-            with patch(
-                "garden_pilot.orchestration.lanes.aggregate_parallel_summary",
-                return_value={},
-            ):
-                ParallelLanes(win).finalize_abort()
-
-        win._plan_limits.cancel.assert_called()
-        self.assertEqual(win._schedule_queue, [1])
-        self.assertIsNone(win._parallel_run)
-
 
 if __name__ == "__main__":
     unittest.main()

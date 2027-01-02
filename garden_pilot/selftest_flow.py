@@ -118,7 +118,7 @@ def _retry(settings):
     assert not energy.ready(when)
     assert energy.defer(week, immediate=True)
     assert not pending_group(["sp_daily"])
-    assert pending_group(["nte_routine"]) == [("worker", [energy.KEY])]
+    assert pending_group(["nte_daily"]) == [("worker", [energy.KEY])]
     energy.cancel()
     assert not pending_group()
 
@@ -198,13 +198,19 @@ def _partial(root):
     with (patch("garden_pilot.ap.settings.load_settings", return_value=ap),
           patch("garden_pilot.sp.settings.load_settings", return_value=sp)):
         assert build_plan_groups(["ap_daily", "sp_daily"]) == [
-            ("worker", ["ap_home_production"]), ("worker", ["sp_mail"])]
+            ("worker", ["ap_weekly_wange", "ap_home_production", "ap_weekly_crisis"]),
+            ("worker", ["sp_mail"]),
+        ]
         assert report_keys(["sp_mail"], ["sp_daily"]) == ["sp_daily", "sp_mail"]
         assert report_keys(["sp_mail"]) == ["sp_mail"]
         ap.extra_tasks = sp.extra_tasks = []
+        ap.weekly_wange_in_daily = ap.weekly_crisis_in_daily = False
         assert not build_plan_groups(["ap_daily", "sp_daily"])
+        ap.weekly_wange_in_daily = ap.weekly_crisis_in_daily = True
         ap.daily_tasks = ["ap_commission_daily"]
-        assert build_plan_groups(["ap_commission_daily", "ap_daily"]) == [("worker", ["ap_daily"])]
+        assert build_plan_groups(["ap_commission_daily", "ap_daily"]) == [
+            ("worker", ["ap_weekly_wange", "ap_daily", "ap_weekly_crisis"])
+        ]
 
 
 def check_flow():

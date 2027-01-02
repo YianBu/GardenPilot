@@ -22,7 +22,7 @@ SAMPLE_FAILED = {
             "name": "异环每日 · 运通全城",
             "outcome": "failed",
             "game": "nte",
-            "key": "nte_daily:step:1",
+            "key": "nte_claim_daily:step:1",
             "evidence": "运通全城未完成",
         },
     ],

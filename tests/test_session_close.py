@@ -13,9 +13,8 @@ from garden_pilot.child_session import win_api
 from garden_pilot.games import WW
 from garden_pilot.modules.dna import DnaModule
 from garden_pilot.nte.launcher import close_nte_session
-from garden_pilot.orchestration.lanes import ParallelLanes
 from garden_pilot.orchestration.sequence import AutoSequence
-from garden_pilot.orchestration.state import AutoLaneState, GameReleaseWait, ParallelAutoRun, ReleaseDecision
+from garden_pilot.orchestration.state import GameReleaseWait, ReleaseDecision
 
 
 def process(pid, parent=1, name="helper.exe", exe=""):
@@ -144,7 +143,7 @@ class GameSwitchTests(unittest.TestCase):
     def setUp(self):
         self.win = Mock(
             _active_auto_game="wuthering", _auto_sequence_active=True,
-            _auto_release_pending=False, _lane_release_pending=set(),
+            _auto_release_pending=False,
             _pending_closes=0, _auto_plans=[],
         )
         self.win._close_session_async = lambda *a, **kw: GardenWindow._close_session_async(
@@ -170,7 +169,7 @@ class GameSwitchTests(unittest.TestCase):
             timer.singleShot.call_args.args[1]()
             self.win._run_next_auto_plan.assert_not_called()
 
-    def test_single_lane_retry_does_not_reset_timeout(self):
+    def test_retry_does_not_reset_timeout(self):
         resume = Mock()
         for now in (10, 129):
             self.clock.monotonic.return_value = now
@@ -186,67 +185,19 @@ class GameSwitchTests(unittest.TestCase):
         self.assertIn("鸣潮", self.win._auto_error)
         self.win._launch_auto_plan.assert_not_called()
 
-    def test_both_paths_ignore_previous_attempt_during_retry(self):
-        client = AutoLaneState("client", "客户端", [], [])
-        client.active_game = "wuthering"
-        self.win._parallel_run = ParallelAutoRun("测试", "", [], [client])
-        lanes = ParallelLanes(self.win)
+    def test_ignores_previous_close_attempt_during_retry(self):
         self.win._close_session_async = Mock()
-        for name, release, pending in (
-            ("serial", self.seq.release_game_for_next, lambda: self.win._auto_release_pending),
-            ("legacy", lambda game, cb: lanes.release_lane_game(client, game, cb),
-             lambda: "client" in self.win._lane_release_pending),
-        ):
-            with self.subTest(path=name):
-                results = []
-                self.assertFalse(release("sp", results.append))
-                first = self.win._close_session_async.call_args.args[2]
-                first(False)
-                self.assertFalse(pending())
-                self.assertFalse(release("sp", results.append))
-                second = self.win._close_session_async.call_args.args[2]
-                first(True)
-                self.assertTrue(pending())
-                self.assertEqual(results, [False])
-                second(True)
-                second(False)
-                self.assertFalse(pending())
-                self.assertEqual(results, [False, True])
-
-    def test_old_lane_close_cannot_clear_new_run_wait(self):
-        lanes = ParallelLanes(self.win)
-        resume = Mock()
-        self.win._plan_limits = None
-        for name in ("old", "new"):
-            lane = AutoLaneState("client", "客户端", [], [])
-            lane.active_game = "wuthering"
-            self.win._parallel_run = ParallelAutoRun(name, "", [], [lane])
-            lanes.release_lane_game(lane, "sp", resume)
-            if name == "old":
-                self.win._parallel_run.aborted = True
-                lanes.finalize_abort()
-                self.assertFalse(self.win._lane_release_pending)
-        old, new = self.start.call_args_list
-        old.kwargs["on_result"](True)
-        self.assertEqual(self.win._lane_release_pending, {"client"})
-        resume.assert_not_called()
-        new.kwargs["on_result"](True)
-        self.assertFalse(self.win._lane_release_pending)
-        resume.assert_called_once_with(True)
-
-    def test_parallel_timeout_only_finishes_affected_lane(self):
-        client = AutoLaneState("client", "客户端", [], [])
-        cloud = AutoLaneState("cloud", "云游戏", [], [])
-        client.active_game = "wuthering"
-        self.win._parallel_run = ParallelAutoRun("测试", "", [], [client, cloud])
-        lanes = ParallelLanes(self.win)
-        self.win._finish_parallel_lane = lanes.finish_lane
-        resume = Mock()
-        lanes.release_lane_game(client, "sp", resume)
-        self.clock.monotonic.return_value = 130
-        self.start.call_args.kwargs["on_result"](False)
-        self.assertTrue(client.done and client.failed)
-        self.assertIn("鸣潮", client.error)
-        self.assertFalse(cloud.done or cloud.failed)
-        self.assertFalse(self.win._lane_release_pending)
-        resume.assert_not_called()
+        results = []
+        self.assertFalse(self.seq.release_game_for_next("sp", results.append))
+        first = self.win._close_session_async.call_args.args[2]
+        first(False)
+        self.assertFalse(self.win._auto_release_pending)
+        self.assertFalse(self.seq.release_game_for_next("sp", results.append))
+        second = self.win._close_session_async.call_args.args[2]
+        first(True)
+        self.assertTrue(self.win._auto_release_pending)
+        self.assertEqual(results, [False])
+        second(True)
+        second(False)
+        self.assertFalse(self.win._auto_release_pending)
+        self.assertEqual(results, [False, True])

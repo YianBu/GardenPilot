@@ -10,7 +10,7 @@ from ...input import GameInput
 from ..base import NteDailyStep
 from .cinema import NteCinemaTask
 from .coffee import NteCoffeeTask
-from .daily import NteDailyTask
+from .daily_claim import NteDailyClaimTask
 from .gift import NteGiftTask
 from .store import NteStoreTask
 from .anomaly import NteAnomalyDomainTask, NteHunterTask, NtePilgrimageTask
@@ -20,7 +20,7 @@ ROUTINE_STEPS = (
     ("domain", "异象界域", NteAnomalyDomainTask),
     ("hunter", "异象追猎", NteHunterTask),
     ("coffee", "一咖舍", NteCoffeeTask),
-    ("claim", "每日领取", NteDailyTask),
+    ("claim", "每日领取", NteDailyClaimTask),
     ("cinema", "影院约会", NteCinemaTask),
     ("gift", "羁遇赠礼", NteGiftTask),
     ("store", "商店购买", NteStoreTask),
@@ -36,7 +36,7 @@ def ordered_routine_keys(steps: list[str] | tuple[str, ...]) -> list[str]:
 
 
 class NteRoutineTask(NteDailyStep):
-    key = "nte_routine"
+    key = "nte_daily"
     name = "异环每日"
     group = "每日任务"
     requires_ocr = False

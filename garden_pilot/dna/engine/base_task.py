@@ -15,7 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 
 from gpcore import BaseTask, Box, Logger, color_range_to_bound, og
-from gpcore.device.intercation import GenshinInteraction, PyDirectInteraction
+from gpcore.device.intercation import BrowserInteraction, GenshinInteraction, PyDirectInteraction
+from gpcore.task.exceptions import CaptureException
 from gpcore.util.process import run_in_new_thread
 
 from .ui_defs import DISCRIMINATORS, REF_WIDTH, REF_HEIGHT, SCREEN_BOX
@@ -134,15 +135,6 @@ class BaseDNATask(BaseTask):
     def shared_frame(self, value):
         og.my_app.shared_frame = value
 
-    @cached_property
-    def genshin_interaction(self):
-        """
-        缓存 Interaction 实例，避免每次鼠标移动都重新创建对象。
-        需要确保 self.executor.interaction 和 self.hwnd 在此类初始化时可用。
-        """
-        # 确保引用的是正确的类
-        return GenshinInteraction(self.executor.interaction.capture, self.hwnd)
-    
     @cached_property
     def pydirect_interaction(self):
         """
@@ -759,9 +751,31 @@ class BaseDNATask(BaseTask):
 
     def move_mouse_relative(self, dx, dy, use_aim_sensitivity=False, original_Xsensitivity=1.0, original_Ysensitivity=1.0):
         dx, dy = self.calculate_sensitivity(dx, dy, use_aim_sensitivity, original_Xsensitivity, original_Ysensitivity)
-        self.try_bring_to_front()
-        # 云游戏里只发鼠标位移，不用 BlockInput 封系统输入。
-        self.genshin_interaction.move_mouse_relative(int(dx), int(dy), block=not self.is_browser())
+        return self._move_mouse_delta(int(dx), int(dy), focus_window=True)
+
+    def _move_mouse_delta(self, dx, dy, *, focus_window=False, keep_in_window=False):
+        interaction = self.executor.interaction
+        if interaction is None:
+            return False
+        if self.is_browser():
+            if isinstance(interaction, BrowserInteraction):
+                return interaction.move_mouse_relative(dx, dy)
+            return False
+        if isinstance(interaction, BrowserInteraction):
+            return False
+
+        window = self.hwnd
+        if window is None:
+            return False
+        if focus_window and not window.is_foreground():
+            window.bring_to_front()
+
+        driver = GenshinInteraction(interaction.capture, window)
+        if keep_in_window:
+            if not driver.can_move_mouse_relative():
+                return False
+            self.set_mouse_in_window()
+        return driver.move_mouse_relative(dx, dy)
 
     def try_bring_to_front(self):
         # 云游戏只做页面级焦点处理；这里注入 Alt/Win 抢前台会打断用户正在用的程序。
@@ -968,9 +982,6 @@ class BaseDNATask(BaseTask):
             if not self.afk_config.get("鼠标抖动", True) or self.fidget_params.get("skip_jitter", False):
                 return current_drift
 
-            if self.afk_config.get("鼠标抖动锁定在窗口范围", True):
-                self.set_mouse_in_window()
-
             dist_sq = current_drift[0]**2 + current_drift[1]**2
 
             if dist_sq < 4:
@@ -986,10 +997,14 @@ class BaseDNATask(BaseTask):
             if move_x == 0 and move_y == 0:
                 move_x = 1 if random.random() > 0.5 else -1
 
-            self.genshin_interaction.do_move_mouse_relative(move_x, move_y)
-            
-            current_drift[0] += move_x
-            current_drift[1] += move_y
+            try:
+                moved = self._move_mouse_delta(
+                    move_x, move_y, keep_in_window=self.afk_config.get("鼠标抖动锁定在窗口范围", True))
+            except CaptureException:
+                return current_drift
+            if moved:
+                current_drift[0] += move_x
+                current_drift[1] += move_y
             
             return current_drift
 

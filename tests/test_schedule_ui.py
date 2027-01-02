@@ -27,7 +27,7 @@ class Preview(app.GardenWindow):
 
     def __init__(self):
         QMainWindow.__init__(self)
-        self._step = self._parallel_run = None
+        self._step = None
         self._background_run_active = False
         self._background_marker = ""
         self.app_settings = SimpleNamespace(background_schedule=True, daily_reset_hour=5)
@@ -72,7 +72,7 @@ class ScheduleUiTests(TestCase):
         self.addCleanup(window.deleteLater)
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(plans, "PLANS_PATH", root / "plans.json"))
-        plans.save_plans([Plan("p", "早间", "07:30", ["daily", "dna_daily"])])
+        plans.save_plans([Plan("p", "早间", "07:30", ["ww_daily", "dna_daily"])])
         window._load_plans_or_migrate = plans.load_plans
         window._sync_schedule_bootstrap = window.append_log = lambda *a, **kw: None
         window.resize(960, 540)
@@ -86,11 +86,11 @@ class ScheduleUiTests(TestCase):
         self.assertTrue(window.plan_column.isVisible())
 
         def current_chip():
-            return window._schedule_cards[0].module_chips["daily"]
+            return window._schedule_cards[0].module_chips["ww_daily"]
 
         QTest.keyClick(current_chip(), Qt.Key_Space)
         self.qt.processEvents()
-        self.assertEqual(plans.load_plans()[0].disabled_task_keys, ["daily"])
+        self.assertEqual(plans.load_plans()[0].disabled_task_keys, ["ww_daily"])
         self.assertIs(window.focusWidget(), current_chip())
         window.undo_chip.click()
         self.qt.processEvents()
@@ -148,7 +148,7 @@ class ScheduleUiTests(TestCase):
             card.hide()
 
     def test_actions_route_to_correct_plan_and_key(self):
-        plan = Plan("a", "晨间", "07:30", ["daily", "dna_daily"])
+        plan = Plan("a", "晨间", "07:30", ["ww_daily", "dna_daily"])
         card = ScheduleCard(plan, {"outcome": "failed", "report_path": "demo"})
         self.addCleanup(card.deleteLater)
         received = []
@@ -165,10 +165,10 @@ class ScheduleUiTests(TestCase):
             actions[title].trigger()
         self.assertEqual(received, [(plan,)] * 5)
         actions["移除任务"].menu().actions()[0].trigger()
-        self.assertEqual(received[-1], (plan, "daily"))
+        self.assertEqual(received[-1], (plan, "ww_daily"))
         add = actions["添加任务"].menu()
         next(a for a in add.actions() if a.text() == "异环").trigger()
-        self.assertEqual(received[-1], (plan, "nte_routine"))
+        self.assertEqual(received[-1], (plan, "nte_daily"))
         chip = next(c for c in card.findChildren(ModuleChip) if c.key == "dna_daily")
         QTest.keyClick(chip, Qt.Key_Space)
         self.assertEqual(received[-1], (plan, chip.key))
@@ -178,12 +178,12 @@ class ScheduleUiTests(TestCase):
 
         card = HarvestCard()
         self.addCleanup(card.deleteLater)
-        default = ["daily", "nte_routine", "dna_daily", "ap_daily", "sp_daily"]
+        default = ["ww_daily", "nte_daily", "dna_daily", "ap_daily", "sp_daily"]
         self.assertEqual(card.stamp_order(), default)
         card.set_order(["wuthering", "nte", "ap", "sp", "dna"])
         self.assertEqual(
             card.stamp_order(),
-            ["daily", "nte_routine", "ap_daily", "sp_daily", "dna_daily"],
+            ["ww_daily", "nte_daily", "ap_daily", "sp_daily", "dna_daily"],
         )
         layout = card.layout()
         self.assertEqual(
@@ -194,7 +194,7 @@ class ScheduleUiTests(TestCase):
         card.set_order(["sp", "unknown", "sp"])
         self.assertEqual(
             card.stamp_order(),
-            ["sp_daily", "daily", "nte_routine", "dna_daily", "ap_daily"],
+            ["sp_daily", "ww_daily", "nte_daily", "dna_daily", "ap_daily"],
         )
         layout.activate()
         lefts = [card.stamps[key].x() for key in card.stamp_order()]
@@ -204,7 +204,7 @@ class ScheduleUiTests(TestCase):
         window = Preview()
         self.addCleanup(window.deleteLater)
         window.samples = [
-            Plan("1", "晨间日常", "07:30", ["daily", "nte_routine", "ap_daily"]),
+            Plan("1", "晨间日常", "07:30", ["ww_daily", "nte_daily", "ap_daily"]),
             Plan("2", "晚间日常", "19:30", ["sp_daily", "dna_daily"]),
         ]
         with patch.object(window_schedule, "load_history", return_value=[]), \
@@ -212,7 +212,7 @@ class ScheduleUiTests(TestCase):
             window.refresh_schedules()
         self.assertEqual(
             window.harvest_card.stamp_order(),
-            ["daily", "nte_routine", "ap_daily", "sp_daily", "dna_daily"],
+            ["ww_daily", "nte_daily", "ap_daily", "sp_daily", "dna_daily"],
         )
         # 计划卡片按时间排序后依次展开任务，未列入计划的游戏排在末尾。
         window.samples = [
@@ -224,7 +224,7 @@ class ScheduleUiTests(TestCase):
             window.refresh_schedules()
         self.assertEqual(
             window.harvest_card.stamp_order(),
-            ["sp_daily", "ap_daily", "dna_daily", "daily", "nte_routine"],
+            ["sp_daily", "ap_daily", "dna_daily", "ww_daily", "nte_daily"],
         )
 
     def test_large_card_switch_manual_run_and_states(self):
@@ -335,7 +335,7 @@ class ScheduleUiTests(TestCase):
         window._rebuild_one_off_list(window.one_off_plans)
         window._refresh_harvest()
         self.qt.processEvents()
-        self.assertEqual(card.module_chips["daily"].detail_label.text(), "一次性计划")
+        self.assertEqual(card.module_chips["ww_daily"].detail_label.text(), "一次性计划")
         self.assertLess(chips[0].height(), full_height)
         for chip in chips:
             self.assertLess(chip.name_label.geometry().bottom(), chip.detail_label.y())
@@ -343,34 +343,34 @@ class ScheduleUiTests(TestCase):
         self.assertEqual(window.schedule_scroll.verticalScrollBar().maximum(), 0)
 
     def test_plan_rules_and_disabled_task_caption(self):
-        plan = Plan("p", "晨间", "07:00", ["daily", "nte_routine"],
-                    disabled_task_keys=["daily"], timeout_hours=2, wait_previous=True,
+        plan = Plan("p", "晨间", "07:00", ["ww_daily", "nte_daily"],
+                    disabled_task_keys=["ww_daily"], timeout_hours=2, wait_previous=True,
                     logoff_child_session=True, exit_after=True)
         card = ScheduleCard(plan, large=True)
         self.addCleanup(card.deleteLater)
-        card.set_module_states({"daily": ("done", "06:00 完成")})
-        self.assertEqual(card.module_chips["daily"].detail_label.text(), "已停用")
+        card.set_module_states({"ww_daily": ("done", "06:00 完成")})
+        self.assertEqual(card.module_chips["ww_daily"].detail_label.text(), "已停用")
         labels = {label.text() for label in card.findChildren(QLabel)}
         self.assertTrue({"2 小时", "排队等待", "注销子会话并退出", "已启用 1 / 2"} <= labels)
 
     def test_reorder_cloud_game_persists_first_and_middle(self):
         window = Preview()
         self.addCleanup(window.deleteLater)
-        plan = Plan("p", "晨间", "07:00", ["daily", "nte_routine", "dna_daily"])
+        plan = Plan("p", "晨间", "07:00", ["ww_daily", "nte_daily", "dna_daily"])
         with TemporaryDirectory() as tmp, \
                 patch.object(plans, "PLANS_PATH", Path(tmp) / "plans.json"), \
                 patch.object(window, "refresh_schedules"), \
                 patch.object(window, "_sync_schedule_bootstrap"), \
                 patch.object(window, "append_log"):
-            window._reorder_schedule_modules(plan, "dna_daily", "daily", True)
+            window._reorder_schedule_modules(plan, "dna_daily", "ww_daily", True)
             saved, = plans.load_plans(strict=True)
-            self.assertEqual(saved.active_task_keys, ["dna_daily", "daily", "nte_routine"])
-            window._reorder_schedule_modules(saved, "nte_routine", "dna_daily", True)
+            self.assertEqual(saved.active_task_keys, ["dna_daily", "ww_daily", "nte_daily"])
+            window._reorder_schedule_modules(saved, "nte_daily", "dna_daily", True)
             saved, = plans.load_plans(strict=True)
-            self.assertEqual(saved.active_task_keys, ["nte_routine", "dna_daily", "daily"])
-            window._reorder_schedule_modules(saved, "nte_routine", "dna_daily", False)
+            self.assertEqual(saved.active_task_keys, ["nte_daily", "dna_daily", "ww_daily"])
+            window._reorder_schedule_modules(saved, "nte_daily", "dna_daily", False)
             saved, = plans.load_plans(strict=True)
-            self.assertEqual(saved.active_task_keys, ["dna_daily", "nte_routine", "daily"])
+            self.assertEqual(saved.active_task_keys, ["dna_daily", "nte_daily", "ww_daily"])
 
     @patch.object(window_schedule, "load_history", return_value=[])
     @patch.object(window_schedule, "latest_plan_result", return_value=None)
@@ -485,13 +485,13 @@ class ScheduleUiTests(TestCase):
 
     def test_upcoming_one_off_replaces_covered_plan(self):
         now = datetime(2026, 12, 25, 7)
-        plan = Plan("1", "日常", "07:30", ["daily"])
+        plan = Plan("1", "日常", "07:30", ["ww_daily"])
         once = OneOffPlan("2", "wuthering", "2026-12-25", "08:15")
         self.assertIn("08:15", next_plan_hint([plan], [once], now))
         self.assertIn("07:30", next_plan_hint([plan], [], now))
 
     def test_task_switch_is_passive_and_click_routes_once(self):
-        chip = ModuleChip(0, "daily", "每日委托", enabled=False, large=True)
+        chip = ModuleChip(0, "ww_daily", "每日委托", enabled=False, large=True)
         self.addCleanup(chip.deleteLater)
         chip.resize(123, 44)
         chip.layout().activate()
@@ -513,12 +513,12 @@ class ScheduleUiTests(TestCase):
         chip.details_requested.connect(details.append)
         QTest.mouseClick(chip, Qt.LeftButton, pos=chip.name_label.geometry().center())
         QTest.keyClick(chip, Qt.Key_Return)
-        self.assertEqual(details, ["daily", "daily"])
+        self.assertEqual(details, ["ww_daily", "ww_daily"])
         self.assertEqual(received, [])
         QTest.mouseClick(chip, Qt.LeftButton, pos=geometry.center())
-        self.assertEqual(received, ["daily"])
+        self.assertEqual(received, ["ww_daily"])
         QTest.keyClick(chip, Qt.Key_Space)
-        self.assertEqual(received, ["daily", "daily"])
+        self.assertEqual(received, ["ww_daily", "ww_daily"])
 
         chip.set_task_state("done", "06:00 完成")
         self.assertEqual(chip._left_stack.currentWidget(), chip.state_label)
@@ -529,7 +529,7 @@ class ScheduleUiTests(TestCase):
         self.assertEqual(chip._left_stack.currentWidget(), chip._grip)
 
     def test_auto_switch_and_task_switches_are_independent(self):
-        plan = Plan("a", "晨间", "06:00", ["daily", "dna_daily"])
+        plan = Plan("a", "晨间", "06:00", ["ww_daily", "dna_daily"])
         card = ScheduleCard(plan, large=True)
         self.addCleanup(card.deleteLater)
         self.assertEqual((card.auto_switch.width(), card.auto_switch.height()), (50, 26))
@@ -541,7 +541,7 @@ class ScheduleUiTests(TestCase):
         card.module_toggle_requested.connect(
             lambda target, key: events.append(("task", target, key))
         )
-        chip = card.module_chips["daily"]
+        chip = card.module_chips["ww_daily"]
         other = card.module_chips["dna_daily"]
         self.assertTrue(chip.task_switch.checked)
         self.assertTrue(other.task_switch.checked)
@@ -550,7 +550,7 @@ class ScheduleUiTests(TestCase):
         QTest.mouseClick(
             chip, Qt.LeftButton, pos=chip.task_switch.geometry().center()
         )
-        self.assertEqual(events, [("task", plan, "daily")])
+        self.assertEqual(events, [("task", plan, "ww_daily")])
         self.assertTrue(card.auto_switch.isChecked())
         self.assertTrue(other.task_switch.checked)
 
@@ -562,8 +562,8 @@ class ScheduleUiTests(TestCase):
         self.assertFalse(card.auto_switch.isChecked())
         self.assertTrue(chip.task_switch.checked)
 
-        card.set_module_states({"daily": ("done", "06:00 完成")})
+        card.set_module_states({"ww_daily": ("done", "06:00 完成")})
         self.assertTrue(chip.task_switch.checked)
-        card.set_module_states({"daily": ("failed", "06:00 失败")})
+        card.set_module_states({"ww_daily": ("failed", "06:00 失败")})
         self.assertTrue(chip.task_switch.checked)
         self.assertFalse(card.auto_switch.isChecked())

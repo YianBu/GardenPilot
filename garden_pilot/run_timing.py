@@ -106,10 +106,15 @@ def _executed(rows):
 
 def summarize(root: Path):
     """只比较相同任务序列、执行桌面、结果和报告类型。P95 取最近秩。"""
+    from .report_store import current_report_task_keys
+
     samples = defaultdict(list)
     for path in root.glob("*/report.json"):
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                continue
+            doc = current_report_task_keys(doc)
             keys = doc["task_keys"]
             if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
                 continue

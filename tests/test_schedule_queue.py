@@ -17,7 +17,7 @@ class FakeWindow:
         self._background_marker = ""
         self._background_run_active = False
         self._auto_sequence_active = False
-        self._parallel_run = None
+
         self._step = None
         self._test_thread = None
         self.worker = None
@@ -62,7 +62,7 @@ class ScheduleTests(unittest.TestCase):
         self.enterContext(patch.object(garden_app.orch_plan, "pending_group", return_value=self.pending))
 
     def test_scan_and_immediate_dispatch_share_snapshot(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"]))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"]))
         self.win._check_schedule_times()
         self.win._load_plans_or_migrate.assert_called_once()
         self.clock.now.assert_called_once()
@@ -72,7 +72,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_waiting_past_midnight_respects_both_days_takeovers(self):
         self.clock.now.return_value = datetime(2026, 12, 25, 23, 58)
-        self.plans.append(Plan("p", "晚间", "23:58", ["daily", "nte_routine", "ap_daily"], wait_previous=True))
+        self.plans.append(Plan("p", "晚间", "23:58", ["ww_daily", "nte_daily", "ap_daily"], wait_previous=True))
         self.one_offs.extend([OneOffPlan("first", "nte", "2026-12-25", "18:00"),
                               OneOffPlan("next", "ap", "2026-12-26", "06:00")])
         self.win._step = object()
@@ -81,11 +81,11 @@ class ScheduleTests(unittest.TestCase):
         self.win._step = None
         self.win._pump_schedule_queue()
         self.win._start_background_plan.assert_called_once()
-        self.assertEqual(self.win._start_background_plan.call_args.args[0], ["daily"])
-        self.assertEqual(self.plans[0].active_task_keys, ["daily", "nte_routine", "ap_daily"])
+        self.assertEqual(self.win._start_background_plan.call_args.args[0], ["ww_daily"])
+        self.assertEqual(self.plans[0].active_task_keys, ["ww_daily", "nte_daily", "ap_daily"])
 
     def test_partial_read_neither_consumes_due_time_nor_loses_waiting_plan(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=True))
         garden_app.load_one_off_plans.side_effect = ValueError("broken")
         self.win._check_schedule_times()
         self.assertFalse(self.win._schedule_seen)
@@ -103,7 +103,7 @@ class ScheduleTests(unittest.TestCase):
         self.win._start_background_plan.assert_called_once()
 
     def test_stop_all_cancels_lock_retry_even_when_no_worker(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=True))
         self.win._start_background_plan.return_value = False
         self.win._check_schedule_times()
         self.win.sequence = Mock()
@@ -147,13 +147,13 @@ class ScheduleTests(unittest.TestCase):
                 timer.call_args.args[1]()
             self.assertFalse(win._auto_waiting)
             win.start_auto.assert_not_called()
-            win._schedule_queue.append(Plan("p", "A", "12:00", ["daily"]))
+            win._schedule_queue.append(Plan("p", "A", "12:00", ["ww_daily"]))
             win._perform_hotkey(action)
             self.assertFalse(win._schedule_queue)
 
     def test_reentrant_dispatch_cannot_take_second_item(self):
         for name in ("A", "B"):
-            self.plans.append(Plan(name, name, "12:00", ["daily"], wait_previous=True))
+            self.plans.append(Plan(name, name, "12:00", ["ww_daily"], wait_previous=True))
         self.win._start_background_plan.side_effect = lambda *a, **kw: self.win._pump_schedule_queue() or True
         self.win._check_schedule_times()
         self.win._start_background_plan.assert_called_once()
@@ -187,7 +187,7 @@ class ScheduleTests(unittest.TestCase):
             timer.singleShot.assert_not_called()
 
     def test_deleted_plan(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=True))
         self.win._step = object()
 
         self.win._check_schedule_times()
@@ -281,7 +281,7 @@ class ScheduleTests(unittest.TestCase):
         self.win._start_background_plan.assert_not_called()
 
     def test_plan_replaced_with_daily_before_pump(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=True))
         self.win._step = object()
 
         self.win._check_schedule_times()
@@ -322,7 +322,7 @@ class ScheduleTests(unittest.TestCase):
         )
 
     def test_pump_two_waits_only_one_per_call(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=True))
         self.one_offs.append(OneOffPlan("oneoff-a", "nte", "2026-12-25", "12:00", wait_previous=True))
         self.win._test_thread = object()
 
@@ -337,7 +337,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.win._start_background_plan.call_count, 2)
 
     def test_pump_blocked_by_test_thread_then_started(self):
-        self.pending.append(("worker", ["daily"]))
+        self.pending.append(("worker", ["ww_daily"]))
         self.win._test_thread = object()
 
         self.win._pump_schedule_queue()
@@ -347,22 +347,16 @@ class ScheduleTests(unittest.TestCase):
         self.win._pump_schedule_queue()
         self.assertEqual(self.win._start_background_plan.call_count, 1)
 
-    def test_sequence_and_lanes_blocked_by_test_thread(self):
+    def test_sequence_blocked_by_test_thread(self):
         from garden_pilot.orchestration.sequence import AutoSequence
-        from garden_pilot.orchestration.lanes import ParallelLanes
 
         self.win._test_thread = object()
 
-        self.assertFalse(AutoSequence(self.win).start_background_plan(["daily"], "A"))
-        self.assertFalse(
-            ParallelLanes(self.win).start_background_plan(
-                ["daily", "dna_daily"], "A", cloud_keys=["dna_daily"], client_keys=["daily"]
-            )
-        )
+        self.assertFalse(AutoSequence(self.win).start_background_plan(["ww_daily"], "A"))
         self.win._try_auto_lock.assert_not_called()
 
     def test_busy_no_wait_never_starts(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=False))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=False))
         self.one_offs.append(OneOffPlan("oneoff-a", "nte", "2026-12-25", "12:00", wait_previous=False))
         self.win._step = object()
 
@@ -375,7 +369,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.win._schedule_queue, [])
 
     def test_same_time_no_wait_only_one_starts(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=False))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=False))
         self.one_offs.append(OneOffPlan("oneoff-a", "nte", "2026-12-25", "12:00", wait_previous=False))
 
         self.win._check_schedule_times()
@@ -385,7 +379,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.win._schedule_queue, [])
 
     def test_lock_reject_no_wait_not_retried(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=False))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=False))
         self.win._start_background_plan.return_value = False
 
         self.win._check_schedule_times()
@@ -399,7 +393,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.win._start_background_plan.call_count, 1)
 
     def test_lock_reject_wait_retried(self):
-        self.plans.append(Plan("p", "A", "12:00", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "12:00", ["ww_daily"], wait_previous=True))
         self.win._start_background_plan.return_value = False
 
         self.win._check_schedule_times()
@@ -412,7 +406,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_lock_rejection_keeps_only_waiting_one_off(self):
         self.plans.append(
-            Plan("p", "A", "12:00", ["daily"], wait_previous=False)
+            Plan("p", "A", "12:00", ["ww_daily"], wait_previous=False)
         )
         self.one_offs.append(
             OneOffPlan(
@@ -437,20 +431,20 @@ class ScheduleTests(unittest.TestCase):
     def test_manual_stop_suppresses_retry_without_success(self):
         del self.win._plan_done_today, self.win._mark_plan_done
         self.win._background_marker = "a"
-        self.win._mark_plan_done(["daily"], stopped=True)
-        for key in ("a", ["daily"]):
+        self.win._mark_plan_done(["ww_daily"], stopped=True)
+        for key in ("a", ["ww_daily"]):
             self.assertFalse(self.win._plan_done_today(key))
             self.assertTrue(self.win._plan_marker_path(key).with_suffix(".stopped").is_file())
-        self.assertTrue(self.win._skip_marked_plan(Plan("a", "A", "12:00", ["daily"])))
+        self.assertTrue(self.win._skip_marked_plan(Plan("a", "A", "12:00", ["ww_daily"])))
         self.assertIn("已手动停止", self.win._append_schedule_log.call_args.args[0])
 
     def test_same_cards_preserve_legacy_dedup_and_log_reason(self):
         del self.win._plan_done_today, self.win._mark_plan_done
         self.win._background_marker = "a"
-        self.win._mark_plan_done(["daily"])
+        self.win._mark_plan_done(["ww_daily"])
         self.assertTrue(self.win._plan_done_today("a"))
         self.assertFalse(self.win._plan_done_today("b"))
-        self.plans.append(Plan("b", "B", "12:00", ["daily"]))
+        self.plans.append(Plan("b", "B", "12:00", ["ww_daily"]))
         self.win._check_schedule_times()
         self.win._start_background_plan.assert_not_called()
         self.assertIn("相同任务组合", self.win._append_schedule_log.call_args.args[0])
@@ -458,10 +452,10 @@ class ScheduleTests(unittest.TestCase):
     def test_edit_and_revalidation_keep_original_week_boundary(self):
         self.win.app_settings.daily_reset_hour = 7
         self.clock.now.return_value = datetime(2026, 12, 28, 4, 59)
-        self.plans.append(Plan("p", "A", "04:59", ["daily"], wait_previous=True))
+        self.plans.append(Plan("p", "A", "04:59", ["ww_daily"], wait_previous=True))
         self.win._step = object()
         self.win._check_schedule_times()
-        self.plans[0] = Plan("p", "B", "04:59", ["daily"], wait_previous=True)
+        self.plans[0] = Plan("p", "B", "04:59", ["ww_daily"], wait_previous=True)
         self.win._check_schedule_times()
         self.assertEqual(self.win._schedule_queue[0]._queued_for, self.clock.now())
         self.clock.now.return_value = datetime(2026, 12, 28, 5, 0)

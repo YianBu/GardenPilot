@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from threading import Event, RLock, Thread, current_thread
+from time import monotonic
 
 
 class FlashResponse:
@@ -249,6 +250,7 @@ class FlashDefenseMonitor[FrameT]:
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             self._wake_event.clear()
+            started = monotonic()
             try:
                 self.step_once()
             except Exception as exc:
@@ -261,7 +263,11 @@ class FlashDefenseMonitor[FrameT]:
                 break
             if self._has_pending_signals():
                 continue
-            self._wake_event.wait(timeout=self.response.interval)
+            # 采样间隔按两次采样开始时间计算：抓帧和识别本身耗时后只补足剩余时间，
+            # 避免「处理耗时 + 完整间隔」叠加导致低帧率漏掉短暂的红黄闪光提示。
+            remaining = self.response.interval - (monotonic() - started)
+            if remaining > 0:
+                self._wake_event.wait(timeout=remaining)
 
     @property
     def is_stopped(self) -> bool:

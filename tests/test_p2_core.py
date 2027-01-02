@@ -31,7 +31,7 @@ from garden_pilot.orchestration.plan import build_plan_groups
 from garden_pilot.report_store import ReportIndex
 from garden_pilot.paths import LOG_DIR
 
-keys = ['daily','nte_routine','ap_daily','sp_daily','dna_daily']
+keys = ['ww_daily','nte_daily','ap_daily','sp_daily','dna_daily']
 # 本子进程只验证五款游戏的调度和关闭顺序，固定每日选择，避免读取本机勾选项。
 for module in REGISTRY.modules:
     module.daily_actions = lambda m=module: [m.daily_entry()]
@@ -79,7 +79,7 @@ assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modul
 
     def test_callback_is_one_shot_and_expires_with_phase_and_run(self):
         core = RunCoordinator()
-        keys = ["daily"]
+        keys = ["ww_daily"]
         steps = [("engine", keys)]
         core.begin_run(keys, steps, "first")
         fired = Mock()
@@ -100,7 +100,7 @@ assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modul
         fired.assert_called_once()
 
     def test_failed_marker_lookup_keeps_queue_head(self):
-        plan = Plan("p", "A", "06:00", ["daily"])
+        plan = Plan("p", "A", "06:00", ["ww_daily"])
         queue = ScheduleQueue([plan])
         with self.assertRaises(OSError):
             queue.next_request([], "2026-12-27", Mock(side_effect=OSError("busy")))
@@ -109,7 +109,7 @@ assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modul
     def test_preview_matches_dispatch_without_mutating_plan(self):
         now = datetime(2026, 12, 26, 6)
         today = now.date().isoformat()
-        plan = Plan("p", "A", "06:00", ["dna_daily", "daily", "sp_daily", "nte_routine"],
+        plan = Plan("p", "A", "06:00", ["dna_daily", "ww_daily", "sp_daily", "nte_daily"],
                     disabled_task_keys=["sp_daily"], wait_previous=True)
         once = OneOffPlan("p", "nte", today, "06:00", wait_previous=True)
         queue = ScheduleQueue()
@@ -121,20 +121,20 @@ assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modul
         request = queue.next_request([once], today, lambda _: False)
         preview = compile_plan(select_plan(plan, today, [once]))
         self.assertEqual(compile_plan(request.selection), preview)
-        self.assertEqual(preview.selection.skipped, ("nte_routine",))
+        self.assertEqual(preview.selection.skipped, ("nte_daily",))
         self.assertEqual(preview.selection.disabled, ("sp_daily",))
         self.assertEqual([s.game for s in preview.steps], ["dna", "wuthering"])
         groups = preview.groups()
         groups[0][1].clear()
         self.assertEqual(preview.steps[0].keys, ("dna_daily",))
         self.assertEqual(queue.next_request([once], today, lambda _: False).selection.keys,
-                         ("nte_routine",))
+                         ("nte_daily",))
 
     def test_start_day_markers_distinguish_stop_from_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             before = PlanMarkers(Path(tmp), datetime(2026, 12, 28, 4, 59), 5)
             after = PlanMarkers(Path(tmp), datetime(2026, 12, 28, 5), 5)
-            item = Plan("p", "A", "04:59", ["daily"])
+            item = Plan("p", "A", "04:59", ["ww_daily"])
             before.mark(item.task_keys, item.id, stopped=True, on_error=self.fail)
             self.assertFalse(before.path(item.id).exists())
             self.assertIn("手动停止", before.skip_reason(item))
@@ -145,18 +145,18 @@ assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modul
 
 class SerialTests(unittest.TestCase):
     def run_state(self):
-        return SerialRun(("daily", "dna_daily"),
-                         [("engine", ["daily"]), ("worker", ["dna_daily"])], "2026-12-26 06:00:00")
+        return SerialRun(("ww_daily", "dna_daily"),
+                         [("engine", ["ww_daily"]), ("worker", ["dna_daily"])], "2026-12-26 06:00:00")
 
     def test_switch_retry_launch_drain_and_tail(self):
         run = self.run_state()
-        self.assertEqual(run.take()[1], ["daily"])
+        self.assertEqual(run.take()[1], ["ww_daily"])
         first = run.token
         self.assertIsNone(run.take())
         self.assertTrue(run.retry())
         self.assertFalse(run.accepts(first))
         self.assertFalse(run.retry())
-        self.assertEqual(run.take()[1], ["daily"])
+        self.assertEqual(run.take()[1], ["ww_daily"])
         self.assertEqual(run.attempt, 2)
         self.assertTrue(run.launch())
         self.assertFalse(run.launch())
@@ -209,10 +209,10 @@ class SerialTests(unittest.TestCase):
     def test_session_pinned_for_same_game_only(self):
         current = Mock(game_key="wuthering")
         resolve = Mock()
-        self.assertIs(bind_location(["daily", "garden"], current, True, resolve), current)
+        self.assertIs(bind_location(["ww_daily", "garden"], current, True, resolve), current)
         resolve.assert_not_called()
         with self.assertRaises(ValueError):
-            bind_location(["daily", "dna_daily"], current, True, resolve)
+            bind_location(["ww_daily", "dna_daily"], current, True, resolve)
         bind_location(["dna_daily"], current, True, resolve)
         resolve.assert_called_once_with("dna")
 
